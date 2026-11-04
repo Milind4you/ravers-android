@@ -1,0 +1,253 @@
+package com.ravers.app.services
+
+import android.util.Log
+import com.ravers.app.BuildConfig
+import com.ravers.app.core.model.Event
+import com.ravers.app.core.model.Order
+import com.ravers.app.core.model.Pass
+import com.ravers.app.core.model.ShippingAddress
+import com.ravers.app.core.model.Ticket
+import com.ravers.app.core.model.VaultItem
+import com.ravers.app.core.model.sameUuid
+import com.ravers.app.core.supabase.SupabaseProvider
+import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.exceptions.HttpRequestException
+import io.github.jan.supabase.exceptions.RestException
+import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
+import io.github.jan.supabase.postgrest.query.Order as SortOrder
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import java.io.IOException
+
+interface CommerceServicing {
+    suspend fun fetchCart(): List<VaultItem>
+    suspend fun fetchOrders(): List<Order>
+    suspend fun fetchTickets(): List<Ticket>
+    suspend fun saveCartItem(item: VaultItem)
+    suspend fun deleteCartItem(id: String)
+    suspend fun placeOrder(
+        id: String, items: List<VaultItem>, address: ShippingAddress,
+        paymentMethod: String, fromVault: Boolean, paymentMethodID: String?,
+    ): Order
+    suspend fun bookTicket(id: String, event: Event, tier: Pass, paymentMethodID: String?): Ticket
+}
+
+class CommerceException(message: String) : Exception(message) {
+    companion object {
+        fun notAuthenticated() = CommerceException("Sign in again before updating your Vault or placing a booking.")
+        fun busy() = CommerceException("Your Vault is updating. Please try again in a moment.")
+        fun invalidItems() = CommerceException("Check the selected items and quantities, then try again.")
+        fun unavailable() = CommerceException("We couldn't save your request. Please try again later.")
+    }
+}
+
+/**
+ * Stores purchase requests; only a trusted payment backend can mark them paid.
+ * Card numbers, expiry dates and UPI addresses are never sent to these tables.
+ */
+class CommerceService(private val expectedUserID: String? = null) : CommerceServicing {
+
+    private suspend fun authenticatedClient(): Pair<SupabaseClient, String> {
+        val client = SupabaseProvider.client()
+        val user = client.auth.currentSessionOrNull()?.user ?: client.auth.retrieveUserForCurrentSession()
+        if (!SupabaseProvider.isVerifiedEmailUser(user)) throw CommerceException.notAuthenticated()
+        if (expectedUserID != null && !sameUuid(user.id, expectedUserID)) throw CommerceException.notAuthenticated()
+        return client to user.id
+    }
+
+    private fun checkOwner(userID: String, client: SupabaseClient) {
+        if (client.auth.currentUserOrNull()?.id != userID) throw CommerceException.notAuthenticated()
+    }
+
+    override suspend fun fetchCart(): List<VaultItem> = guarded {
+        val (client, userID) = authenticatedClient()
+        val rows = client.from("vault_items").select {
+            filter { eq("user_id", userID) }
+            order("created_at", SortOrder.ASCENDING)
+        }.decodeList<CartRow>()
+        checkOwner(userID, client)
+        rows.map { it.item }
+    }
+
+    override suspend fun fetchOrders(): List<Order> = guarded {
+        val (client, userID) = authenticatedClient()
+        val orders = client.from("orders").select {
+            filter { eq("user_id", userID) }
+            order("placed_at", SortOrder.DESCENDING)
+        }.decodeList<Order>()
+        checkOwner(userID, client)
+        orders
+    }
+
+    override suspend fun fetchTickets(): List<Ticket> = guarded {
+        val (client, userID) = authenticatedClient()
+        val tickets = client.from("tickets").select {
+            filter { eq("user_id", userID) }
+            order("booked_at", SortOrder.DESCENDING)
+        }.decodeList<Ticket>()
+        checkOwner(userID, client)
+        tickets
+    }
+
+    override suspend fun saveCartItem(item: VaultItem) = guarded {
+        val (client, userID) = authenticatedClient()
+        client.from("vault_items").upsert(CartRow(userID, item.id, item.product, item.size, item.quantity)) {
+            onConflict = "user_id,id"
+        }
+        checkOwner(userID, client)
+    }
+
+    override suspend fun deleteCartItem(id: String) = guarded {
+        val (client, userID) = authenticatedClient()
+        client.from("vault_items").delete {
+            filter {
+                eq("user_id", userID)
+                eq("id", id)
+            }
+        }
+        checkOwner(userID, client)
+    }
+
+    override suspend fun placeOrder(
+        id: String, items: List<VaultItem>, address: ShippingAddress,
+        paymentMethod: String, fromVault: Boolean, paymentMethodID: String?,
+    ): Order = guarded {
+        val (client, userID) = authenticatedClient()
+        debug("Sending order ${id.lowercase()}")
+        val order = if (paymentMethodID != null) {
+            client.postgrest.rpc(
+                "place_product_order_with_payment",
+                OrderPreferenceRequest(id, items, address, fromVault, paymentMethodID),
+            ).decodeList<Order>().firstOrNull()
+        } else {
+            client.postgrest.rpc(
+                "place_product_order",
+                OrderRequest(id, items, address, paymentMethod, fromVault),
+            ).decodeList<Order>().firstOrNull()
+        } ?: throw CommerceException.unavailable()
+        if (!sameUuid(order.id, id)) throw CommerceException.unavailable()
+        // Read the actual table before confirming, so a successful checkout
+        // always has a persisted row the customer/admin can look up by ID.
+        val persisted = client.from("orders").select {
+            filter {
+                eq("id", id)
+                eq("user_id", userID)
+            }
+        }.decodeList<Order>().singleOrNull() ?: throw CommerceException.unavailable()
+        checkOwner(userID, client)
+        debug("Verified saved order ${persisted.id}")
+        persisted
+    }
+
+    override suspend fun bookTicket(id: String, event: Event, tier: Pass, paymentMethodID: String?): Ticket = guarded {
+        val (client, userID) = authenticatedClient()
+        debug("Sending ticket ${id.lowercase()}")
+        val snapshot = event.copy(heldPass = null)
+        if (paymentMethodID != null) {
+            client.postgrest.rpc(
+                "book_event_ticket_with_payment",
+                TicketPreferenceRequest(id, snapshot, tier, paymentMethodID),
+            )
+        } else {
+            client.from("tickets").upsert(
+                TicketRequest(id, userID, event.id, snapshot, tier, quantity = 1, total = tier.price),
+            ) {
+                onConflict = "user_id,event_id"
+                ignoreDuplicates = true
+            }
+        }
+        val ticket = client.from("tickets").select {
+            filter {
+                eq("user_id", userID)
+                eq("event_id", event.id)
+            }
+        }.decodeList<Ticket>().singleOrNull() ?: throw CommerceException.unavailable()
+        checkOwner(userID, client)
+        if (ticket.event.id != event.id) throw CommerceException.unavailable()
+        debug("Verified saved ticket ${ticket.id}")
+        ticket
+    }
+
+    private inline fun <T> guarded(block: () -> T): T = try {
+        block()
+    } catch (e: Exception) {
+        throw mapped(e)
+    }
+
+    private fun mapped(error: Exception): Exception {
+        if (error is CommerceException) return error
+        if (error is HttpRequestException || error is IOException) {
+            return CommerceException("Couldn't connect. Check your internet connection and try again.")
+        }
+        if (BuildConfig.DEBUG) {
+            Log.w(TAG, error.message ?: error.toString())
+            if (error is RestException) {
+                return CommerceException("Purchase service error ${error.statusCode}: ${error.error} ${error.description ?: ""}".trim())
+            }
+            if (error is SerializationException) {
+                return CommerceException("The server response couldn't be read. See the CommerceService log in Logcat.")
+            }
+        }
+        return CommerceException.unavailable()
+    }
+
+    private fun debug(message: String) {
+        if (BuildConfig.DEBUG) Log.d(TAG, message)
+    }
+
+    private companion object {
+        const val TAG = "CommerceService"
+    }
+}
+
+@Serializable
+private data class CartRow(
+    @SerialName("user_id") val userID: String,
+    val id: String,
+    val product: com.ravers.app.core.model.Product,
+    val size: String? = null,
+    val quantity: Int,
+) {
+    val item: VaultItem get() = VaultItem(id, product, size, quantity)
+}
+
+@Serializable
+private data class OrderRequest(
+    @SerialName("p_id") val id: String,
+    @SerialName("p_items") val items: List<VaultItem>,
+    @SerialName("p_address") val address: ShippingAddress,
+    @SerialName("p_payment_method") val paymentMethod: String,
+    @SerialName("p_from_vault") val fromVault: Boolean,
+)
+
+@Serializable
+private data class OrderPreferenceRequest(
+    @SerialName("p_id") val id: String,
+    @SerialName("p_items") val items: List<VaultItem>,
+    @SerialName("p_address") val address: ShippingAddress,
+    @SerialName("p_from_vault") val fromVault: Boolean,
+    @SerialName("p_method") val methodID: String,
+)
+
+@Serializable
+private data class TicketRequest(
+    val id: String,
+    @SerialName("user_id") val userID: String,
+    @SerialName("event_id") val eventID: String,
+    val event: Event,
+    val tier: Pass,
+    val quantity: Int,
+    val total: Int,
+)
+
+@Serializable
+private data class TicketPreferenceRequest(
+    @SerialName("p_id") val id: String,
+    @SerialName("p_event") val event: Event,
+    @SerialName("p_tier") val tier: Pass,
+    @SerialName("p_method") val methodID: String,
+)
