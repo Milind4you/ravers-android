@@ -200,54 +200,13 @@ private fun MainTabView(session: AppSession) {
     }
 }
 
-/** Frosted tab bar: a red signal line rides above the selected tab. */
+/** The app's tab bar: a fluid curved bar whose bump springs to the selected tab. See [FluidTabBar]. */
 @Composable
 private fun RvTabBar(selection: AppTab, vaultCount: Int, onSelect: (AppTab) -> Unit) {
-    val haptics = rememberHaptics()
-    // Content never scrolls under the tab bar, so it uses the glass tint without a blur source.
-    RvFrostedBar(hazeState = null) {
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().height(64.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            AppTab.entries.forEach { tab ->
-                val selected = tab == selection
-                val tint by animateColorAsState(if (selected) Rv.Red else Rv.TextDim, RvMotion.tween(RvMotion.FAST), label = "tabTint")
-                val lineWidth by animateDpAsState(if (selected) 22.dp else 0.dp, RvMotion.tween(RvMotion.BASE), label = "tabLine")
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .semantics(mergeDescendants = true) {
-                            this.selected = selected
-                            contentDescription = if (tab == AppTab.Vault && vaultCount > 0) "${tab.label}, $vaultCount ${if (vaultCount == 1) "item" else "items"}" else tab.label
-                        }
-                        .pressable(role = Role.Tab, pressedScale = 0.92f) {
-                            if (!selected) haptics.tick()
-                            onSelect(tab)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(Modifier.align(Alignment.TopCenter).width(lineWidth).height(2.dp).clip(CircleShape).background(Rv.Red))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box {
-                            Icon(RvIcons.of(if (selected) tab.selectedSymbol else tab.symbol), null, tint = tint, modifier = Modifier.size(24.dp))
-                            if (tab == AppTab.Vault && vaultCount > 0) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 10.dp, y = (-6).dp)
-                                        .sizeIn(minWidth = 18.dp, minHeight = 18.dp)
-                                        .clip(CircleShape)
-                                        .background(Rv.Red)
-                                        .padding(horizontal = 4.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(if (vaultCount > 99) "99+" else "$vaultCount", style = RvType.monoS, color = Rv.OnRed)
-                                }
-                            }
-                        }
-                        Text(tab.label.uppercase(), style = RvType.monoS, color = tint, modifier = Modifier.padding(top = 4.dp))
-                    }
-                }
-            }
-        }
-    }
+    FluidTabBar(
+        tabs = AppTab.entries,
+        selection = selection,
+        onSelect = onSelect,
+        badgeFor = { if (it == AppTab.Vault) vaultCount else 0 },
+    )
 }
