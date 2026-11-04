@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -75,10 +76,36 @@ fun TabHeader(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
             eyebrow?.let { Eyebrow(it, color = Rv.Red) }
-            Text(title.uppercase(), style = RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
+            AutoFitText(title.uppercase(), RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
         }
         Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
     }
+}
+
+/**
+ * Single-line text that steps its font size down until it fits, so display
+ * headlines never break mid-word ("RAVERS.I / N") on narrow phones.
+ */
+@Composable
+fun AutoFitText(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = Rv.Text, minScale: Float = 0.6f) {
+    var scale by remember(text) { mutableStateOf(1f) }
+    var fits by remember(text) { mutableStateOf(false) }
+    Text(
+        text,
+        style = style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale),
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        // Skip drawing the intermediate, overflowing sizes.
+        modifier = modifier.drawWithContent { if (fits) drawContent() },
+        onTextLayout = {
+            if (it.hasVisualOverflow && scale > minScale) {
+                scale = (scale - 0.08f).coerceAtLeast(minScale)
+            } else {
+                fits = true
+            }
+        },
+    )
 }
 
 /** Top bar for pushed screens: back button, optional title, trailing actions. */

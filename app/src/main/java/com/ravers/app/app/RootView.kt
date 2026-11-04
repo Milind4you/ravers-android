@@ -212,7 +212,7 @@ private fun RvTabBar(selection: AppTab, vaultCount: Int, onSelect: (AppTab) -> U
                         .fillMaxSize()
                         .semantics {
                             this.selected = selected
-                            contentDescription = if (tab == AppTab.Vault && vaultCount > 0) "${tab.label}, $vaultCount items" else tab.label
+                            contentDescription = if (tab == AppTab.Vault && vaultCount > 0) "${tab.label}, $vaultCount ${if (vaultCount == 1) "item" else "items"}" else tab.label
                         }
                         .pressable(role = Role.Tab, pressedScale = 0.92f) {
                             if (!selected) haptics.tick()
