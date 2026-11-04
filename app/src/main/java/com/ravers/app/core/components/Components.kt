@@ -226,7 +226,7 @@ fun SelectChip(text: String, selected: Boolean, modifier: Modifier = Modifier, o
     val haptics = rememberHaptics()
     Box(
         modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = RvSpace.touch)
             .clip(CircleShape)
             .background(fill)
             .border(1.dp, stroke, CircleShape)
