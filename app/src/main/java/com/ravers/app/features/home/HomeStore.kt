@@ -8,14 +8,17 @@ import com.ravers.app.core.model.Product
 data class CategoryOption(val id: String, val title: String, val icon: String)
 
 class HomeViewModel {
+    companion object {
+        const val ALL = "ALL"
+    }
+
     var heroProduct by mutableStateOf<Product?>(null)
     var newDrops by mutableStateOf<List<Product>>(emptyList())
     var catalog by mutableStateOf<List<Product>>(emptyList())
-    var selectedCategory by mutableStateOf("ALL")
 
     // `icon` names the SF Symbol the iOS build uses; see RvIcons for the mapping.
     val categories = listOf(
-        CategoryOption("ALL", "ALL", "square.grid.2x2.fill"),
+        CategoryOption(ALL, "ALL", "square.grid.2x2.fill"),
         CategoryOption("HEADWEAR", "HEADWEAR", "hat.cap.fill"),
         CategoryOption("T-SHIRTS", "T-SHIRTS", "tshirt.fill"),
         CategoryOption("HOODIES", "HOODIES", "hanger"),
@@ -24,8 +27,9 @@ class HomeViewModel {
         CategoryOption("ACCESSORIES", "ACCESSORIES", "eyeglasses"),
     )
 
-    val filteredCatalog: List<Product>
-        get() = if (selectedCategory == "ALL") catalog else catalog.filter { it.category == selectedCategory }
+    /** The catalog narrowed to [category] ("ALL" keeps everything). */
+    fun filtered(category: String): List<Product> =
+        if (category == ALL) catalog else catalog.filter { it.category == category }
 
     fun load() {
         if (heroProduct != null && newDrops.isNotEmpty() && catalog.isNotEmpty()) return

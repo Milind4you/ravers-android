@@ -1,16 +1,27 @@
 package com.ravers.app.features.checkout
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -23,117 +34,211 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalPayments
 import com.ravers.app.app.LocalVault
+import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.Price
+import com.ravers.app.core.components.RvBanner
+import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvCard
+import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvIcons
+import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.model.Ticket
+import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvFont
+import com.ravers.app.core.theme.RvMotion
+import com.ravers.app.core.theme.RvRadius
+import com.ravers.app.core.theme.RvSpace
+import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
 import java.util.UUID
 
+/**
+ * Single-step pass booking (tier + payment preference) followed by a confirmation.
+ * The header says what the screen is rather than pretending to be step 2 of 2.
+ */
 @Composable
 fun TicketCheckoutFlowView(event: Event, tiers: List<Pass>, onFinish: () -> Unit, onCompleted: () -> Unit) {
+    var ticket by remember { mutableStateOf<Ticket?>(null) }
+    val reduced = LocalReducedMotion.current
+    val slide = RvMotion.tween<IntOffset>(RvMotion.SLOW)
+    val fade = RvMotion.tween<Float>(RvMotion.BASE)
+    AnimatedContent(
+        targetState = ticket,
+        transitionSpec = {
+            val transform = if (reduced) {
+                fadeIn(fade) togetherWith fadeOut(fade)
+            } else {
+                slideInHorizontally(slide) { it / 3 } + fadeIn(fade) togetherWith slideOutHorizontally(slide) { -it / 6 } + fadeOut(fade)
+            }
+            transform.using(SizeTransform(clip = false))
+        },
+        contentKey = { it != null },
+        modifier = Modifier.fillMaxSize().background(Rv.Background),
+        label = "ticketStep",
+    ) { saved ->
+        if (saved != null) BookingSavedView(saved, onCompleted) else BookingForm(event, tiers, onFinish) { ticket = it }
+    }
+}
+
+@Composable
+private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, onBooked: (Ticket) -> Unit) {
     val vault = LocalVault.current
     val payments = LocalPayments.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
     var selectedTierID by rememberSaveable { mutableStateOf(tiers.firstOrNull()?.id ?: "") }
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
     var paymentDraft by remember { mutableStateOf(PaymentMethodDraft()) }
+    // Survives process death so a retry reuses the same request (the server dedupes on it).
     val requestID = rememberSaveable { UUID.randomUUID().toString().uppercase() }
-    var isBooking by rememberSaveable { mutableStateOf(false) }
+    // In-memory only, so a restored screen never stays locked on "SAVING BOOKING…".
+    var isBooking by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var ticket by remember { mutableStateOf<Ticket?>(null) }
     val selectedTier = tiers.firstOrNull { it.id == selectedTierID }
-    val price = Fmt.rupees(selectedTier?.price ?: 0)
-
-    ticket?.let { saved ->
-        BackHandler(onBack = onCompleted)
-        Column(
-            Modifier.fillMaxSize().background(Rv.Background),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(
-                Modifier.weight(1f).statusBarsPadding().padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically),
-            ) {
-                Icon(RvIcons.of("ticket.fill"), null, tint = Rv.Red, modifier = Modifier.size(64.dp))
-                Text("BOOKING SAVED", style = RvFont.system(28, FontWeight.Bold), color = Rv.Text)
-                Text(
-                    "Payment is pending. Your booking and chosen payment preference are saved in your account.",
-                    textAlign = TextAlign.Center, color = Rv.TextMuted,
-                )
-                SelectionContainer {
-                    Text("Booking reference: ${saved.id}", style = RvFont.system(12, mono = true, weight = FontWeight.Normal), color = Rv.TextMuted)
-                }
-                saved.paymentMethod?.let { method ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(RvIcons.of(if (method == "card") "creditcard" else "indianrupeesign.circle"), null, tint = Rv.Text)
-                        Text(if (method == "card") "Card preference saved" else "UPI preference saved", style = RvFont.system(15), color = Rv.Text)
-                    }
-                }
-            }
-            CheckoutBottomButton("VIEW MY PASS", true, onCompleted)
-        }
-        return
-    }
+    val hasEnded = event.date <= Clock.System.now()
 
     BackHandler { if (!isBooking) onFinish() }
-    val enabled = !isBooking && !vault.isBusy && !payments.isBusy && selectedTier != null &&
-        paymentIsValid(payments.methods, selectedMethodID, paymentDraft) && event.date > Clock.System.now()
+    val enabled = !vault.isBusy && !payments.isBusy && selectedTier != null && !hasEnded &&
+        paymentIsValid(payments.methods, selectedMethodID, paymentDraft)
     CheckoutScaffold(
+        header = { CheckoutHeader("Book pass", "Pass · Payment", { if (!isBooking) onFinish() }, closeEnabled = !isBooking) },
         bottom = {
-            CheckoutBottomButton(if (isBooking) "SAVING BOOKING…" else "BOOK PASS · $price", enabled) {
-                val tier = selectedTier ?: return@CheckoutBottomButton
-                if (isBooking || event.date <= Clock.System.now()) return@CheckoutBottomButton
-                isBooking = true
-                errorMessage = null
-                scope.launch {
-                    try {
-                        val method = payments.resolve(selectedMethodID, paymentDraft)
-                        selectedMethodID = method.id
-                        ticket = vault.bookTicket(requestID, event, tier, method.id)
-                    } catch (e: Exception) {
-                        errorMessage = e.message
-                    } finally {
-                        isBooking = false
-                    }
-                }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Eyebrow("Total · 1 entry", modifier = Modifier.weight(1f))
+                Price(selectedTier?.price ?: 0, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
+            RvButton(
+                if (isBooking) "SAVING BOOKING…" else "BOOK PASS",
+                onClick = {
+                    val tier = selectedTier ?: return@RvButton
+                    if (isBooking || event.date <= Clock.System.now()) return@RvButton
+                    isBooking = true
+                    errorMessage = null
+                    scope.launch {
+                        try {
+                            val method = payments.resolve(selectedMethodID, paymentDraft)
+                            selectedMethodID = method.id
+                            val booked = vault.bookTicket(requestID, event, tier, method.id)
+                            haptics.confirm()
+                            onBooked(booked)
+                        } catch (e: Exception) {
+                            haptics.reject()
+                            errorMessage = e.message ?: "We couldn't save your booking. Please try again."
+                        } finally {
+                            isBooking = false
+                        }
+                    }
+                },
+                enabled = enabled,
+                loading = isBooking,
+            )
         },
     ) {
-        CheckoutHeader("TICKET PAYMENT", 2) { if (!isBooking) onFinish() }
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(RvIcons.of("ticket.fill"), null, tint = Rv.Red, modifier = Modifier.size(36.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(event.name, style = RvFont.system(20, FontWeight.Bold), color = Rv.Text)
-                Text(event.venue, style = RvFont.system(15), color = Rv.TextMuted)
-                Text(Fmt.dateTime(event.date), style = RvFont.system(13), color = Rv.TextMuted)
+        RvCard(Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                Eyebrow(Fmt.dateBadge(event.date) + " · " + Fmt.time(event.date), color = Rv.Red)
+                Text(event.name.uppercase(), style = RvType.displayM, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("${event.venue}, ${event.city}", style = RvType.bodyS, color = Rv.TextMuted)
             }
         }
-        MenuPicker("Ticket tier", selectedTier, tiers, { it?.let { t -> "${t.name} · ₹${"%,d".format(t.price)}" } ?: "" }) {
-            selectedTierID = it?.id ?: ""
+        if (hasEnded) RvBanner("This event has already started, so passes can't be booked.")
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            SectionHeader("Tier")
+            tiers.forEach { tier ->
+                ChoiceRow(selected = tier.id == selectedTierID, enabled = !isBooking, onClick = { selectedTierID = tier.id }) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                        Text(tier.name, style = RvType.titleS, color = Rv.Text)
+                        val meta = listOfNotNull(tier.detail, tier.remaining?.let { "$it left" }).joinToString(" · ")
+                        if (meta.isNotEmpty()) Text(meta, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
+                    }
+                    Price(tier.price)
+                }
+            }
         }
-        Text("1 entry", style = RvFont.system(13), color = Rv.TextMuted)
         CheckoutPaymentChoice(selectedMethodID, { selectedMethodID = it }, paymentDraft) { paymentDraft = it }
         Text(
             "Your booking will be saved with payment pending. No payment is collected on this screen. " +
                 "Your event group opens after payment confirmation.",
-            style = RvFont.system(13), color = Rv.TextMuted,
+            style = RvType.bodyS,
+            color = Rv.TextDim,
         )
-        Row(Modifier.fillMaxWidth()) {
-            Text("TOTAL", style = RvFont.system(17, FontWeight.SemiBold), color = Rv.Text)
+        errorMessage?.let { RvBanner(it) }
+    }
+}
+
+@Composable
+private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
+    BackHandler(onBack = onCompleted)
+    Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier
+                .widthIn(max = CheckoutMaxWidth)
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = RvSpace.gutter, vertical = RvSpace.l),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+        ) {
             Spacer(Modifier.weight(1f))
-            Text(price, style = RvFont.system(17, FontWeight.SemiBold), color = Rv.Text)
+            Box(
+                Modifier.size(88.dp).clip(RvRadius.pill).background(Rv.RedTint).border(1.dp, Rv.Red.copy(alpha = 0.4f), RvRadius.pill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(RvIcons.of("ticket.fill"), null, tint = Rv.Red, modifier = Modifier.size(38.dp))
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Eyebrow("// Booking saved", color = Rv.Red)
+                Text("YOU'RE ON THE LIST", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                Text(
+                    "Payment is pending. Your pass goes live in the Vault once payment is confirmed.",
+                    style = RvType.body,
+                    color = Rv.TextMuted,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            RvCard(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Eyebrow("Booking", modifier = Modifier.weight(1f))
+                        SelectionContainer { Text(saved.id.takeLast(8).uppercase(), style = RvType.mono, color = Rv.Text) }
+                    }
+                    RvDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Eyebrow("Tier", modifier = Modifier.weight(1f))
+                        Text(saved.tier.name, style = RvType.titleS, color = Rv.Text)
+                    }
+                    saved.paymentMethod?.let { method ->
+                        RvDivider()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Eyebrow("Preference", modifier = Modifier.weight(1f))
+                            Text(if (method == "card") "CARD" else "UPI", style = RvType.monoS, color = Rv.Text)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            RvButton("VIEW MY PASS", onCompleted)
         }
-        errorMessage?.let { Text(it, style = RvFont.system(13), color = Rv.Red) }
     }
 }
