@@ -7,9 +7,15 @@ import com.ravers.app.core.model.SwiftDateSerializer
 import com.ravers.app.core.model.UserProfile
 import com.ravers.app.core.supabase.SupabaseProvider
 import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.auth.SignOutScope
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.user.UserInfo
+import io.github.jan.supabase.exceptions.HttpRequestException
+import io.github.jan.supabase.exceptions.RestException
+import io.github.jan.supabase.postgrest.RpcMethod
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.storage.storage
 import io.ktor.http.ContentType
 import kotlinx.coroutines.async
@@ -37,6 +43,9 @@ class ProfileService {
     private val bucket = "profile-images"
 
     private fun client(): SupabaseClient = SupabaseProvider.client()
+
+    /** The signed-in account's email (from the auth session, not the editable profile field). */
+    fun accountEmail(): String? = runCatching { client().auth.currentUserOrNull()?.email }.getOrNull()
 
     /** Persist contact data under the session UUID; never look up an account by email. */
     suspend fun prepareProfile(user: UserInfo) {
@@ -204,9 +213,19 @@ class ProfileService {
         client.from("profile_preferences").upsert(preferencesRow(userID, profile, settings))
     }
 
+    /**
+     * Publishes (isHostingRave = true) or unpublishes (false) the user's hosted rave.
+     * Unpublishing only flips the flag, so the details stay for a later re-publish.
+     */
     suspend fun saveHostedRave(profile: UserProfile) {
         val client = client()
         val userID = client.auth.currentUserOrNull()?.id ?: throw ProfileServiceException.NotAuthenticated()
+        if (!profile.isHostingRave) {
+            client.from("profiles").update(buildJsonObject { put("is_hosting_rave", false) }) {
+                filter { eq("id", userID) }
+            }
+            return
+        }
         val name = profile.hostedRaveName.trim()
         val venue = profile.hostedRaveVenue.trim()
         val details = profile.hostedRaveDetails.trim()
@@ -219,6 +238,53 @@ class ProfileService {
         client.from("profiles").update(
             HostedRaveWriteRow(true, name, profile.hostedRaveDate, venue, details),
         ) { filter { eq("id", userID) } }
+    }
+
+    /**
+     * Self-service account deletion:
+     * 1. confirm the `delete_my_account` RPC is deployed (a read-only probe that cannot delete anything),
+     * 2. delete every file in the user's `profile-images` folder (only the owner may, so this must come first),
+     * 3. call the RPC, which deletes the auth user and cascades every user-owned row,
+     * 4. sign out locally.
+     * Throws [ProfileServiceException.AccountDeletionUnavailable] when the RPC isn't deployed yet,
+     * before anything has been touched.
+     */
+    suspend fun deleteAccount() {
+        val client = client()
+        val userID = client.auth.currentUserOrNull()?.id ?: throw ProfileServiceException.NotAuthenticated()
+
+        // PostgREST runs GET/HEAD RPCs in a read-only transaction, so this only resolves the function.
+        try {
+            client.postgrest.rpc("delete_my_account") { method = RpcMethod.HEAD }
+        } catch (e: Exception) {
+            if (isMissingFunction(e)) throw ProfileServiceException.AccountDeletionUnavailable()
+            if (e is HttpRequestException) throw e
+            // Any other error (e.g. "read-only transaction") means the function exists.
+        }
+
+        val folder = userID.lowercase()
+        val storage = client.storage.from(bucket)
+        while (true) {
+            val files = storage.list(folder) { limit = 100 }
+            if (files.isEmpty()) break
+            storage.delete(files.map { "$folder/${it.name}" })
+            if (files.size < 100) break
+        }
+
+        try {
+            client.postgrest.rpc("delete_my_account")
+        } catch (e: Exception) {
+            if (isMissingFunction(e)) throw ProfileServiceException.AccountDeletionUnavailable()
+            throw e
+        }
+        runCatching { client.auth.signOut(SignOutScope.LOCAL) }
+    }
+
+    private fun isMissingFunction(e: Exception): Boolean {
+        val text = listOfNotNull(e.message, (e as? RestException)?.error, (e as? RestException)?.description)
+            .joinToString(" ").lowercase()
+        // PGRST202 is returned with HTTP 404; nothing else on /rpc/delete_my_account is a 404.
+        return "pgrst202" in text || "could not find the function" in text || (e as? RestException)?.statusCode == 404
     }
 
     private suspend fun deletePhoto(client: SupabaseClient, userID: String, position: Int) {
@@ -325,6 +391,9 @@ sealed class ProfileServiceException(message: String) : Exception(message) {
     class NotAuthenticated : ProfileServiceException("Your Supabase session is unavailable. Sign in again, then retry.")
     class InvalidImage : ProfileServiceException("One of the selected photos could not be read. Choose a different image.")
     class InvalidField(message: String) : ProfileServiceException(message)
+    class AccountDeletionUnavailable : ProfileServiceException(
+        "Account deletion isn't available yet. Email support@theravers.app and we'll delete it within 30 days.",
+    )
 }
 
 @Serializable
