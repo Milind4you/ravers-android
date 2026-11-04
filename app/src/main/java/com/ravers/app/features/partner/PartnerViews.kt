@@ -661,8 +661,8 @@ fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}) 
             SectionHeader("How to unlock")
             UnlockOption(
                 number = "01",
-                title = "Buy a Partner Key piece",
-                body = "Pick up a piece from the drop. Look for the tag below. Rave Sync opens as soon as your order is placed.",
+                title = "Order from the drop",
+                body = "Any RAVERS.IN order unlocks Rave Sync as soon as it's placed. Partner Key pieces carry the tag below.",
                 tag = { PartnerKeyTag() },
             ) { RvButton("SHOP THE DROP", goToStore, leadingSymbol = "bag") }
             UnlockOption(
