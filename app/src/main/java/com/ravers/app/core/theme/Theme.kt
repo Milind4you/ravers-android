@@ -1,84 +1,293 @@
 package com.ravers.app.core.theme
 
+import android.provider.Settings
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.ravers.app.R
 
-// The "Chrome Noir" palette — one source of truth for brand colors (Color+Theme.swift).
+/*
+ * RAVERS.IN design system — "Chrome Noir Signal".
+ * Near-black industrial surfaces, one saturated signal red, warm bone text,
+ * Syne for display, Hanken Grotesk for reading, Space Mono for readouts.
+ * See docs/redesign/DESIGN_SYSTEM.md.
+ */
+
+/** Colour tokens. Prefer these over raw `Color(...)` / `Color.White.copy(...)`. */
 object Rv {
     /** App background — near-black. */
-    val Background = Color(0.024f, 0.024f, 0.027f)
-    /** Slightly lifted surface (cards, fields). */
-    val Surface = Color(0.071f, 0.075f, 0.090f)
+    val Background = Color(0xFF060607)
+    /** Sunken areas: input wells, segmented tracks. */
+    val Surface0 = Color(0xFF0C0D10)
+    /** Default card / sheet surface. */
+    val Surface = Color(0xFF121317)
+    /** Raised surface: chips, rows inside cards, pressed states. */
+    val Surface2 = Color(0xFF1A1B21)
+    /** Translucent fill for ghost controls over imagery. */
+    val Overlay = Color.White.copy(alpha = 0.06f)
+    /** Glass bar tint (used under Haze blur and as the no-blur fallback). */
+    val Glass = Color(0xFF0B0B0E).copy(alpha = 0.78f)
+
     /** Hairline borders / dividers. */
     val Border = Color.White.copy(alpha = 0.12f)
-    /** Primary accent — the signature red. */
-    val Red = Color(0.95f, 0.02f, 0.12f)
+    val Hairline = Color.White.copy(alpha = 0.07f)
+    val BorderStrong = Color.White.copy(alpha = 0.22f)
+
+    /** Primary accent — the signal red. */
+    val Red = Color(0xFFF2051F)
     /** Deep red used in gradients. */
-    val RedDeep = Color(0.65f, 0.02f, 0.05f)
+    val RedDeep = Color(0xFFA6050D)
+    /** Red tint for selected fills / glows. */
+    val RedTint = Color(0xFFF2051F).copy(alpha = 0.14f)
+    val OnRed = Color.White
+
     /** Primary text — warm bone white. */
-    val Text = Color(0.96f, 0.949f, 0.918f)
-    /** Muted secondary text. */
-    val TextMuted = Color(0.769f, 0.741f, 0.675f)
+    val Text = Color(0xFFF5F2EA)
+    /** Secondary text. */
+    val TextMuted = Color(0xFFC4BDAC)
+    /** Tertiary text: captions, placeholders (≥4.5:1 on Background). */
+    val TextDim = Color(0xFF8E897D)
+
+    val Success = Color(0xFF3DDC97)
+    val Warning = Color(0xFFFFB020)
+    /** Modal scrim and image legibility shade. */
+    val Scrim = Color.Black.copy(alpha = 0.62f)
 }
 
 // Reusable gradients (Gradients.swift).
 object RvGradient {
     /** Full-screen dark background wash with a subtle red bleed. */
     val background: Brush = Brush.linearGradient(
-        colors = listOf(Color.Black, Color(0.25f, 0.02f, 0.04f), Color.Black),
+        colors = listOf(Color.Black, Color(0xFF40050A), Color.Black),
         start = Offset.Zero,
         end = Offset.Infinite,
     )
 
     /** The red gradient used on primary buttons. */
     val redCTA: Brush = Brush.horizontalGradient(listOf(Rv.Red, Rv.RedDeep))
+
+    /** Bottom-up legibility shade for text over photography. */
+    val imageScrim: Brush = Brush.verticalGradient(
+        0.35f to Color.Transparent,
+        0.7f to Color.Black.copy(alpha = 0.45f),
+        1f to Color.Black.copy(alpha = 0.92f),
+    )
+
+    /** Used when an image asset is missing. */
+    val fallback: Brush = Brush.linearGradient(
+        listOf(Rv.RedDeep, Color.Black),
+        start = Offset(Float.POSITIVE_INFINITY, 0f),
+        end = Offset(0f, Float.POSITIVE_INFINITY),
+    )
 }
 
-// Typography helpers (Font+Theme.swift). System fonts until the brand fonts ship.
+/** 4-pt spacing scale. [gutter] is the screen edge inset used by every tab. */
+object RvSpace {
+    val xxs = 2.dp
+    val xs = 4.dp
+    val s = 8.dp
+    val m = 12.dp
+    val l = 16.dp
+    val xl = 24.dp
+    val xxl = 32.dp
+    val xxxl = 48.dp
+    val gutter = 18.dp
+    /** Minimum touch target. */
+    val touch = 48.dp
+}
+
+/** Corner radii. Industrial = small radii; pills only for chips and tags. */
+object RvRadius {
+    val xs = 4.dp
+    val s = 10.dp
+    val m = 16.dp
+    val l = 24.dp
+    val shapeXS = RoundedCornerShape(xs)
+    val shapeS = RoundedCornerShape(s)
+    val shapeM = RoundedCornerShape(m)
+    val shapeL = RoundedCornerShape(l)
+    val pill = CircleShape
+}
+
+/** Motion tokens. Always go through [RvMotion.tween]/[RvMotion.spring] so reduced motion is honoured. */
+object RvMotion {
+    const val FAST = 120
+    const val BASE = 220
+    const val SLOW = 360
+    /** M3 emphasized easing — fast out, long settle. */
+    val Emphasized: Easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val EmphasizedDecelerate: Easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+    val EmphasizedAccelerate: Easing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> tween(duration: Int = BASE, easing: Easing = Emphasized): FiniteAnimationSpec<T> =
+        if (LocalReducedMotion.current) snap() else androidx.compose.animation.core.tween(duration, easing = easing)
+
+    @Composable
+    @ReadOnlyComposable
+    fun <T> spring(
+        dampingRatio: Float = Spring.DampingRatioLowBouncy,
+        stiffness: Float = Spring.StiffnessMediumLow,
+    ): FiniteAnimationSpec<T> = if (LocalReducedMotion.current) snap() else androidx.compose.animation.core.spring(dampingRatio, stiffness)
+
+    /** Non-composable variants for use inside `Animatable.animateTo` calls. */
+    fun <T> tweenSpec(reduced: Boolean, duration: Int = BASE, easing: Easing = Emphasized): FiniteAnimationSpec<T> =
+        if (reduced) snap() else androidx.compose.animation.core.tween(duration, easing = easing)
+
+    fun <T> springSpec(reduced: Boolean, dampingRatio: Float = Spring.DampingRatioLowBouncy, stiffness: Float = Spring.StiffnessMediumLow): FiniteAnimationSpec<T> =
+        if (reduced) snap() else androidx.compose.animation.core.spring(dampingRatio, stiffness)
+}
+
+/** True when the system animator scale is 0 (Settings ▸ Accessibility ▸ Remove animations). */
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
+// Brand font families. Syne and Hanken Grotesk are variable fonts; each weight pins the wght axis.
+@OptIn(ExperimentalTextApi::class)
+private fun variable(res: Int, vararg weights: Int) = FontFamily(
+    weights.map { w ->
+        Font(res, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+    },
+)
+
+object RvFonts {
+    /** Display: Syne (400–800). */
+    val Syne = variable(R.font.syne, 400, 500, 600, 700, 800)
+    /** Body / UI: Hanken Grotesk (100–900). */
+    val Hanken = variable(R.font.hanken_grotesk, 300, 400, 500, 600, 700, 800, 900)
+    /** Readouts: dates, prices, codes, eyebrows. */
+    val SpaceMono = FontFamily(
+        Font(R.font.space_mono_regular, FontWeight.Normal),
+        Font(R.font.space_mono_bold, FontWeight.Bold),
+    )
+}
+
+/**
+ * The named type scale. Display styles are meant for UPPERCASE copy;
+ * [eyebrow] and the mono styles are the "frequency readout" signature.
+ */
+object RvType {
+    val displayXL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 44.sp, lineHeight = 44.sp, letterSpacing = (-0.02).em)
+    val displayL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp, lineHeight = 36.sp, letterSpacing = (-0.015).em)
+    val displayM = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 28.sp, letterSpacing = (-0.01).em)
+    val displayS = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 24.sp)
+
+    val titleL = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 26.sp)
+    val titleM = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 22.sp)
+    val titleS = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
+
+    val body = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp)
+    val bodyS = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp)
+    val label = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 16.sp)
+    val button = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = 0.02.em)
+
+    /** Uppercase section eyebrow, e.g. "LINEUP", "CATEGORY". */
+    val eyebrow = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.16.em)
+    val mono = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp)
+    val monoS = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.06.em)
+    val price = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 18.sp)
+}
+
+// Typography helpers (Font+Theme.swift), now backed by the brand fonts.
 object RvFont {
-    /** Big display headline (Syne ExtraBold later). */
-    fun display(size: TextUnit) = TextStyle(fontSize = size, fontWeight = FontWeight.Black)
+    fun display(size: TextUnit) = RvType.displayM.copy(fontSize = size, lineHeight = size * 1.05f)
 
-    /** Body copy (Hanken Grotesk later). */
-    fun body(size: TextUnit) = TextStyle(fontSize = size, fontWeight = FontWeight.Normal)
+    fun body(size: TextUnit) = RvType.body.copy(fontSize = size, lineHeight = size * 1.45f)
 
-    /** Mono label / eyebrow / ticket text (Space Mono later). */
     fun mono(size: TextUnit, weight: FontWeight = FontWeight.Bold) =
-        TextStyle(fontSize = size, fontWeight = weight, fontFamily = FontFamily.Monospace)
+        TextStyle(fontSize = size, fontWeight = weight, fontFamily = RvFonts.SpaceMono)
 
-    /** Equivalent of SwiftUI's `.system(size:weight:)`. */
-    fun system(size: Int, weight: FontWeight = FontWeight.Normal, mono: Boolean = false) =
-        TextStyle(
+    /**
+     * Equivalent of SwiftUI's `.system(size:weight:)`, mapped onto the brand:
+     * mono → Space Mono, Black/ExtraBold at 20sp+ → Syne display, everything else → Hanken Grotesk.
+     * New code should use [RvType] directly.
+     */
+    fun system(size: Int, weight: FontWeight = FontWeight.Normal, mono: Boolean = false): TextStyle {
+        val family = when {
+            mono -> RvFonts.SpaceMono
+            weight >= FontWeight.ExtraBold && size >= 20 -> RvFonts.Syne
+            else -> RvFonts.Hanken
+        }
+        val w = when {
+            mono -> if (weight >= FontWeight.SemiBold) FontWeight.Bold else FontWeight.Normal
+            family == RvFonts.Syne -> FontWeight.ExtraBold
+            else -> weight
+        }
+        return TextStyle(
             fontSize = size.sp,
-            fontWeight = weight,
-            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            fontWeight = w,
+            fontFamily = family,
+            letterSpacing = if (family == RvFonts.Syne) (-0.01).em else TextUnit.Unspecified,
         )
+    }
+}
+
+private val MaterialType = Typography().let { t ->
+    fun TextStyle.brand() = copy(fontFamily = RvFonts.Hanken)
+    Typography(
+        displayLarge = t.displayLarge.brand(), displayMedium = t.displayMedium.brand(), displaySmall = t.displaySmall.brand(),
+        headlineLarge = t.headlineLarge.brand(), headlineMedium = t.headlineMedium.brand(), headlineSmall = RvType.titleL,
+        titleLarge = RvType.titleL, titleMedium = RvType.titleM, titleSmall = RvType.titleS,
+        bodyLarge = RvType.body, bodyMedium = RvType.body, bodySmall = RvType.bodyS,
+        labelLarge = RvType.label, labelMedium = RvType.label, labelSmall = t.labelSmall.brand(),
+    )
 }
 
 @Composable
 fun RaversTheme(content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val reduced = remember {
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
     // The app is dark-only, like the iOS build.
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Rv.Red,
-            onPrimary = Color.White,
-            background = Rv.Background,
-            onBackground = Rv.Text,
-            surface = Rv.Surface,
-            onSurface = Rv.Text,
-            onSurfaceVariant = Rv.TextMuted,
-            outline = Rv.Border,
-            error = Rv.Red,
-        ),
-        content = content,
-    )
+    CompositionLocalProvider(LocalReducedMotion provides reduced) {
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                primary = Rv.Red,
+                onPrimary = Rv.OnRed,
+                background = Rv.Background,
+                onBackground = Rv.Text,
+                surface = Rv.Surface,
+                onSurface = Rv.Text,
+                surfaceContainer = Rv.Surface,
+                surfaceContainerHigh = Rv.Surface2,
+                surfaceContainerHighest = Rv.Surface2,
+                onSurfaceVariant = Rv.TextMuted,
+                outline = Rv.Border,
+                outlineVariant = Rv.Hairline,
+                error = Rv.Red,
+                scrim = Color.Black,
+            ),
+            typography = MaterialType,
+            content = content,
+        )
+    }
 }

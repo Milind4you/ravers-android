@@ -2,6 +2,8 @@ package com.ravers.app.app
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -9,70 +11,114 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.staticCompositionLocalOf
-import com.ravers.app.features.ProfileViewModel
-import com.ravers.app.features.WishlistStore
+import androidx.compose.ui.unit.IntOffset
+import com.ravers.app.core.components.LocalNavAnimatedScope
+import com.ravers.app.core.theme.LocalReducedMotion
+import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.features.auth.AuthViewModel
 import com.ravers.app.features.checkout.PaymentMethodStore
 import com.ravers.app.features.match.MatchStore
+import com.ravers.app.features.party.BookmarkStore
+import com.ravers.app.features.profile.ProfileViewModel
 import com.ravers.app.features.vault.VaultStore
+import com.ravers.app.features.vault.VaultTab
+import com.ravers.app.features.wishlist.WishlistStore
 
 // SwiftUI `.environment(...)` equivalents.
 val LocalAuth = staticCompositionLocalOf<AuthViewModel> { error("AuthViewModel not provided") }
 val LocalVault = staticCompositionLocalOf<VaultStore> { error("VaultStore not provided") }
 val LocalWishlist = staticCompositionLocalOf<WishlistStore> { error("WishlistStore not provided") }
+val LocalBookmarks = staticCompositionLocalOf<BookmarkStore> { error("BookmarkStore not provided") }
 val LocalMatches = staticCompositionLocalOf<MatchStore> { error("MatchStore not provided") }
 val LocalProfile = staticCompositionLocalOf<ProfileViewModel> { error("ProfileViewModel not provided") }
 val LocalPayments = staticCompositionLocalOf<PaymentMethodStore> { error("PaymentMethodStore not provided") }
+val LocalSession = staticCompositionLocalOf<AppSession> { error("AppSession not provided") }
 
 /** `\.showVaultPasses` — jumps to the Vault tab's PASSES section. */
 val LocalShowVaultPasses = staticCompositionLocalOf<(() -> Unit)?> { null }
 
+/** Cross-tab navigation: switch tabs or open a Vault segment from anywhere. */
+interface AppNavigator {
+    fun selectTab(tab: AppTab)
+    fun showVault(tab: VaultTab)
+}
+
+val LocalAppNavigator = staticCompositionLocalOf<AppNavigator> { error("AppNavigator not provided") }
+
 val LocalNavigator = staticCompositionLocalOf<Navigator> { error("Navigator not provided") }
 
-/** A `NavigationStack` path: push routes, pop with back. */
+/** A `NavigationStack` path: push routes, pop with back. Each push gets a unique entry id. */
 class Navigator {
-    val stack = mutableStateListOf<Route>()
+    data class Entry(val id: Long, val route: Route)
+
+    val entries = mutableStateListOf<Entry>()
+    private var nextID = 1L
+
+    /** The routes on the stack, bottom to top. */
+    val stack: List<Route> get() = entries.map { it.route }
 
     fun push(route: Route) {
-        stack.add(route)
+        entries.add(Entry(nextID++, route))
     }
 
     fun pop() {
-        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        if (entries.isNotEmpty()) entries.removeAt(entries.lastIndex)
     }
 
-    fun popToRoot() = stack.clear()
+    fun popToRoot() = entries.clear()
 }
+
+private const val ROOT_KEY = 0L
 
 /**
  * Hosts one tab's navigation stack. [root] is the tab's first screen; pushed
- * [Route]s render on top via [RouteContent] with an iOS-like slide.
+ * [Route]s render on top via [RouteContent] with a parallax slide. Each entry
+ * keeps its own saved state (scroll, selections) and drops it when popped.
  */
 @Composable
 fun NavigationStack(navigator: Navigator = remember { Navigator() }, root: @Composable () -> Unit) {
     val holder = rememberSaveableStateHolder()
+    val reduced = LocalReducedMotion.current
+    val slide = RvMotion.tween<IntOffset>(RvMotion.SLOW, RvMotion.Emphasized)
+    val fade = RvMotion.tween<Float>(RvMotion.BASE)
     CompositionLocalProvider(LocalNavigator provides navigator) {
-        BackHandler(enabled = navigator.stack.isNotEmpty()) { navigator.pop() }
-        val top = navigator.stack.lastOrNull()
-        val depth = navigator.stack.size
+        BackHandler(enabled = navigator.entries.isNotEmpty()) { navigator.pop() }
+        val top = navigator.entries.lastOrNull()
         AnimatedContent(
-            targetState = depth to top,
+            targetState = top,
             transitionSpec = {
-                if (targetState.first > initialState.first) {
-                    slideInHorizontally { it } + fadeIn() togetherWith slideOutHorizontally { -it / 3 } + fadeOut()
+                val forward = (targetState?.id ?: ROOT_KEY) > (initialState?.id ?: ROOT_KEY)
+                val transform: ContentTransform = if (reduced) {
+                    fadeIn(fade) togetherWith fadeOut(fade)
+                } else if (forward) {
+                    slideInHorizontally(slide) { it } + fadeIn(fade) togetherWith slideOutHorizontally(slide) { -it / 4 } + fadeOut(fade)
                 } else {
-                    slideInHorizontally { -it / 3 } + fadeIn() togetherWith slideOutHorizontally { it } + fadeOut()
+                    slideInHorizontally(slide) { -it / 4 } + fadeIn(fade) togetherWith slideOutHorizontally(slide) { it } + fadeOut(fade)
                 }
+                transform.apply { targetContentZIndex = if (forward) 1f else 0f }.using(SizeTransform(clip = false))
             },
+            contentKey = { it?.id ?: ROOT_KEY },
             label = "nav",
-        ) { (level, route) ->
-            holder.SaveableStateProvider(level) {
-                if (route == null) root() else RouteContent(route)
+        ) { entry ->
+            CompositionLocalProvider(LocalNavAnimatedScope provides this) {
+                holder.SaveableStateProvider(entry?.id ?: ROOT_KEY) {
+                    if (entry == null) root() else RouteContent(entry.route)
+                }
             }
+        }
+        // Forget saved state for entries that are no longer on the stack, so a
+        // re-opened screen starts fresh instead of inheriting a popped one's state.
+        val known = remember { mutableSetOf<Long>() }
+        val live = navigator.entries.map { it.id }.toSet()
+        SideEffect {
+            (known - live).forEach { holder.removeState(it) }
+            known.clear()
+            known.addAll(live)
         }
     }
 }

@@ -74,7 +74,6 @@ import com.ravers.app.core.components.plainClick
 import com.ravers.app.core.model.UpcomingPass
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvFont
-import com.ravers.app.features.ProfileViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

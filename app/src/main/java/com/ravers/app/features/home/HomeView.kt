@@ -63,7 +63,6 @@ import com.ravers.app.core.components.plainClick
 import com.ravers.app.core.model.Product
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvFont
-import com.ravers.app.features.HomeViewModel
 import com.ravers.app.features.wishlist.WishlistView
 
 @Composable

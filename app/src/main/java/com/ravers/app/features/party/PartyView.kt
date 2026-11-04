@@ -40,7 +40,6 @@ import com.ravers.app.core.components.plainClick
 import com.ravers.app.core.model.Event
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvFont
-import com.ravers.app.features.PartyViewModel
 
 @Composable
 fun PartyView() {

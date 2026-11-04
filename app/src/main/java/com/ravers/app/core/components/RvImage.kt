@@ -1,19 +1,17 @@
 package com.ravers.app.core.components
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import android.graphics.BitmapFactory
 import coil.compose.AsyncImage
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.painter.BrushPainter
+import androidx.compose.ui.graphics.painter.ColorPainter
 import com.ravers.app.R
 import com.ravers.app.core.theme.Rv
 
@@ -53,6 +51,7 @@ val RvFallbackBrush = Brush.linearGradient(listOf(Rv.RedDeep, Color.Black))
 /**
  * Shows a bundled asset, a remote URL or raw JPEG bytes, falling back to [fallback]
  * (the iOS screens' `UIImage(named:) != nil ? Image : gradient` pattern).
+ * Everything goes through Coil so images decode off the main thread at the size they're drawn.
  */
 @Composable
 fun RvImage(
@@ -60,20 +59,27 @@ fun RvImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     bytes: ByteArray? = null,
+    contentDescription: String? = null,
     fallback: @Composable (Modifier) -> Unit = { Box(it.background(RvFallbackBrush)) },
 ) {
-    if (bytes != null) {
-        val bitmap = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-        if (bitmap != null) {
-            Image(bitmap, contentDescription = null, modifier = modifier, contentScale = contentScale)
-            return
-        }
-    }
+    // `fallback` only covers "no image at all"; a failed load shows the same red wash.
     val res = name?.let { AppImages.resource(it) }
-    when {
-        res != null -> Image(painterResource(res), null, modifier = modifier, contentScale = contentScale)
-        name != null && AppImages.isRemote(name) ->
-            AsyncImage(model = name, contentDescription = null, modifier = modifier, contentScale = contentScale)
-        else -> fallback(modifier)
+    val model: Any? = when {
+        bytes != null -> bytes
+        res != null -> res
+        name != null && AppImages.isRemote(name) -> name
+        else -> null
     }
+    if (model == null) {
+        fallback(modifier)
+        return
+    }
+    AsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = contentScale,
+        placeholder = remember { ColorPainter(Rv.Surface) },
+        error = remember { BrushPainter(RvFallbackBrush) },
+    )
 }

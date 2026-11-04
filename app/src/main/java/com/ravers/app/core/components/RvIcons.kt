@@ -127,6 +127,21 @@ object RvIcons {
         "circle" to Icons.Outlined.Circle,
     )
 
+    private val labels = mapOf(
+        "chevron.left" to "Back", "xmark" to "Close", "xmark.circle.fill" to "Clear",
+        "heart" to "Add to wishlist", "heart.fill" to "Remove from wishlist",
+        "bookmark" to "Save", "bookmark.fill" to "Saved", "plus" to "Increase", "minus" to "Decrease",
+        "trash" to "Remove", "ellipsis" to "More options", "magnifyingglass" to "Search",
+        "bag" to "Bag", "square.and.arrow.up" to "Share", "qrcode" to "Show QR code",
+        "pencil" to "Edit", "square.and.pencil" to "Edit", "camera" to "Change photo", "camera.fill" to "Change photo",
+        "paperplane.fill" to "Send", "arrow.up.circle.fill" to "Send", "arrow.clockwise" to "Retry",
+        "gearshape" to "Settings", "bell" to "Notifications", "message" to "Messages",
+        "bubble.left.and.bubble.right" to "Messages", "slider.horizontal.3" to "Filters",
+    )
+
+    /** Spoken label for icon-only buttons. */
+    fun label(symbol: String): String = labels[symbol] ?: symbol.substringBefore('.').replaceFirstChar { it.uppercase() }
+
     /** Falls back to a neutral dot for symbols that have no mapping yet. */
     fun of(symbol: String): ImageVector = map[symbol] ?: Icons.Filled.Circle
 }
