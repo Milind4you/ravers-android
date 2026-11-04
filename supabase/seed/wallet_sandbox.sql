@@ -1,0 +1,93 @@
+-- Wallet sandbox seed (docs/wallet/CONTRACT.md section 2). Dummy money only.
+--
+-- Usage:
+--   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v owner_email='you@example.com' -f supabase/seed/wallet_sandbox.sql
+--
+-- Maps the 3 curated events (evt-void-frequency, evt-bassment-004, evt-bassment-005) into wallet.events
+-- with start/end times in the future, creates 1 organizer and 2 vendors (bar + food stall) with menus
+-- for each event, and makes owner_email an admin plus organizer (supervisor PIN 1234) for all 3 events.
+-- Adds the owner to wallet_beta_users. wallet_enabled stays as it is (false by default).
+-- Re-runnable: fixed ids and ON CONFLICT everywhere.
+
+\if :{?owner_email}
+\else
+    \echo 'wallet_sandbox.sql: pass -v owner_email=<email of an existing auth.users row>'
+    \quit
+\endif
+
+select set_config('wallet_seed.owner_email', :'owner_email', false);
+
+do $$
+declare
+    v_owner uuid;
+    v_org   uuid := 'a0000000-0000-4000-8000-000000000001';
+    v_eid   int;
+    v_bar   uuid;
+    v_stall uuid;
+    r       record;
+begin
+    select u.id into v_owner
+      from auth.users u
+     where lower(u.email) = lower(current_setting('wallet_seed.owner_email'));
+    if v_owner is null then
+        raise exception 'wallet_sandbox.sql: no auth.users row with email %', current_setting('wallet_seed.owner_email');
+    end if;
+
+    insert into wallet.organizers (id, name, payout_ref)
+    values (v_org, 'RAVERS Sandbox Organizer', 'sandbox-manual-transfer')
+    on conflict (id) do update set name = excluded.name;
+
+    for r in
+        select * from (values
+            ('evt-void-frequency', 'VOID FREQUENCY', 8, 1),
+            ('evt-bassment-004',   'BASSMENT 004',   9, 2),
+            ('evt-bassment-005',   'BASSMENT 005',   9, 3)
+        ) as t(event_ref, name, days_ahead, n)
+    loop
+        -- Doors 21:00 (IST) days_ahead from today, ending 7 hours later.
+        insert into wallet.events (event_ref, name, starts_at, ends_at)
+        values (r.event_ref, r.name,
+                ((now() at time zone 'Asia/Kolkata')::date + r.days_ahead + time '21:00') at time zone 'Asia/Kolkata',
+                ((now() at time zone 'Asia/Kolkata')::date + r.days_ahead + time '21:00') at time zone 'Asia/Kolkata'
+                    + interval '7 hours')
+        on conflict (event_ref) do update
+            set name = excluded.name, starts_at = excluded.starts_at, ends_at = excluded.ends_at
+          where wallet.events.status = 'open';
+        select e.eid into strict v_eid from wallet.events e where e.event_ref = r.event_ref;
+
+        v_bar   := ('b0000000-0000-4000-8000-00000000000' || r.n)::uuid;
+        v_stall := ('c0000000-0000-4000-8000-00000000000' || r.n)::uuid;
+
+        insert into wallet.vendors (id, eid, organizer_id, name) values
+            (v_bar,   v_eid, v_org, 'Main Bar'),
+            (v_stall, v_eid, v_org, 'Food Stall')
+        on conflict (id) do update set name = excluded.name, eid = excluded.eid, organizer_id = excluded.organizer_id;
+
+        insert into wallet.menu_items (id, vendor_id, name, price, sort) values
+            (('d' || r.n || '000000-0000-4000-8000-000000000001')::uuid, v_bar,   'Water',     50, 1),
+            (('d' || r.n || '000000-0000-4000-8000-000000000002')::uuid, v_bar,   'Red Bull', 250, 2),
+            (('d' || r.n || '000000-0000-4000-8000-000000000003')::uuid, v_bar,   'Beer',     300, 3),
+            (('d' || r.n || '000000-0000-4000-8000-000000000004')::uuid, v_bar,   'Cocktail', 450, 4),
+            (('e' || r.n || '000000-0000-4000-8000-000000000001')::uuid, v_stall, 'Fries',    150, 1),
+            (('e' || r.n || '000000-0000-4000-8000-000000000002')::uuid, v_stall, 'Momos',    200, 2),
+            (('e' || r.n || '000000-0000-4000-8000-000000000003')::uuid, v_stall, 'Burger',   350, 3)
+        on conflict (id) do update set name = excluded.name, price = excluded.price, sort = excluded.sort,
+                                      vendor_id = excluded.vendor_id, active = true;
+
+        insert into wallet.staff (user_id, eid, role, organizer_id, vendor_id, pin_hash)
+        values (v_owner, v_eid, 'organizer', v_org, null, extensions.crypt('1234', extensions.gen_salt('bf')))
+        on conflict (user_id, eid) do update
+            set role = 'organizer', organizer_id = excluded.organizer_id, vendor_id = null,
+                pin_hash = excluded.pin_hash;
+    end loop;
+
+    insert into wallet.admins (user_id) values (v_owner) on conflict (user_id) do nothing;
+
+    update wallet.app_config c
+       set value = c.value || jsonb_build_array(v_owner::text)
+     where c.key = 'wallet_beta_users'
+       and not (c.value ? v_owner::text);
+
+    raise notice 'wallet sandbox seeded for % (%)', current_setting('wallet_seed.owner_email'), v_owner;
+end;
+$$;

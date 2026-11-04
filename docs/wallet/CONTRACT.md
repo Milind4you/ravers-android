@@ -303,3 +303,33 @@ Declines insert into `decline_log`. More than 10 declines per minute per till in
 | ORDER_ALREADY_PAID | "Order already paid" |
 | RATE_LIMITED | "Too many scans, wait a moment" |
 | network | "No connection — payment not taken" |
+
+---
+
+## 5. Amendments from the foundation build (binding; these override the sections above)
+
+**QR / crypto**
+- `qr.ts` exports `isValidP256PublicKey(raw)`. It checks len 65, prefix 0x04, x,y < p, and that the point is on the curve. `/wallet/keys` and `/tills/register` MUST reject keys that fail it (400 BAD_REQUEST). Kotlin `EcdsaP256.publicKeyFromRaw` does the same.
+- **Signatures are malleable** (r, n−s). Never use the QR string, signature bytes or their hash as a dedupe, cache or idempotency key anywhere, client or server. **Always key on (kid, ctr).** `DeviceKeyManager` normalises signatures to low-S before building the QR.
+- `qr-vectors.json` also has `public_key_checks`.
+
+**DB behaviour, as built and tested (61 SQL checks)**
+- **`wallets.user_id`:** nullable, `on delete set null`. Account deletion anonymises the wallet; ledger and purses stay, and the purse forfeits at close.
+- **`get_wallet` with no wallet:** `{wallet_id:null, status:'active', purses:[], history:[]}`.
+- **`key_for_verify`:** also returns `wallet_status`.
+- **`flags_for` / `get_wallet_flags`:** no `ok` key. `staff` includes closed events.
+- **`redeem` step 6:** a matching (kid,ctr) + same till + same order whose payment was **reversed** → decline `ALREADY_REVERSED` (till message "This payment was refunded"). ORDER_ALREADY_PAID applies even when the earlier payment was reversed: a reversed order needs a new order id.
+- **`reverse_payment`:**
+  - The payment's organizer must equal the till's organizer.
+  - The approving PIN must belong to a supervisor/organizer of that organizer, or to an admin.
+  - Lockout counts 5 failures **per till and per (eid, user)**.
+  - The PIN is checked before payment state.
+- **`register_till`:** `RATE_LIMITED` beyond 5 new devices per user, per event, per hour for role `staff` (50 for other roles).
+- **`staff`:** CHECK that role `organizer` has an `organizer_id`.
+- **`close_event`:**
+  - before ends_at + grace without an admin force → `BAD_REQUEST`;
+  - a repeat call returns cumulative totals + `already_closed:true`.
+- **`credit_topup` after close:** posts and forfeits in the same txn.
+- **`create_topup`:** unknown event → NOT_FOUND; closed/ended → EVENT_CLOSED; same order id + same request is idempotent.
+- **New alert kinds:** `topup_payment_reused`, `till_registration_limit`, user-scoped `pin_locked`.
+- **Local test suite:** `supabase/tests/sql/run.sh` (local Postgres on 127.0.0.1:54329).
