@@ -1,6 +1,14 @@
 package com.ravers.app.features.checkout
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,16 +18,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,26 +36,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ravers.app.app.LocalPayments
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
+import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.Price
 import com.ravers.app.core.components.RvAlert
+import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvCard
+import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvIcons
-import com.ravers.app.core.components.plainClick
+import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.Order
 import com.ravers.app.core.model.Product
 import com.ravers.app.core.model.ShippingAddress
 import com.ravers.app.core.model.VaultItem
+import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvFont
+import com.ravers.app.core.theme.RvMotion
+import com.ravers.app.core.theme.RvRadius
+import com.ravers.app.core.theme.RvSpace
+import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+/** LocalPrefs key for the last shipping address used in a successful order. */
+private const val LAST_ADDRESS_KEY = "last_address"
+
+private enum class CheckoutStep { Address, Payment, Confirmed }
 
 @Composable
 fun CheckoutFlowView(product: Product, size: String?, quantity: Int, onClose: () -> Unit, onOrderCompleted: () -> Unit) {
@@ -63,62 +85,120 @@ fun CheckoutFlowView(product: Product, size: String?, quantity: Int, onClose: ()
     )
 }
 
-/** Address → Payment → Confirmed, as one full-screen flow with its own back stack. */
+/**
+ * Address → Payment → Confirmed, as one full-screen flow. Steps slide forward and
+ * back (crossfade under reduced motion). The address form is prefilled with the
+ * last address that placed an order on this device.
+ */
 @Composable
 fun CheckoutFlowView(items: List<VaultItem>, fromVault: Boolean, onClose: () -> Unit, onOrderCompleted: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var phone by rememberSaveable { mutableStateOf("") }
-    var line by rememberSaveable { mutableStateOf("") }
-    var city by rememberSaveable { mutableStateOf("") }
-    var pincode by rememberSaveable { mutableStateOf("") }
+    val prefs = LocalSession.current.localPrefs
+    val lastAddress = remember { prefs.json(LAST_ADDRESS_KEY, ShippingAddress.serializer()) }
+    var name by rememberSaveable { mutableStateOf(lastAddress?.name.orEmpty()) }
+    var phone by rememberSaveable { mutableStateOf(lastAddress?.phone.orEmpty()) }
+    var line by rememberSaveable { mutableStateOf(lastAddress?.line.orEmpty()) }
+    var city by rememberSaveable { mutableStateOf(lastAddress?.city.orEmpty()) }
+    var pincode by rememberSaveable { mutableStateOf(lastAddress?.pincode.orEmpty()) }
     var goToPayment by rememberSaveable { mutableStateOf(false) }
     var placedOrder by remember { mutableStateOf<Order?>(null) }
-    val address = ShippingAddress(name, phone, line, city, pincode)
+    val address = ShippingAddress(name.trim(), phone.trim(), line.trim(), city.trim(), pincode.trim())
 
-    when {
-        placedOrder != null -> OrderConfirmedView(placedOrder!!) {
-            onOrderCompleted()
-            onClose()
-        }
-        goToPayment -> PaymentView(items, fromVault, address, onClose, onBack = { goToPayment = false }) { placedOrder = it }
-        else -> {
-            BackHandler(onBack = onClose)
-            val isValid = name.isNotBlank() && phone.count { it.isDigit() } >= 10 && line.isNotBlank() &&
-                city.isNotBlank() && pincode.count { it.isDigit() } >= 5
-            CheckoutScaffold(
-                bottom = { CheckoutBottomButton("CONTINUE TO PAYMENT", isValid) { goToPayment = true } },
-            ) {
-                CheckoutHeader("DELIVERY ADDRESS", 1, onClose)
-                items.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) }
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    CheckoutField("Full name", name, "Rehan Malhotra") { name = it }
-                    CheckoutField("Phone", phone, "98765 43210", keyboard = KeyboardType.Phone) { phone = it }
-                    CheckoutField("Address", line, "Flat / house, street, area") { line = it }
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CheckoutField("City", city, "Bengaluru", Modifier.weight(1f)) { city = it }
-                        CheckoutField("Pincode", pincode, "560102", Modifier.weight(1f), KeyboardType.Number) { pincode = it }
-                    }
+    val step = when {
+        placedOrder != null -> CheckoutStep.Confirmed
+        goToPayment -> CheckoutStep.Payment
+        else -> CheckoutStep.Address
+    }
+    val reduced = LocalReducedMotion.current
+    val slide = RvMotion.tween<IntOffset>(RvMotion.SLOW)
+    val fade = RvMotion.tween<Float>(RvMotion.BASE)
+    AnimatedContent(
+        targetState = step,
+        transitionSpec = {
+            val forward = targetState.ordinal > initialState.ordinal
+            val transform: ContentTransform = when {
+                reduced -> fadeIn(fade) togetherWith fadeOut(fade)
+                forward -> slideInHorizontally(slide) { it / 3 } + fadeIn(fade) togetherWith slideOutHorizontally(slide) { -it / 6 } + fadeOut(fade)
+                else -> slideInHorizontally(slide) { -it / 6 } + fadeIn(fade) togetherWith slideOutHorizontally(slide) { it / 3 } + fadeOut(fade)
+            }
+            transform.using(SizeTransform(clip = false))
+        },
+        modifier = Modifier.fillMaxSize().background(Rv.Background),
+        label = "checkoutStep",
+    ) { current ->
+        when (current) {
+            CheckoutStep.Confirmed -> placedOrder?.let { order ->
+                OrderConfirmedView(order) {
+                    onOrderCompleted()
+                    onClose()
                 }
             }
+            CheckoutStep.Payment -> PaymentView(
+                items, fromVault, address, onClose,
+                onBack = { goToPayment = false },
+            ) { order ->
+                prefs.putJson(LAST_ADDRESS_KEY, ShippingAddress.serializer(), address)
+                placedOrder = order
+            }
+            CheckoutStep.Address -> AddressView(
+                items = items,
+                name = name, phone = phone, line = line, city = city, pincode = pincode,
+                onName = { name = it }, onPhone = { phone = it }, onLine = { line = it },
+                onCity = { city = it }, onPincode = { pincode = it },
+                onClose = onClose,
+                onContinue = { goToPayment = true },
+            )
         }
     }
 }
 
 @Composable
-fun CheckoutScaffold(bottom: @Composable () -> Unit, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize().background(Rv.Background).imePadding()) {
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(
-                Modifier
-                    .widthIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState())
-                    .statusBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) { content() }
+private fun AddressView(
+    items: List<VaultItem>,
+    name: String, phone: String, line: String, city: String, pincode: String,
+    onName: (String) -> Unit, onPhone: (String) -> Unit, onLine: (String) -> Unit,
+    onCity: (String) -> Unit, onPincode: (String) -> Unit,
+    onClose: () -> Unit,
+    onContinue: () -> Unit,
+) {
+    BackHandler(onBack = onClose)
+    val haptics = rememberHaptics()
+    // Errors only appear after the raver tries to continue, never while typing the first time.
+    var attempted by rememberSaveable { mutableStateOf(false) }
+    val nameError = "Enter the recipient's name".takeIf { name.isBlank() }
+    val phoneError = "Enter a 10-digit phone number".takeIf { phone.count { it.isDigit() } < 10 }
+    val lineError = "Enter a street address".takeIf { line.isBlank() }
+    val cityError = "Enter a city".takeIf { city.isBlank() }
+    val pinError = "Enter a valid pincode".takeIf { pincode.count { it.isDigit() } < 5 }
+    val isValid = listOf(nameError, phoneError, lineError, cityError, pinError).all { it == null }
+
+    CheckoutScaffold(
+        header = { CheckoutHeader("Delivery address", "Step 1/2 · Address", onClose, step = 1, stepCount = 2) },
+        bottom = {
+            RvButton(
+                "CONTINUE TO PAYMENT",
+                onClick = {
+                    if (isValid) {
+                        onContinue()
+                    } else {
+                        attempted = true
+                        haptics.reject()
+                    }
+                },
+                leadingSymbol = null,
+            )
+        },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { items.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+            SectionHeader("Ship to")
+            CheckoutField("Full name", name, "Your name", error = nameError.takeIf { attempted }, onChange = onName)
+            CheckoutField("Phone", phone, "98765 43210", keyboard = KeyboardType.Phone, error = phoneError.takeIf { attempted }, onChange = onPhone)
+            CheckoutField("Address", line, "Flat / house, street, area", error = lineError.takeIf { attempted }, onChange = onLine)
+            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                CheckoutField("City", city, "City", Modifier.weight(1f), error = cityError.takeIf { attempted }, onChange = onCity)
+                CheckoutField("Pincode", pincode, "560102", Modifier.weight(1f), KeyboardType.Number, error = pinError.takeIf { attempted }, onChange = onPincode)
+            }
         }
-        bottom()
     }
 }
 
@@ -134,59 +214,74 @@ private fun PaymentView(
     val vault = LocalVault.current
     val payments = LocalPayments.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
-    var paymentDraft by androidx.compose.runtime.remember { mutableStateOf(PaymentMethodDraft()) }
+    var paymentDraft by remember { mutableStateOf(PaymentMethodDraft()) }
+    // Survives process death so a retry reuses the same request (the server dedupes on it).
     val requestID = rememberSaveable { UUID.randomUUID().toString().uppercase() }
-    var isPlacingOrder by rememberSaveable { mutableStateOf(false) }
+    // In-memory only: after process death the request is gone, so the button and back must not stay locked.
+    var isPlacingOrder by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val total = items.sumOf { it.total }
     BackHandler { if (!isPlacingOrder) onBack() }
 
-    val enabled = items.isNotEmpty() && !isPlacingOrder && !vault.isBusy && !payments.isBusy &&
+    val enabled = items.isNotEmpty() && !vault.isBusy && !payments.isBusy &&
         paymentIsValid(payments.methods, selectedMethodID, paymentDraft)
     CheckoutScaffold(
+        header = {
+            CheckoutHeader("Payment", "Step 2/2 · Payment", { if (!isPlacingOrder) onClose() }, step = 2, stepCount = 2, closeEnabled = !isPlacingOrder)
+        },
         bottom = {
-            CheckoutBottomButton(if (isPlacingOrder) "SAVING ORDER…" else "PLACE ORDER · " + Fmt.rupees(total), enabled) {
-                if (isPlacingOrder) return@CheckoutBottomButton
-                isPlacingOrder = true
-                scope.launch {
-                    try {
-                        val method = payments.resolve(selectedMethodID, paymentDraft)
-                        selectedMethodID = method.id
-                        onPlaced(vault.placeOrder(requestID, items, address, method.kind.raw, fromVault, method.id))
-                    } catch (e: Exception) {
-                        errorMessage = e.message
-                    } finally {
-                        isPlacingOrder = false
-                    }
-                }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Eyebrow("Total", modifier = Modifier.weight(1f))
+                Price(total, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
+            RvButton(
+                if (isPlacingOrder) "SAVING ORDER…" else "PLACE ORDER",
+                onClick = {
+                    if (isPlacingOrder) return@RvButton
+                    isPlacingOrder = true
+                    errorMessage = null
+                    scope.launch {
+                        try {
+                            val method = payments.resolve(selectedMethodID, paymentDraft)
+                            selectedMethodID = method.id
+                            val order = vault.placeOrder(requestID, items, address, method.kind.raw, fromVault, method.id)
+                            haptics.confirm()
+                            onPlaced(order)
+                        } catch (e: Exception) {
+                            haptics.reject()
+                            errorMessage = e.message ?: "We couldn't save your order. Please try again."
+                        } finally {
+                            isPlacingOrder = false
+                        }
+                    }
+                },
+                enabled = enabled,
+                loading = isPlacingOrder,
+            )
         },
     ) {
-        CheckoutHeader("PAYMENT", 2) { if (!isPlacingOrder) onClose() }
-        items.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) }
-        val shape = RoundedCornerShape(16.dp)
-        Row(
-            Modifier.fillMaxWidth().clip(shape).background(Rv.Surface).border(1.dp, Rv.Border, shape).padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(RvIcons.of("location.fill"), null, tint = Rv.Red, modifier = Modifier.size(16.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(address.name, style = RvFont.system(14, FontWeight.Bold), color = Rv.Text)
-                Text(address.oneLine, style = RvFont.system(12, FontWeight.Medium), color = Rv.TextMuted, maxLines = 1)
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { items.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            SectionHeader("Ship to", action = "Edit", onAction = { if (!isPlacingOrder) onBack() })
+            RvCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(RvSpace.l)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(RvIcons.of("location.fill"), null, tint = Rv.Red, modifier = Modifier.size(16.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                        Text(address.name, style = RvType.titleS, color = Rv.Text)
+                        Text(address.oneLine, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
+                        Text(address.phone, style = RvType.monoS, color = Rv.TextDim)
+                    }
+                }
             }
         }
         CheckoutPaymentChoice(selectedMethodID, { selectedMethodID = it }, paymentDraft) { paymentDraft = it }
         Text(
             "Your order will be saved with payment pending. No payment is collected on this screen.",
-            style = RvFont.system(13, FontWeight.Medium), color = Rv.TextMuted,
+            style = RvType.bodyS,
+            color = Rv.TextDim,
         )
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("TOTAL", style = RvFont.system(14, FontWeight.ExtraBold), color = Color.White)
-            Spacer(Modifier.weight(1f))
-            Text(Fmt.rupees(total), style = RvFont.system(18, FontWeight.ExtraBold), color = Color.White)
-        }
     }
     RvAlert("Couldn't place order", errorMessage) { errorMessage = null }
 }
@@ -196,35 +291,62 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
     BackHandler(onBack = onFinish)
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 440.dp).fillMaxSize().statusBarsPadding(),
+            Modifier
+                .widthIn(max = CheckoutMaxWidth)
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = RvSpace.gutter, vertical = RvSpace.l),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
             Spacer(Modifier.weight(1f))
-            Icon(RvIcons.of("checkmark.circle.fill"), null, tint = Rv.Red, modifier = Modifier.size(80.dp))
-            Text("ORDER PLACED", style = RvFont.system(26, FontWeight.ExtraBold).copy(letterSpacing = 1.5.sp), color = Rv.Text)
-            Text(
-                "Your order has been saved. Payment is pending. View your items and delivery details under Vault → Orders.",
-                style = RvFont.system(14, FontWeight.Medium), color = Rv.TextMuted, textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 40.dp),
-            )
-            SelectionContainer {
+            Box(
+                Modifier.size(88.dp).clip(RvRadius.pill).background(Rv.RedTint).border(1.dp, Rv.Red.copy(alpha = 0.4f), RvRadius.pill),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(RvIcons.of("checkmark"), null, tint = Rv.Red, modifier = Modifier.size(40.dp))
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Eyebrow("// Order saved", color = Rv.Red)
+                Text("ORDER PLACED", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Order reference: ${order.id}",
-                    style = RvFont.system(11, FontWeight.Medium, mono = true), color = Rv.TextMuted,
-                    textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp),
+                    "Payment is pending. Track your items and delivery under Vault → Orders.",
+                    style = RvType.body,
+                    color = Rv.TextMuted,
+                    textAlign = TextAlign.Center,
                 )
             }
-            Column(Modifier.padding(top = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("ORDER TOTAL " + Fmt.rupees(order.total), style = RvFont.system(13, FontWeight.ExtraBold, mono = true), color = Rv.Text)
-                Text(order.paymentLabel, style = RvFont.system(12, FontWeight.Medium), color = Rv.TextMuted)
+            RvCard(Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                    ReceiptRow("Order") {
+                        SelectionContainer { Text(order.id.takeLast(8).uppercase(), style = RvType.mono, color = Rv.Text) }
+                    }
+                    RvDivider()
+                    ReceiptRow("Payment") { Text(order.statusLabel.uppercase(), style = RvType.monoS, color = Rv.Warning) }
+                    RvDivider()
+                    ReceiptRow("Total") { Price(order.total) }
+                }
             }
+            Text(
+                Fmt.dateTime(order.placedAt) + " · " + order.paymentLabel,
+                style = RvType.monoS,
+                color = Rv.TextDim,
+            )
             Spacer(Modifier.weight(1f))
-            Box(
-                Modifier.padding(horizontal = 24.dp).padding(bottom = 20.dp).fillMaxWidth().height(54.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(Rv.Red).plainClick(onClick = onFinish),
-                contentAlignment = Alignment.Center,
-            ) { Text("DONE", style = RvFont.system(15, FontWeight.Bold).copy(letterSpacing = 1.sp), color = Color.White) }
+            RvButton("VIEW MY ORDERS", onFinish)
         }
+    }
+}
+
+@Composable
+private fun ReceiptRow(label: String, value: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+        Eyebrow(label, modifier = Modifier.weight(1f))
+        value()
     }
 }
