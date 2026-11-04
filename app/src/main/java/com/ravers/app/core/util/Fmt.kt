@@ -27,7 +27,12 @@ object Fmt {
 
     /** Indian-style grouping for rupee amounts: 1,23,456. */
     fun rupees(amount: Int): String {
-        val nf = java.text.NumberFormat.getIntegerInstance(Locale("en", "IN"))
-        return "₹" + nf.format(amount)
+        // Done by hand: JVM/Android locale data disagree on lakh grouping for en-IN.
+        val digits = kotlin.math.abs(amount.toLong()).toString()
+        val grouped = if (digits.length <= 3) digits else {
+            val head = digits.dropLast(3)
+            head.reversed().chunked(2).joinToString(",").reversed() + "," + digits.takeLast(3)
+        }
+        return (if (amount < 0) "-₹" else "₹") + grouped
     }
 }
