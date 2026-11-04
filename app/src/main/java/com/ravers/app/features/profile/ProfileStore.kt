@@ -3,16 +3,12 @@ package com.ravers.app.features.profile
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.ravers.app.core.model.Event
-import com.ravers.app.core.model.Pass
-import com.ravers.app.core.model.PastEvent
-import com.ravers.app.core.model.ProfileMenuItem
 import com.ravers.app.core.model.ProfilePreferences
-import com.ravers.app.core.model.UpcomingPass
 import com.ravers.app.core.model.UserProfile
 import com.ravers.app.services.ProfileService
 import com.ravers.app.services.ProfileServiceException
 import io.github.jan.supabase.exceptions.HttpRequestException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,11 +25,13 @@ class ProfileViewModel(
     private val service: ProfileService = ProfileService(),
 ) {
     var profile by mutableStateOf<UserProfile?>(null)
-    var upcomingPasses by mutableStateOf<List<UpcomingPass>>(emptyList())
-    var beenThere by mutableStateOf<List<PastEvent>>(emptyList())
     var isLoading by mutableStateOf(false)
     var isSaving by mutableStateOf(false)
+    /** Save/settings failures, shown as an alert by the screen that triggered them. */
     var errorMessage by mutableStateOf<String?>(null)
+    /** The last load failure. Screens show it as an error state (no profile yet) or a banner (stale profile). */
+    var loadError by mutableStateOf<String?>(null)
+        private set
 
     // Privacy and notification settings
     var ghostMode by mutableStateOf(true)
@@ -43,8 +41,15 @@ class ProfileViewModel(
     var notifyPartyAlerts by mutableStateOf(true)
     var notifySyncRequests by mutableStateOf(true)
 
-    private var hasLoaded = false
+    private var hasLoaded by mutableStateOf(false)
     private var settingsSaveJob: Job? = null
+    /** The settings last confirmed by the server; toggles revert to these when a save fails. */
+    private var savedSettings: ProfilePreferences? = null
+    /** Bumped by every write so a refresh that started earlier can't overwrite newer data. */
+    private var revision = 0
+
+    /** Toggles are only editable once the real settings have loaded. */
+    val settingsReady: Boolean get() = hasLoaded && profile != null
 
     val personalityOptions = listOf(
         "Night Owl", "Festival Head", "Underground", "Social Butterfly", "Melody Chaser", "Bass Junkie", "VIP Regular",
@@ -55,30 +60,34 @@ class ProfileViewModel(
     )
     val artistOptions = ARTIST_OPTIONS
     val venueOptions = VENUE_OPTIONS
-    val menuItems = listOf(
-        ProfileMenuItem("ticket", "Your Passes", "Event tickets & entries", null),
-        ProfileMenuItem("gift", "Rewards", "Unlock perks & drops", "2 New"),
-        ProfileMenuItem("questionmark.circle", "Help & Support", "Commonly asked queries & chat", null),
-        ProfileMenuItem("gearshape", "Accounts & Settings", "Payments, permissions & more", null),
-    )
 
     val settings: ProfilePreferences
         get() = ProfilePreferences(ghostMode, showMyArea, shareAttendance, notifyDrops, notifyPartyAlerts, notifySyncRequests)
 
+    /**
+     * Loads the profile once, or again with [forceRefresh]. A refresh keeps the current
+     * profile on screen and swaps in the new one only when it arrives.
+     */
     suspend fun load(forceRefresh: Boolean = false) {
         if (!(forceRefresh || !hasLoaded) || isLoading) return
         isLoading = true
-        errorMessage = null
-        if (forceRefresh) profile = null
+        val startRevision = revision
         try {
             val (loaded, loadedSettings) = service.fetchMyProfile()
-            profile = loaded
-            apply(loadedSettings)
+            // A save that finished while this fetch was in flight is newer; keep it.
+            if (revision == startRevision) {
+                profile = loaded
+                if (settingsSaveJob?.isActive != true) {
+                    apply(loadedSettings)
+                    savedSettings = loadedSettings
+                }
+            }
             hasLoaded = true
+            loadError = null
         } catch (e: ProfileServiceException.NotAuthenticated) {
-            errorMessage = "Your session has ended. Sign in with your email again to sync your profile."
+            loadError = "Your session has ended. Sign in with your email again to sync your profile."
         } catch (e: Exception) {
-            errorMessage = message(e)
+            loadError = if (e is HttpRequestException) "Couldn't reach RAVERS.IN. Check your connection and try again." else message(e)
         } finally {
             isLoading = false
         }
@@ -89,7 +98,10 @@ class ProfileViewModel(
         isSaving = true
         errorMessage = null
         return try {
-            profile = service.save(draft, settings)
+            val current = settings
+            profile = service.save(draft, current)
+            revision++
+            savedSettings = current
             hasLoaded = true
             true
         } catch (e: Exception) {
@@ -100,6 +112,7 @@ class ProfileViewModel(
         }
     }
 
+    /** Publishes the draft's hosted rave, or unpublishes it when `draft.isHostingRave` is false. */
     suspend fun saveHostedRave(draft: UserProfile): Boolean {
         if (isSaving) return false
         isSaving = true
@@ -107,6 +120,7 @@ class ProfileViewModel(
         return try {
             service.saveHostedRave(draft)
             profile = draft
+            revision++
             true
         } catch (e: Exception) {
             errorMessage = message(e)
@@ -116,20 +130,39 @@ class ProfileViewModel(
         }
     }
 
-    /** Debounce toggle changes so quick taps result in one write with the latest values. */
+    /**
+     * Debounce toggle changes so quick taps result in one write with the latest values.
+     * If the write fails the toggles snap back to the last saved values and [errorMessage] is set.
+     */
     fun scheduleSettingsSave() {
-        if (!hasLoaded) return
+        if (!settingsReady) return
         settingsSaveJob?.cancel()
         settingsSaveJob = scope.launch {
             delay(350)
             val current = profile ?: return@launch
+            val pending = settings
             try {
-                service.updateSettings(settings, current)
+                service.updateSettings(pending, current)
+                savedSettings = pending
+                revision++
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                errorMessage = message(e)
+                savedSettings?.let { apply(it) }
+                errorMessage = "Couldn't save your settings, so they were switched back. ${message(e)}"
             }
         }
     }
+
+    /**
+     * Deletes the account (storage files, then the `delete_my_account` RPC) and signs out locally.
+     * Throws so the caller can show the right message; see [ProfileService.deleteAccount].
+     */
+    suspend fun deleteAccount() = service.deleteAccount()
+
+    /** The sign-in email, falling back to the profile's contact email. */
+    val accountEmail: String?
+        get() = service.accountEmail()?.takeIf { it.isNotBlank() } ?: profile?.email?.takeIf { it.isNotBlank() }
 
     private fun apply(s: ProfilePreferences) {
         ghostMode = s.ghostMode
@@ -140,7 +173,7 @@ class ProfileViewModel(
         notifySyncRequests = s.notifySyncRequests
     }
 
-    private fun message(error: Exception): String {
+    fun message(error: Exception): String {
         val text = (error.message ?: "").lowercase()
         return when {
             "duplicate key" in text || "profiles_handle_key" in text || "profiles_handle_unique" in text ->

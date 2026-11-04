@@ -1,5 +1,11 @@
 package com.ravers.app.features.profile
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,28 +17,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,260 +44,333 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalProfile
+import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvAlert
+import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvErrorState
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.plainClick
+import com.ravers.app.core.components.RvTopBar
+import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.SelectChip
+import com.ravers.app.core.components.Skeleton
+import com.ravers.app.core.components.TextAction
+import com.ravers.app.core.components.pressable
+import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.UserProfile
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvFont
+import com.ravers.app.core.theme.RvRadius
+import com.ravers.app.core.theme.RvSpace
+import com.ravers.app.core.theme.RvType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 
-private fun emptyProfile() = UserProfile(
-    id = "", displayName = "", handle = "", email = "", phone = "", city = "", memberSince = "", avatarName = "",
-    personality = "", genres = emptyList(), venues = emptyList(), favoriteArtists = emptyList(),
-    partiesCount = 0, piecesOwned = 0, crewCount = 0,
-)
+/** Longest edge kept for picked photos. ProfileService re-compresses on upload. */
+private const val MAX_PHOTO_EDGE = 1600
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Decodes a picked image without ever holding the full-resolution bitmap:
+ * bounds first, then a power-of-two `inSampleSize`, a final scale to ≤1600 px,
+ * EXIF rotation applied, re-encoded as JPEG. Runs on [Dispatchers.Default].
+ */
+private suspend fun loadDownsampledPhoto(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.Default) {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return@withContext null
+    val longest = max(bounds.outWidth, bounds.outHeight)
+    if (longest <= 0) return@withContext null
+    var sample = 1
+    while (longest / (sample * 2) >= MAX_PHOTO_EDGE) sample *= 2
+    val decoded = resolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+    } ?: return@withContext null
+
+    val rotation = runCatching {
+        resolver.openInputStream(uri)?.use {
+            when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+    }.getOrDefault(0f)
+
+    val scale = minOf(1f, MAX_PHOTO_EDGE.toFloat() / max(decoded.width, decoded.height))
+    val matrix = Matrix().apply {
+        if (scale < 1f) postScale(scale, scale)
+        if (rotation != 0f) postRotate(rotation)
+    }
+    val output = if (matrix.isIdentity) decoded else Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+    val bytes = ByteArrayOutputStream().use {
+        output.compress(Bitmap.CompressFormat.JPEG, 90, it)
+        it.toByteArray()
+    }
+    if (output !== decoded) decoded.recycle()
+    output.recycle()
+    bytes
+}
+
 @Composable
 fun EditProfileView() {
     val model = LocalProfile.current
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var draft by remember { mutableStateOf(model.profile ?: emptyProfile()) }
+    val haptics = rememberHaptics()
+    // Never start from a blank profile: saving one would wipe the server copy.
+    var draft by remember { mutableStateOf(model.profile) }
+    var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var photoError by remember { mutableStateOf<String?>(null) }
 
-    fun picker(assign: (ByteArray) -> Unit) = ActivityResultContracts.PickVisualMedia()
-    val primaryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-            if (bytes != null) draft = draft.copy(primaryPhoto = bytes)
+    LaunchedEffect(Unit) { if (model.profile == null) model.load() }
+    LaunchedEffect(model.profile) { if (draft == null) draft = model.profile }
+
+    fun pickInto(assign: (UserProfile, ByteArray) -> UserProfile) = { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val bytes = runCatching { loadDownsampledPhoto(context, uri) }.getOrNull()
+                val current = draft
+                when {
+                    bytes == null -> photoError = "That photo couldn't be read. Choose a different image."
+                    current != null -> draft = assign(current, bytes)
+                }
+            }
         }
     }
-    val secondaryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-            if (bytes != null) draft = draft.copy(secondaryPhoto = bytes)
-        }
-    }
+    val primaryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), pickInto { p, b -> p.copy(primaryPhoto = b) })
+    val secondaryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia(), pickInto { p, b -> p.copy(secondaryPhoto = b) })
     val imagesOnly = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
 
-    fun save() = scope.launch {
-        if (!model.save(draft)) {
-            saveError = model.errorMessage ?: "Please check your connection and try again."
-            model.errorMessage = null
-            return@launch
+    val canSave = draft != null && !saving && !model.isSaving
+    fun save() {
+        val current = draft ?: return
+        if (saving || model.isSaving) return
+        saving = true // set before launching so a double tap can't submit twice
+        scope.launch {
+            try {
+                if (model.save(current)) {
+                    haptics.confirm()
+                    nav.pop()
+                } else {
+                    haptics.reject()
+                    saveError = model.errorMessage ?: "Please check your connection and try again."
+                    model.errorMessage = null
+                }
+            } finally {
+                saving = false
+            }
         }
-        nav.pop()
     }
 
-    Box(Modifier.fillMaxSize().background(Rv.Background).imePadding(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            Modifier.widthIn(max = 440.dp).verticalScroll(rememberScrollState()).statusBarsPadding()
-                .padding(horizontal = 18.dp).padding(top = 8.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            // Top bar
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(40.dp).clip(CircleShape).background(Rv.Surface).border(1.dp, Rv.Border, CircleShape).plainClick { nav.pop() },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(RvIcons.of("chevron.left"), "Back", tint = Rv.Text, modifier = Modifier.size(18.dp)) }
-                Spacer(Modifier.weight(1f))
-                Text("Edit Profile", style = RvFont.system(16, FontWeight.ExtraBold), color = Rv.Text)
-                Spacer(Modifier.weight(1f))
-                Box(Modifier.width(52.dp).height(40.dp).plainClick(!model.isSaving) { save() }, contentAlignment = Alignment.Center) {
-                    Text(if (model.isSaving) "Saving…" else "Save", style = RvFont.system(15, FontWeight.Bold), color = Rv.Red)
-                }
-            }
-            // Header preview
-            val cardShape = RoundedCornerShape(22.dp)
-            Row(
-                Modifier.fillMaxWidth().clip(cardShape).background(Rv.Surface).border(1.dp, Rv.Border, cardShape).padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Box {
-                    Box(
-                        Modifier.size(76.dp).clip(CircleShape).background(Rv.Background).border(1.dp, Rv.Border, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        RvImage(draft.avatarName.takeIf { it.isNotEmpty() }, Modifier.matchParentSize(), bytes = draft.primaryPhoto, fallback = {
-                            Icon(RvIcons.of("person.fill"), null, tint = Rv.TextMuted, modifier = Modifier.size(26.dp))
-                        })
-                    }
-                    Box(
-                        Modifier.align(Alignment.BottomEnd).size(26.dp).border(2.dp, Rv.Background, CircleShape).clip(CircleShape).background(Rv.Red),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(RvIcons.of("camera.fill"), null, tint = Rv.Text, modifier = Modifier.size(13.dp)) }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(draft.displayName.ifEmpty { "Your name" }, style = RvFont.system(24, FontWeight.ExtraBold), color = Rv.Text, maxLines = 1)
-                    val handle = draft.handle.trim().let { if (it.isEmpty()) "@yourhandle" else if (it.startsWith("@")) it else "@$it" }
-                    Text("$handle · since ${draft.memberSince}", style = RvFont.system(13, FontWeight.Normal, mono = true), color = Rv.TextMuted)
-                    Text(draft.city, style = RvFont.system(13, FontWeight.Normal, mono = true), color = Rv.TextMuted)
-                    if (draft.personality.isNotEmpty()) FlowChips(listOf(draft.personality), accent = true)
-                    if (draft.genres.isNotEmpty()) FlowChips(draft.genres, accent = false)
-                    if (draft.venues.isNotEmpty()) FlowChips(draft.venues, accent = false)
-                }
-            }
-            // Details
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                ProfileField("Display name", draft.displayName, "Your name", RvIcons.of("person"), capitalization = KeyboardCapitalization.Words) { draft = draft.copy(displayName = it) }
-                ProfileField("Handle", draft.handle, "@yourhandle", Icons.Filled.AlternateEmail) { draft = draft.copy(handle = it) }
-                ProfileField("Email", draft.email, "you@email.com", RvIcons.of("envelope"), KeyboardType.Email) { draft = draft.copy(email = it) }
-                ProfileField("City", draft.city, "Your city", RvIcons.of("location"), capitalization = KeyboardCapitalization.Words) { draft = draft.copy(city = it) }
-                ProfileField("Phone number", draft.phone, "+91 00000 00000", RvIcons.of("phone"), KeyboardType.Phone) { draft = draft.copy(phone = it) }
-            }
-            // Photos
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("PROFILE PHOTOS", style = RvFont.system(11, FontWeight.Bold), color = Rv.TextMuted)
-                Text(
-                    "Add two clear photos. Both are required to appear in Partner matching.",
-                    style = RvFont.system(12, FontWeight.Medium), color = Rv.TextMuted.copy(alpha = 0.7f),
+    Column(Modifier.fillMaxSize().background(Rv.Background).imePadding()) {
+        RvTopBar(onBack = { nav.pop() }, title = "Edit profile") {
+            TextAction("SAVE", onClick = { save() }, enabled = canSave)
+        }
+        val current = draft
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            when {
+                current != null -> EditForm(
+                    draft = current,
+                    model = model,
+                    saving = saving || model.isSaving,
+                    onChange = { draft = it },
+                    onPickPrimary = { primaryPicker.launch(imagesOnly) },
+                    onPickSecondary = { secondaryPicker.launch(imagesOnly) },
+                    onSave = { save() },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    PhotoSlot("Photo 1", draft.primaryPhoto, Modifier.weight(1f)) { primaryPicker.launch(imagesOnly) }
-                    PhotoSlot("Photo 2", draft.secondaryPhoto, Modifier.weight(1f)) { secondaryPicker.launch(imagesOnly) }
-                }
+                model.loadError != null && !model.isLoading -> RvErrorState(
+                    model.loadError ?: "",
+                    onRetry = { scope.launch { model.load(forceRefresh = true) } },
+                    title = "Profile didn't load",
+                )
+                else -> FormSkeleton()
             }
-            // Personality (single select)
-            ChipSection("PERSONALITY", "Pick the one that's most you", model.personalityOptions, { it == draft.personality }) { option ->
-                draft = draft.copy(personality = if (draft.personality == option) "" else option)
-            }
-            ChipSection("MUSIC TASTE", "Pick the sounds you love", model.genreOptions, { it in draft.genres }) {
-                draft = draft.copy(genres = draft.genres.toggled(it))
-            }
-            ChipSection("ARTISTS AND DJS", "Choose the artists you want to match on", model.artistOptions, { it in draft.favoriteArtists }) {
-                draft = draft.copy(favoriteArtists = draft.favoriteArtists.toggled(it))
-            }
-            ChipSection("PARTY STYLES", "Where you like to lose yourself", model.venueOptions, { it in draft.venues }) {
-                draft = draft.copy(venues = draft.venues.toggled(it))
-            }
-            Box(
-                Modifier.padding(top = 4.dp).fillMaxWidth().height(54.dp).clip(RoundedCornerShape(16.dp)).background(Rv.Red)
-                    .plainClick(!model.isSaving) { save() },
-                contentAlignment = Alignment.Center,
-            ) { Text(if (model.isSaving) "Saving…" else "Save changes", style = RvFont.system(16, FontWeight.Bold), color = Color.White) }
         }
     }
     RvAlert("Couldn't save profile", saveError) { saveError = null }
+    RvAlert("Photo not added", photoError) { photoError = null }
+}
+
+@Composable
+private fun FormSkeleton() {
+    Column(
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.l),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
+            Skeleton(Modifier.size(88.dp), CircleShape)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                Skeleton(Modifier.fillMaxWidth(0.7f).height(24.dp))
+                Skeleton(Modifier.fillMaxWidth(0.4f).height(14.dp))
+            }
+        }
+        repeat(4) {
+            Skeleton(Modifier.fillMaxWidth(0.3f).height(12.dp))
+            Skeleton(Modifier.fillMaxWidth().height(52.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditForm(
+    draft: UserProfile,
+    model: ProfileViewModel,
+    saving: Boolean,
+    onChange: (UserProfile) -> Unit,
+    onPickPrimary: () -> Unit,
+    onPickSecondary: () -> Unit,
+    onSave: () -> Unit,
+) {
+    Column(
+        Modifier
+            .widthIn(max = 560.dp)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = RvSpace.gutter)
+            .padding(top = RvSpace.s, bottom = RvSpace.xxl)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
+    ) {
+        // Avatar: the whole avatar and its camera badge open the photo picker.
+        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .semantics(mergeDescendants = true) { contentDescription = "Change profile photo" }
+                    .pressable(pressedScale = 0.95f, onClickLabel = "Change profile photo", onClick = onPickPrimary),
+            ) {
+                ProfileAvatar(draft.displayName, draft.primaryPhoto)
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Rv.Red)
+                        .border(2.dp, Rv.Background, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(RvIcons.of("camera.fill"), null, tint = Rv.OnRed, modifier = Modifier.size(15.dp)) }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                Text(
+                    draft.displayName.ifBlank { "Your name" }.uppercase(),
+                    style = RvType.displayS,
+                    color = if (draft.displayName.isBlank()) Rv.TextDim else Rv.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val handle = draft.handle.trim().trimStart('@')
+                Text(if (handle.isEmpty()) "@yourhandle" else "@$handle", style = RvType.mono, color = Rv.TextMuted, maxLines = 1)
+                Eyebrow("MEMBER SINCE ${draft.memberSince.uppercase()}", color = Rv.TextDim)
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            SectionHeader("Details")
+            LabeledField("DISPLAY NAME", draft.displayName, "Your name", { onChange(draft.copy(displayName = it)) },
+                icon = RvIcons.of("person"), capitalization = KeyboardCapitalization.Words, enabled = !saving)
+            LabeledField("HANDLE", draft.handle, "yourhandle", { onChange(draft.copy(handle = it)) },
+                icon = Icons.Filled.AlternateEmail, enabled = !saving,
+                hint = "3–24 characters: letters, numbers, dots or underscores.")
+            LabeledField("EMAIL", draft.email, "you@email.com", { onChange(draft.copy(email = it)) },
+                icon = RvIcons.of("envelope"), keyboard = KeyboardType.Email, enabled = !saving,
+                hint = "Pass confirmations and receipts go here.")
+            LabeledField("CITY", draft.city, "Your city", { onChange(draft.copy(city = it)) },
+                icon = RvIcons.of("location"), capitalization = KeyboardCapitalization.Words, enabled = !saving)
+            LabeledField("PHONE NUMBER", draft.phone, "+91 00000 00000", { onChange(draft.copy(phone = it)) },
+                icon = RvIcons.of("phone"), keyboard = KeyboardType.Phone, enabled = !saving)
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            SectionHeader("Profile photos")
+            Text("Add two clear photos. Both are required to appear in Partner matching.", style = RvType.bodyS, color = Rv.TextMuted)
+            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                PhotoSlot("Photo 1", draft.primaryPhoto, Modifier.weight(1f), onPickPrimary)
+                PhotoSlot("Photo 2", draft.secondaryPhoto, Modifier.weight(1f), onPickSecondary)
+            }
+        }
+
+        ChipSection("Personality", "Pick the one that's most you", model.personalityOptions, { it == draft.personality }) { option ->
+            onChange(draft.copy(personality = if (draft.personality == option) "" else option))
+        }
+        ChipSection("Music taste", "Pick the sounds you love", model.genreOptions, { it in draft.genres }) {
+            onChange(draft.copy(genres = draft.genres.toggled(it)))
+        }
+        ChipSection("Artists and DJs", "Choose the artists you want to match on", model.artistOptions, { it in draft.favoriteArtists }) {
+            onChange(draft.copy(favoriteArtists = draft.favoriteArtists.toggled(it)))
+        }
+        ChipSection("Party styles", "Where you like to lose yourself", model.venueOptions, { it in draft.venues }) {
+            onChange(draft.copy(venues = draft.venues.toggled(it)))
+        }
+
+        RvButton("SAVE CHANGES", onClick = onSave, loading = saving, modifier = Modifier.padding(top = RvSpace.s))
+    }
 }
 
 private fun List<String>.toggled(value: String) = if (value in this) this - value else this + value
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FlowChips(items: List<String>, accent: Boolean) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.forEach {
-            Text(
-                it, style = RvFont.system(13, FontWeight.SemiBold), color = if (accent) Rv.Red else Rv.Text,
-                modifier = Modifier.clip(CircleShape).background(if (accent) Rv.Red.copy(alpha = 0.12f) else Rv.Surface)
-                    .border(1.dp, if (accent) Rv.Red.copy(alpha = 0.55f) else Rv.Border, CircleShape)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun ChipSection(title: String, subtitle: String, options: List<String>, isSelected: (String) -> Boolean, onToggle: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = RvFont.system(11, FontWeight.Bold), color = Rv.TextMuted)
-            Text(subtitle, style = RvFont.system(12, FontWeight.Medium), color = Rv.TextMuted.copy(alpha = 0.7f))
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+            SectionHeader(title)
+            Text(subtitle, style = RvType.bodyS, color = Rv.TextMuted)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            options.forEach { option ->
-                val selected = isSelected(option)
-                Text(
-                    option, style = RvFont.system(14, FontWeight.SemiBold), color = if (selected) Color.White else Rv.Text,
-                    modifier = Modifier.clip(CircleShape).background(if (selected) Rv.Red else Rv.Surface)
-                        .border(1.dp, if (selected) Rv.Red else Rv.Border, CircleShape)
-                        .plainClick { onToggle(option) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                )
-            }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            options.forEach { option -> SelectChip(option, isSelected(option)) { onToggle(option) } }
         }
     }
 }
 
 @Composable
 private fun PhotoSlot(title: String, data: ByteArray?, modifier: Modifier, onPick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RvRadius.shapeM
     Box(
         modifier
-            .height(145.dp)
+            .height(160.dp)
             .clip(shape)
-            .background(Rv.Surface)
+            .background(Rv.Surface0)
             .drawBehind {
                 val dashed = data == null
                 drawRoundRect(
-                    color = if (dashed) Rv.Red.copy(alpha = 0.45f) else Rv.Border,
-                    cornerRadius = CornerRadius(16.dp.toPx()),
+                    color = if (dashed) Rv.Red.copy(alpha = 0.5f) else Rv.Border,
+                    cornerRadius = CornerRadius(RvRadius.m.toPx()),
                     style = Stroke(1.5.dp.toPx(), pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx())) else null),
                 )
             }
-            .plainClick(onClick = onPick),
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (data != null) "$title, selected. Replace photo" else "$title, required. Choose photo"
+            }
+            .pressable(pressedScale = 0.97f, onClick = onPick),
         contentAlignment = Alignment.Center,
     ) {
         if (data != null) {
             RvImage(null, Modifier.matchParentSize().clip(shape), bytes = data)
+            Box(
+                Modifier.align(Alignment.BottomEnd).padding(RvSpace.s).size(32.dp).clip(CircleShape).background(Rv.Scrim),
+                contentAlignment = Alignment.Center,
+            ) { Icon(RvIcons.of("pencil"), null, tint = Rv.Text, modifier = Modifier.size(16.dp)) }
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                 Icon(RvIcons.of("plus"), null, tint = Rv.Text, modifier = Modifier.size(24.dp))
-                Text(title, style = RvFont.system(13, FontWeight.SemiBold), color = Rv.Text)
-                Text("REQUIRED", style = RvFont.system(9, FontWeight.ExtraBold, mono = true).copy(letterSpacing = 1.sp), color = Rv.Red)
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProfileField(
-    title: String, text: String, placeholder: String, icon: ImageVector,
-    keyboard: KeyboardType = KeyboardType.Text,
-    capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
-    onChange: (String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(title.uppercase(), style = RvFont.system(11, FontWeight.Bold), color = Rv.TextMuted)
-        val shape = RoundedCornerShape(14.dp)
-        Row(
-            Modifier.fillMaxWidth().height(50.dp).clip(shape).background(Rv.Surface).border(1.dp, Rv.Border, shape).padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, tint = Rv.TextMuted, modifier = Modifier.size(18.dp).offset())
-            Box(Modifier.weight(1f)) {
-                if (text.isEmpty()) Text(placeholder, style = RvFont.system(15, FontWeight.Medium), color = Rv.TextMuted.copy(alpha = 0.6f))
-                BasicTextField(
-                    text, onChange, singleLine = true,
-                    textStyle = RvFont.system(15, FontWeight.Medium).copy(color = Rv.Text),
-                    cursorBrush = SolidColor(Rv.Red),
-                    keyboardOptions = KeyboardOptions(keyboardType = keyboard, capitalization = capitalization, autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Text(title, style = RvType.label, color = Rv.Text)
+                Eyebrow("REQUIRED", color = Rv.Red)
             }
         }
     }
