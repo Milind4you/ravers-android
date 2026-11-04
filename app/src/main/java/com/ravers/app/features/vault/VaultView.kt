@@ -108,7 +108,9 @@ fun VaultView(
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
-    var checkoutItems by remember { mutableStateOf<List<VaultItem>?>(null) }
+    // Saved as ids so the open checkout (and its idempotency key) survives rotation.
+    var checkoutIDs by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    val checkoutItems = checkoutIDs?.let { ids -> vault.items.filter { it.id in ids } }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingRemoval by remember { mutableStateOf<VaultItem?>(null) }
     var qrTicketID by rememberSaveable { mutableStateOf<String?>(null) }
@@ -211,7 +213,7 @@ fun VaultView(
                         onIncrement = { updateCart { vault.increment(it) } },
                         onDecrement = { updateCart { vault.decrement(it) } },
                         onRemove = { pendingRemoval = it },
-                        onCheckout = { checkoutItems = vault.items },
+                        onCheckout = { checkoutIDs = ArrayList(vault.items.map { it.id }) },
                     )
                     VaultTab.Passes -> passesSection(
                         tickets = vault.tickets,
@@ -248,11 +250,11 @@ fun VaultView(
     qrTicketID?.let { id -> vault.tickets.firstOrNull { it.id == id } }?.let { ticket ->
         RvBottomSheet(onDismiss = { qrTicketID = null }) { TicketQrSheet(ticket) }
     }
-    FullScreenCover(checkoutItems != null, onDismiss = { checkoutItems = null }) {
+    FullScreenCover(checkoutIDs != null, onDismiss = { checkoutIDs = null }) {
         CheckoutFlowView(
             items = checkoutItems ?: emptyList(),
             fromVault = true,
-            onClose = { checkoutItems = null },
+            onClose = { checkoutIDs = null },
             onOrderCompleted = { selectedTab = VaultTab.Orders },
         )
     }

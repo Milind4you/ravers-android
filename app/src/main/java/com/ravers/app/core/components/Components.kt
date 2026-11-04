@@ -145,7 +145,7 @@ fun RvTopBar(
 /** Mono uppercase label. The "frequency readout" voice of the brand. */
 @Composable
 fun Eyebrow(text: String, modifier: Modifier = Modifier, color: Color = Rv.TextMuted) {
-    Text(text.uppercase(), style = RvType.eyebrow, color = color, modifier = modifier)
+    Text(text.uppercase(), style = RvType.eyebrow, color = color, modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Section title with a red tick and an optional trailing action. */
