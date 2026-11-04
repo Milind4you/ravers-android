@@ -68,6 +68,8 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 /** LocalPrefs key for the last shipping address used in a successful order. */
@@ -224,11 +226,46 @@ private fun PaymentView(
     // In-memory only: after process death the request is gone, so the button and back must not stay locked.
     var isPlacingOrder by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
     val total = items.sumOf { it.total }
     BackHandler { if (!isPlacingOrder) onBack() }
 
+    // Simulated payment: approve after a short "processing" beat, saving the order meanwhile.
+    fun pay() {
+        if (isPlacingOrder) return
+        isPlacingOrder = true
+        errorMessage = null
+        gateway = TestPaymentPhase.Processing
+        writeScope.launch {
+            try {
+                delay(TEST_PAYMENT_PROCESSING_MS)
+                // If payment preferences aren't available on this backend yet, still place the
+                // order and record only the chosen kind (UPI / card).
+                val method = runCatching { payments.resolve(selectedMethodID, paymentDraft) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                method?.let { selectedMethodID = it.id }
+                val kind = method?.kind ?: paymentDraft.kind
+                val order = vault.placeOrder(requestID, items, address, kind.raw, fromVault, method?.id)
+                gateway = TestPaymentPhase.Approved
+                haptics.confirm()
+                delay(TEST_PAYMENT_APPROVED_MS)
+                onPlaced(order)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                gateway = null
+                haptics.reject()
+                errorMessage = e.message ?: "We couldn't save your order. Please try again."
+            } finally {
+                isPlacingOrder = false
+            }
+        }
+    }
+
     val enabled = items.isNotEmpty() && !vault.isBusy && !payments.isBusy &&
         paymentIsValid(payments.methods, selectedMethodID, paymentDraft)
+    Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
         header = {
             CheckoutHeader("Payment", "Step 2/2 · Payment", { if (!isPlacingOrder) onClose() }, step = 2, stepCount = 2, closeEnabled = !isPlacingOrder)
@@ -239,28 +276,11 @@ private fun PaymentView(
                 Price(total, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
             RvButton(
-                if (isPlacingOrder) "SAVING ORDER…" else "PLACE ORDER",
-                onClick = {
-                    if (isPlacingOrder) return@RvButton
-                    isPlacingOrder = true
-                    errorMessage = null
-                    writeScope.launch {
-                        try {
-                            val method = payments.resolve(selectedMethodID, paymentDraft)
-                            selectedMethodID = method.id
-                            val order = vault.placeOrder(requestID, items, address, method.kind.raw, fromVault, method.id)
-                            haptics.confirm()
-                            onPlaced(order)
-                        } catch (e: Exception) {
-                            haptics.reject()
-                            errorMessage = e.message ?: "We couldn't save your order. Please try again."
-                        } finally {
-                            isPlacingOrder = false
-                        }
-                    }
-                },
+                "PROCEED TO PAY · ${Fmt.rupees(total)}",
+                onClick = { if (!isPlacingOrder) gateway = TestPaymentPhase.Review },
                 enabled = enabled,
                 loading = isPlacingOrder,
+                leadingSymbol = "lock.fill",
             )
         },
     ) {
@@ -280,10 +300,14 @@ private fun PaymentView(
         }
         CheckoutPaymentChoice(selectedMethodID, { selectedMethodID = it }, paymentDraft) { paymentDraft = it }
         Text(
-            "Your order will be saved with payment pending. No payment is collected on this screen.",
+            "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
             style = RvType.bodyS,
             color = Rv.TextDim,
         )
+    }
+    gateway?.let { phase ->
+        TestPaymentGateway(total, phase, onPay = ::pay, onCancel = { if (!isPlacingOrder) gateway = null })
+    }
     }
     RvAlert("Couldn't place order", errorMessage) { errorMessage = null }
 }
@@ -314,10 +338,10 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             ) {
-                Eyebrow("// Order saved", color = Rv.Red)
+                Eyebrow("// Order placed", color = Rv.Red)
                 Text("ORDER PLACED", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Payment is pending. Track your items and delivery under Vault → Orders.",
+                    "Test payment approved. No money was charged. Track your items and delivery under Vault → Orders.",
                     style = RvType.body,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
@@ -329,7 +353,7 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                         SelectionContainer { Text(order.id.takeLast(8).uppercase(), style = RvType.mono, color = Rv.Text) }
                     }
                     RvDivider()
-                    ReceiptRow("Payment") { Text(order.statusLabel.uppercase(), style = RvType.monoS, color = Rv.Warning) }
+                    ReceiptRow("Payment") { Text("TEST · APPROVED", style = RvType.monoS, color = Rv.Success) }
                     RvDivider()
                     ReceiptRow("Total") { Price(order.total) }
                 }

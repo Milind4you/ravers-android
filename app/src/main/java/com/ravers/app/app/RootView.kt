@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.ravers.app.core.components.LocalSharedTransitionScope
+import com.ravers.app.core.components.OverlayHost
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvFrostedBar
 import com.ravers.app.core.components.RvIcons
@@ -78,6 +79,7 @@ fun RootView(vm: AppViewModel) {
     LaunchedEffect(auth.step) { if (auth.step != AuthViewModel.Step.SignedIn) vm.endSession() }
 
     CompositionLocalProvider(LocalAuth provides auth) {
+      OverlayHost {
         val fade = RvMotion.tween<Float>(RvMotion.SLOW)
         AnimatedContent(
             targetState = when (auth.step) {
@@ -106,6 +108,7 @@ fun RootView(vm: AppViewModel) {
                 onDismiss = { auth.showLoginSuccess = false },
             )
         }
+      }
     }
 }
 

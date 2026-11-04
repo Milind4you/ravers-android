@@ -164,7 +164,7 @@ data class Order(
         get() = items.isNotEmpty() && status != "Cancelled" &&
             (paymentStatus == "pending" || paymentStatus == "paid")
 
-    val statusLabel: String get() = if (paymentStatus == "pending") "Payment pending" else status
+    val statusLabel: String get() = if (paymentStatus == "pending") (if (PaymentMode.TEST) "Test payment" else "Payment pending") else status
 }
 
 @Serializable
@@ -181,9 +181,11 @@ data class Ticket(
     @SerialName("payment_method") val paymentMethod: String? = null,
     @SerialName("payment_method_id") val paymentMethodID: String? = null,
 ) {
-    val isActive: Boolean get() = paymentStatus == "paid" && status == "Confirmed"
+    /** A booking whose (simulated) payment went through in test mode; the server still holds it as pending. */
+    val isTestPaid: Boolean get() = PaymentMode.TEST && paymentStatus == "pending" && status == "Pending"
+    val isActive: Boolean get() = (paymentStatus == "paid" && status == "Confirmed") || isTestPaid
     val grantsEventChat: Boolean get() = paymentStatus == "paid" && (status == "Confirmed" || status == "Used")
-    val statusLabel: String get() = if (paymentStatus == "pending") "Payment pending" else status
+    val statusLabel: String get() = if (paymentStatus == "pending") (if (PaymentMode.TEST) "Test payment" else "Payment pending") else status
 }
 
 // endregion
@@ -308,3 +310,12 @@ fun isUuid(value: String): Boolean = uuidRegex.matches(value)
 
 /** Case-insensitive UUID comparison (Swift encodes UUIDs in upper case, Postgres in lower). */
 fun sameUuid(a: String?, b: String?): Boolean = a != null && b != null && a.equals(b, ignoreCase = true)
+
+/**
+ * No payment gateway is connected yet, so checkout simulates payment and rows stay
+ * "pending" on the server. While [TEST] is true the app presents those as test-paid
+ * (passes show their QR). Set it to false once a gateway confirms real payments.
+ */
+object PaymentMode {
+    const val TEST = true
+}

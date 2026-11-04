@@ -1,5 +1,16 @@
 package com.ravers.app.features.checkout
 
+import com.ravers.app.core.util.Fmt
+import com.ravers.app.core.components.RvButtonVariant
+import com.ravers.app.core.components.Chip
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -565,6 +576,95 @@ fun PaymentPreferenceEditor(method: PaymentMethod?, onDismiss: () -> Unit) {
                     enabled = !store.isBusy && draft.isValid(),
                     loading = isSaving,
                 )
+            }
+        }
+    }
+}
+
+// ───────────────────────── Test payment (no gateway yet) ─────────────────────────
+
+enum class TestPaymentPhase { Review, Processing, Approved }
+
+/** Simulated gateway time, so the flow feels like a real payment. */
+const val TEST_PAYMENT_PROCESSING_MS = 1400L
+/** How long the "approved" state shows before the confirmation screen. */
+const val TEST_PAYMENT_APPROVED_MS = 900L
+
+/**
+ * Stand-in for a payment gateway until one is connected. It walks through review →
+ * processing → approved without charging anything; the caller saves the order or
+ * booking while it shows "processing". Draws over the checkout as a scrim plus a
+ * bottom panel, inside the app window, so it respects the gesture-bar inset.
+ */
+@Composable
+fun TestPaymentGateway(
+    amount: Int,
+    phase: TestPaymentPhase,
+    onPay: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    BackHandler { if (phase == TestPaymentPhase.Review) onCancel() }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Rv.Scrim)
+            .pointerInput(phase) { detectTapGestures { if (phase == TestPaymentPhase.Review) onCancel() } },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            Modifier
+                .widthIn(max = CheckoutMaxWidth)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = RvRadius.l, topEnd = RvRadius.l))
+                .background(Rv.Surface)
+                .border(1.dp, Rv.Border, RoundedCornerShape(topStart = RvRadius.l, topEnd = RvRadius.l))
+                .pointerInput(Unit) { detectTapGestures { } }
+                .navigationBarsPadding()
+                .padding(horizontal = RvSpace.gutter, vertical = RvSpace.xl)
+                .semantics(mergeDescendants = false) { liveRegion = LiveRegionMode.Polite },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                Chip("Test mode", background = Rv.Warning.copy(alpha = 0.16f), color = Rv.Warning)
+                Eyebrow("RAVERS.IN Pay")
+            }
+            AnimatedContent(phase, label = "testPay") { p ->
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+                ) {
+                    when (p) {
+                        TestPaymentPhase.Review -> {
+                            Price(amount, style = RvType.price.copy(fontSize = RvType.displayL.fontSize, lineHeight = RvType.displayL.lineHeight))
+                            Text(
+                                "Payments are simulated until a gateway is connected. Tapping Pay approves this instantly and charges nothing.",
+                                style = RvType.bodyS,
+                                color = Rv.TextMuted,
+                                textAlign = TextAlign.Center,
+                            )
+                            RvButton("PAY ${Fmt.rupees(amount)}", onPay, leadingSymbol = "lock.fill")
+                            RvButton("Cancel", onCancel, variant = RvButtonVariant.Ghost, height = 48.dp)
+                        }
+                        TestPaymentPhase.Processing -> {
+                            RvLoader(height = 36.dp, barWidth = 5.dp)
+                            Text("PROCESSING PAYMENT…", style = RvType.eyebrow, color = Rv.Text)
+                            Text("Don't close the app.", style = RvType.bodyS, color = Rv.TextDim)
+                        }
+                        TestPaymentPhase.Approved -> {
+                            Box(
+                                Modifier.size(72.dp).clip(RvRadius.pill).background(Rv.Success.copy(alpha = 0.14f))
+                                    .border(1.dp, Rv.Success.copy(alpha = 0.5f), RvRadius.pill),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(RvIcons.of("checkmark"), null, tint = Rv.Success, modifier = Modifier.size(32.dp))
+                            }
+                            Text("PAYMENT APPROVED", style = RvType.displayS, color = Rv.Text)
+                            Text("Test payment · no money charged", style = RvType.monoS, color = Rv.TextDim)
+                        }
+                    }
+                }
             }
         }
     }

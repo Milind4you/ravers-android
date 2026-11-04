@@ -77,6 +77,7 @@ import com.ravers.app.core.components.TabHeader
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.TicketStub
 import com.ravers.app.core.model.Order
+import com.ravers.app.core.model.PaymentMode
 import com.ravers.app.core.model.Ticket
 import com.ravers.app.core.model.VaultItem
 import com.ravers.app.core.theme.Rv
@@ -599,8 +600,8 @@ private fun OrderCard(order: Order, modifier: Modifier = Modifier) {
                 }
                 Chip(
                     order.statusLabel,
-                    background = if (order.paymentStatus == "pending") Rv.Overlay else Rv.RedTint,
-                    color = if (order.paymentStatus == "pending") Rv.Warning else Rv.Text,
+                    background = if (order.paymentStatus == "pending" && !PaymentMode.TEST) Rv.Overlay else Rv.RedTint,
+                    color = if (order.paymentStatus == "pending" && !PaymentMode.TEST) Rv.Warning else Rv.Text,
                 )
             }
             order.items.forEach { item ->

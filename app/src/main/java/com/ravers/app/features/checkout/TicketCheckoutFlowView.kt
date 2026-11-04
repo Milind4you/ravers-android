@@ -66,6 +66,8 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.datetime.Clock
 import java.util.UUID
 
@@ -113,12 +115,46 @@ private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, o
     // In-memory only, so a restored screen never stays locked on "SAVING BOOKING…".
     var isBooking by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
     val selectedTier = tiers.firstOrNull { it.id == selectedTierID }
+
+    // Simulated payment: approve after a short "processing" beat, saving the booking meanwhile.
+    fun pay() {
+        val tier = selectedTier ?: return
+        if (isBooking || event.date <= Clock.System.now()) return
+        isBooking = true
+        errorMessage = null
+        gateway = TestPaymentPhase.Processing
+        writeScope.launch {
+            try {
+                delay(TEST_PAYMENT_PROCESSING_MS)
+                // If payment preferences aren't available on this backend yet, still save the booking.
+                val method = runCatching { payments.resolve(selectedMethodID, paymentDraft) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                method?.let { selectedMethodID = it.id }
+                val booked = vault.bookTicket(requestID, event, tier, method?.id)
+                gateway = TestPaymentPhase.Approved
+                haptics.confirm()
+                delay(TEST_PAYMENT_APPROVED_MS)
+                onBooked(booked)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                gateway = null
+                haptics.reject()
+                errorMessage = e.message ?: "We couldn't save your booking. Please try again."
+            } finally {
+                isBooking = false
+            }
+        }
+    }
     val hasEnded = event.date <= Clock.System.now()
 
     BackHandler { if (!isBooking) onFinish() }
     val enabled = !vault.isBusy && !payments.isBusy && selectedTier != null && !hasEnded &&
         paymentIsValid(payments.methods, selectedMethodID, paymentDraft)
+    Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
         header = { CheckoutHeader("Book pass", "Pass · Payment", { if (!isBooking) onFinish() }, closeEnabled = !isBooking) },
         bottom = {
@@ -127,29 +163,11 @@ private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, o
                 Price(selectedTier?.price ?: 0, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
             RvButton(
-                if (isBooking) "SAVING BOOKING…" else "BOOK PASS",
-                onClick = {
-                    val tier = selectedTier ?: return@RvButton
-                    if (isBooking || event.date <= Clock.System.now()) return@RvButton
-                    isBooking = true
-                    errorMessage = null
-                    writeScope.launch {
-                        try {
-                            val method = payments.resolve(selectedMethodID, paymentDraft)
-                            selectedMethodID = method.id
-                            val booked = vault.bookTicket(requestID, event, tier, method.id)
-                            haptics.confirm()
-                            onBooked(booked)
-                        } catch (e: Exception) {
-                            haptics.reject()
-                            errorMessage = e.message ?: "We couldn't save your booking. Please try again."
-                        } finally {
-                            isBooking = false
-                        }
-                    }
-                },
+                "PROCEED TO PAY · ${Fmt.rupees(selectedTier?.price ?: 0)}",
+                onClick = { if (!isBooking) gateway = TestPaymentPhase.Review },
                 enabled = enabled,
                 loading = isBooking,
+                leadingSymbol = "lock.fill",
             )
         },
     ) {
@@ -176,12 +194,15 @@ private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, o
         }
         CheckoutPaymentChoice(selectedMethodID, { selectedMethodID = it }, paymentDraft) { paymentDraft = it }
         Text(
-            "Your booking will be saved with payment pending. No payment is collected on this screen. " +
-                "Your event group opens after payment confirmation.",
+            "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
             style = RvType.bodyS,
             color = Rv.TextDim,
         )
         errorMessage?.let { RvBanner(it) }
+    }
+    gateway?.let { phase ->
+        TestPaymentGateway(selectedTier?.price ?: 0, phase, onPay = ::pay, onCancel = { if (!isBooking) gateway = null })
+    }
     }
 }
 
@@ -211,10 +232,10 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             ) {
-                Eyebrow("// Booking saved", color = Rv.Red)
+                Eyebrow("// Booking confirmed", color = Rv.Red)
                 Text("YOU'RE ON THE LIST", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Payment is pending. Your pass goes live in the Vault once payment is confirmed.",
+                    "Test payment approved. No money was charged. Your booking is saved in Vault → Passes.",
                     style = RvType.body,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,

@@ -28,6 +28,18 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.currentCompositionLocalContext
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +53,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.window.DialogProperties
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
@@ -53,21 +66,79 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.haze
 import dev.chrisbanes.haze.hazeChild
 
-/** SwiftUI `.fullScreenCover(isPresented:)`, sliding up from the bottom. */
+/** Hosts full-screen covers above the whole app (tab bar included), inside the activity window. */
+class OverlayHostState {
+    internal val entries = mutableStateListOf<OverlayEntry>()
+}
+
+internal class OverlayEntry {
+    var content: @Composable () -> Unit by mutableStateOf({})
+}
+
+val LocalOverlayHost = staticCompositionLocalOf<OverlayHostState?> { null }
+
+/** Wrap the app root in this so [FullScreenCover]s render edge to edge in the activity window. */
+@Composable
+fun OverlayHost(content: @Composable () -> Unit) {
+    val state = remember { OverlayHostState() }
+    CompositionLocalProvider(LocalOverlayHost provides state) {
+        Box(Modifier.fillMaxSize()) {
+            content()
+            state.entries.forEach { entry -> key(entry) { entry.content() } }
+        }
+    }
+}
+
+/**
+ * SwiftUI `.fullScreenCover(isPresented:)`, sliding up from the bottom.
+ * Rendered in the app's [OverlayHost] rather than a separate dialog window: dialog
+ * windows don't receive reliable system-bar insets, which pushed bottom-pinned
+ * buttons (checkout's CTA) under the gesture bar on real phones. The caller's
+ * composition locals (navigator, session, saved state) are carried over.
+ */
 @Composable
 fun FullScreenCover(isPresented: Boolean, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     if (!isPresented) return
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        val state = remember { MutableTransitionState(false).apply { targetState = true } }
-        AnimatedVisibility(
-            state,
-            enter = slideInVertically(RvMotion.tween(RvMotion.SLOW, RvMotion.EmphasizedDecelerate)) { it / 6 } + fadeIn(RvMotion.tween()),
-        ) {
-            Box(Modifier.fillMaxSize().background(Rv.Background)) { content() }
+    val host = LocalOverlayHost.current
+    val latestContent by rememberUpdatedState(content)
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    if (host == null) {
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) { CoverSurface { latestContent() } }
+        return
+    }
+    val locals = currentCompositionLocalContext
+    val entry = remember { OverlayEntry() }
+    SideEffect {
+        entry.content = {
+            CompositionLocalProvider(locals) {
+                BackHandler { latestDismiss() }
+                CoverSurface { latestContent() }
+            }
         }
+    }
+    DisposableEffect(host, entry) {
+        host.entries.add(entry)
+        onDispose { host.entries.remove(entry) }
+    }
+}
+
+@Composable
+private fun CoverSurface(content: @Composable () -> Unit) {
+    val state = remember { MutableTransitionState(false).apply { targetState = true } }
+    AnimatedVisibility(
+        state,
+        enter = slideInVertically(RvMotion.tween(RvMotion.SLOW, RvMotion.EmphasizedDecelerate)) { it / 6 } + fadeIn(RvMotion.tween()),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Rv.Background)
+                // Swallow touches so nothing underneath the cover reacts.
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+        ) { content() }
     }
 }
 

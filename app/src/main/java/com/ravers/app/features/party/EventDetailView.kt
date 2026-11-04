@@ -315,7 +315,7 @@ private fun entries(n: Int) = if (n == 1) "1 entry" else "$n entries"
 
 @Composable
 private fun HeldPassCard(ticket: Ticket, onShowQr: () -> Unit, onOpenVault: () -> Unit) {
-    val pending = ticket.paymentStatus == "pending"
+    val pending = ticket.paymentStatus == "pending" && !ticket.isTestPaid
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
         TicketStub(
             Modifier.alpha(if (pending) 0.5f else 1f),
