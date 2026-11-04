@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.ravers.app.app.LocalNavigator
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalProfile
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvAlert
@@ -100,6 +101,8 @@ fun HostRaveView() {
     val model = LocalProfile.current
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
+    val writeScope = LocalSession.current.scope
 
     LaunchedEffect(Unit) { if (model.profile == null) model.load() }
 
@@ -130,6 +133,8 @@ fun HostRaveView() {
 @Composable
 private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
+    // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
+    val writeScope = LocalSession.current.scope
     val haptics = rememberHaptics()
     // Seeded once from the loaded profile; a past or missing date becomes tomorrow 22:00.
     var name by remember { mutableStateOf(profile.hostedRaveName) }
@@ -159,7 +164,7 @@ private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: 
             hostedRaveDate = date,
             hostedRaveDetails = details.trim(),
         )
-        scope.launch {
+        writeScope.launch {
             try {
                 if (model.saveHostedRave(updated)) {
                     haptics.confirm()
@@ -178,7 +183,7 @@ private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: 
     fun unpublish() {
         if (busy) return
         unpublishing = true
-        scope.launch {
+        writeScope.launch {
             try {
                 // Use the server copy (not unsaved edits) so only the flag changes.
                 if (model.saveHostedRave(profile.copy(isHostingRave = false))) {

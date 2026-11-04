@@ -86,6 +86,8 @@ class ProfileViewModel(
             loadError = null
         } catch (e: ProfileServiceException.NotAuthenticated) {
             loadError = "Your session has ended. Sign in with your email again to sync your profile."
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             loadError = if (e is HttpRequestException) "Couldn't reach RAVERS.IN. Check your connection and try again." else message(e)
         } finally {
@@ -104,6 +106,8 @@ class ProfileViewModel(
             savedSettings = current
             hasLoaded = true
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             errorMessage = message(e)
             false
@@ -122,6 +126,8 @@ class ProfileViewModel(
             profile = draft
             revision++
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             errorMessage = message(e)
             false

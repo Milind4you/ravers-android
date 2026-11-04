@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -91,7 +92,11 @@ fun RootView(vm: AppViewModel) {
             when {
                 state == "launch" -> LoadingScreen()
                 state == "auth" -> EmailLoginView()
-                else -> auth.userID?.let { id -> key(id) { AuthenticatedAppView(vm.sessionFor(id)) } }
+                // Read the user from the transition state, not live auth, so the outgoing
+                // app keeps rendering through the crossfade on sign-out.
+                else -> state.removePrefix("app:").takeIf { it != "null" }?.let { id ->
+                    key(id) { vm.session?.takeIf { it.userID == id }?.let { AuthenticatedAppView(it) } ?: AuthenticatedAppView(vm.sessionFor(id)) }
+                }
             }
         }
         if (auth.showLoginSuccess) {
@@ -210,7 +215,7 @@ private fun RvTabBar(selection: AppTab, vaultCount: Int, onSelect: (AppTab) -> U
                     Modifier
                         .weight(1f)
                         .fillMaxSize()
-                        .semantics {
+                        .semantics(mergeDescendants = true) {
                             this.selected = selected
                             contentDescription = if (tab == AppTab.Vault && vaultCount > 0) "${tab.label}, $vaultCount ${if (vaultCount == 1) "item" else "items"}" else tab.label
                         }
@@ -226,10 +231,16 @@ private fun RvTabBar(selection: AppTab, vaultCount: Int, onSelect: (AppTab) -> U
                             Icon(RvIcons.of(if (selected) tab.selectedSymbol else tab.symbol), null, tint = tint, modifier = Modifier.size(24.dp))
                             if (tab == AppTab.Vault && vaultCount > 0) {
                                 Box(
-                                    Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-4).dp).size(16.dp).clip(CircleShape).background(Rv.Red),
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 10.dp, y = (-6).dp)
+                                        .sizeIn(minWidth = 18.dp, minHeight = 18.dp)
+                                        .clip(CircleShape)
+                                        .background(Rv.Red)
+                                        .padding(horizontal = 4.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("$vaultCount", style = RvType.monoS.copy(fontSize = RvType.monoS.fontSize * 0.9f), color = Rv.OnRed)
+                                    Text(if (vaultCount > 99) "99+" else "$vaultCount", style = RvType.monoS, color = Rv.OnRed)
                                 }
                             }
                         }

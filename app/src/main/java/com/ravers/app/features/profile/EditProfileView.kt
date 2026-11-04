@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalProfile
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvAlert
@@ -130,6 +131,8 @@ fun EditProfileView() {
     val model = LocalProfile.current
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
+    // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
+    val writeScope = LocalSession.current.scope
     val context = LocalContext.current
     val haptics = rememberHaptics()
     // Never start from a blank profile: saving one would wipe the server copy.
@@ -162,7 +165,7 @@ fun EditProfileView() {
         val current = draft ?: return
         if (saving || model.isSaving) return
         saving = true // set before launching so a double tap can't submit twice
-        scope.launch {
+        writeScope.launch {
             try {
                 if (model.save(current)) {
                     haptics.confirm()

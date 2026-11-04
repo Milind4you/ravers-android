@@ -80,5 +80,15 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
         selectedTab = AppTab.Vault
     }
 
+    /** Removes every trace of this user from the device (after account deletion). */
+    fun clearLocalData(context: Context) {
+        prefs.clearUser()
+        FilePurchaseHistoryCache(context).delete(userID)
+        context.getSharedPreferences("raverse", Context.MODE_PRIVATE).edit()
+            .remove("raverse.demo-social.${userID.lowercase()}")
+            .remove("raverse.blocked.${userID.lowercase()}")
+            .apply()
+    }
+
     fun close() = scope.cancel()
 }

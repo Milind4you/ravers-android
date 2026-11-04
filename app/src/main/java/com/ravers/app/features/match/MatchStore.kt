@@ -380,7 +380,7 @@ class MatchStore(
     fun send(text: String, raver: RaverProfile): Boolean {
         val clean = text.trim()
         if (clean.isEmpty() || clean.length > 2000 || !canChat(raver) || match(raver) == null) return false
-        val item = OutgoingMessage(UUID.randomUUID().toString().uppercase(), clean, now(), SendState.Sending)
+        val item = OutgoingMessage(UUID.randomUUID().toString(), clean, now(), SendState.Sending)
         outbox = outbox + (raver.id to outbox[raver.id].orEmpty() + item)
         scope.launch { deliver(raver, item) }
         return true
@@ -611,7 +611,7 @@ class EventChatStore(
     fun send(text: String): Boolean {
         val clean = text.trim()
         if (room == null || clean.isEmpty() || clean.length > 2000) return false
-        val item = OutgoingMessage(UUID.randomUUID().toString().uppercase(), clean, Clock.System.now(), SendState.Sending)
+        val item = OutgoingMessage(UUID.randomUUID().toString(), clean, Clock.System.now(), SendState.Sending)
         outbox = outbox + item
         scope.launch { deliver(item) }
         return true

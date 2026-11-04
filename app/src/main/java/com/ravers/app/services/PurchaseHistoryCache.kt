@@ -38,5 +38,10 @@ class FilePurchaseHistoryCache(context: Context) : PurchaseHistoryCaching {
         temp.renameTo(target)
     }
 
+    /** Removes the cached history, e.g. after the account is deleted. */
+    fun delete(userID: String) {
+        file(userID).delete()
+    }
+
     private fun file(userID: String) = File(directory, "${userID.lowercase()}.json")
 }

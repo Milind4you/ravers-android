@@ -262,14 +262,12 @@ class ProfileService {
             // Any other error (e.g. "read-only transaction") means the function exists.
         }
 
+        // Collect the photo paths while the session can still list them, delete the
+        // account (the step that must succeed), then remove the files best-effort:
+        // the access token stays valid for the storage owner policy until it expires.
         val folder = userID.lowercase()
         val storage = client.storage.from(bucket)
-        while (true) {
-            val files = storage.list(folder) { limit = 100 }
-            if (files.isEmpty()) break
-            storage.delete(files.map { "$folder/${it.name}" })
-            if (files.size < 100) break
-        }
+        val paths = runCatching { storage.list(folder) { limit = 100 }.map { "$folder/${it.name}" } }.getOrDefault(emptyList())
 
         try {
             client.postgrest.rpc("delete_my_account")
@@ -277,6 +275,7 @@ class ProfileService {
             if (isMissingFunction(e)) throw ProfileServiceException.AccountDeletionUnavailable()
             throw e
         }
+        if (paths.isNotEmpty()) runCatching { storage.delete(paths) }
         runCatching { client.auth.signOut(SignOutScope.LOCAL) }
     }
 

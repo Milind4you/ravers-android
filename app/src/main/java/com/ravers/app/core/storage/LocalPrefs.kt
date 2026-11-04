@@ -23,6 +23,11 @@ class LocalPrefs(context: Context, private val userID: String) {
         prefs.edit().putString(scoped(key), values.joinToString("\u001F")).apply()
     }
 
+    /** Forgets everything stored for this user (account deletion). */
+    fun clearUser() {
+        prefs.edit().apply { prefs.all.keys.filter { it.startsWith("$userID:") }.forEach { remove(it) } }.apply()
+    }
+
     fun <T> json(key: String, serializer: KSerializer<T>): T? =
         prefs.getString(scoped(key), null)?.let { runCatching { SupabaseProvider.json.decodeFromString(serializer, it) }.getOrNull() }
 

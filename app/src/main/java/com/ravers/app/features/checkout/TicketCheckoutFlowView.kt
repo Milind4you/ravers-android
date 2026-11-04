@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalPayments
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.Price
@@ -101,6 +102,8 @@ private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, o
     val vault = LocalVault.current
     val payments = LocalPayments.current
     val scope = rememberCoroutineScope()
+    // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
+    val writeScope = LocalSession.current.scope
     val haptics = rememberHaptics()
     var selectedTierID by rememberSaveable { mutableStateOf(tiers.firstOrNull()?.id ?: "") }
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
@@ -130,7 +133,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, o
                     if (isBooking || event.date <= Clock.System.now()) return@RvButton
                     isBooking = true
                     errorMessage = null
-                    scope.launch {
+                    writeScope.launch {
                         try {
                             val method = payments.resolve(selectedMethodID, paymentDraft)
                             selectedMethodID = method.id

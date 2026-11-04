@@ -214,6 +214,8 @@ private fun PaymentView(
     val vault = LocalVault.current
     val payments = LocalPayments.current
     val scope = rememberCoroutineScope()
+    // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
+    val writeScope = LocalSession.current.scope
     val haptics = rememberHaptics()
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
     var paymentDraft by remember { mutableStateOf(PaymentMethodDraft()) }
@@ -242,7 +244,7 @@ private fun PaymentView(
                     if (isPlacingOrder) return@RvButton
                     isPlacingOrder = true
                     errorMessage = null
-                    scope.launch {
+                    writeScope.launch {
                         try {
                             val method = payments.resolve(selectedMethodID, paymentDraft)
                             selectedMethodID = method.id

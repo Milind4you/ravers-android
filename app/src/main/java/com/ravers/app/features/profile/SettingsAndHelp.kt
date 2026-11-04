@@ -54,6 +54,7 @@ import com.ravers.app.app.LocalAuth
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalPayments
 import com.ravers.app.app.LocalProfile
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
 import com.ravers.app.core.components.Eyebrow
@@ -133,6 +134,7 @@ fun AccountSettingsView() {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
+    val session = LocalSession.current
     var showEditor by remember { mutableStateOf(false) }
     var editingMethod by remember { mutableStateOf<PaymentMethod?>(null) }
     var removingMethod by remember { mutableStateOf<PaymentMethod?>(null) }
@@ -146,9 +148,11 @@ fun AccountSettingsView() {
     fun deleteAccount() {
         if (deleting) return
         deleting = true
-        scope.launch {
+        // Session-scoped: rotating mid-deletion must not cancel it between steps.
+        session.scope.launch {
             try {
                 model.deleteAccount()
+                session.clearLocalData(context)
                 haptics.confirm()
                 // The service already signed out locally; this also resets the sign-in screen.
                 auth.signOut()

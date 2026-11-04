@@ -57,7 +57,10 @@ class Navigator {
     data class Entry(val id: Long, val route: Route)
 
     val entries = mutableStateListOf<Entry>()
-    private var nextID = 1L
+    // Seeded from the clock so ids never repeat after process death: the restored
+    // SaveableStateHolder still holds the old ids, and a reused id would inherit
+    // a dead screen's state (including a checkout idempotency key).
+    private var nextID = System.currentTimeMillis() * 1000
 
     /** The routes on the stack, bottom to top. */
     val stack: List<Route> get() = entries.map { it.route }

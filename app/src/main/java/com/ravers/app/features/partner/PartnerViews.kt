@@ -249,6 +249,7 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
         }
         deck.flinging = true
         scope.launch {
+            var recorded = false
             try {
                 if (reduced) {
                     deck.fade.animateTo(0f, tween(RvMotion.FAST))
@@ -266,9 +267,12 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
                     )
                 }
                 store.swipe(raver, liked)
+                recorded = true
                 deck.offsetX.snapTo(0f)
                 deck.fade.snapTo(1f)
             } finally {
+                // Leaving the tab mid-fling cancels the animation; the swipe still counts.
+                if (!recorded) store.swipe(raver, liked)
                 deck.flinging = false
             }
         }

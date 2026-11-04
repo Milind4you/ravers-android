@@ -282,7 +282,7 @@ private fun StatReadouts(parties: Int, pieces: Int, crew: Int) {
 @Composable
 private fun Readout(value: Int, label: String, modifier: Modifier) {
     Column(
-        modifier.semantics(mergeDescendants = true) { contentDescription = "$value ${label.lowercase()}" },
+        modifier.semantics(mergeDescendants = true) { contentDescription = "$value ${spokenUnit(value, label)}" },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
     ) {
@@ -499,5 +499,16 @@ private fun Disclosure(
         ) {
             Column(Modifier.padding(horizontal = RvSpace.l).padding(bottom = RvSpace.l), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) { content() }
         }
+    }
+}
+
+/** "1 piece", "2 pieces", "1 party" — the readout labels are plural uppercase. */
+private fun spokenUnit(value: Int, label: String): String {
+    val plural = label.lowercase()
+    if (value != 1) return plural
+    return when {
+        plural.endsWith("ies") -> plural.dropLast(3) + "y"
+        plural.endsWith("s") -> plural.dropLast(1)
+        else -> plural
     }
 }

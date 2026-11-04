@@ -23,7 +23,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
@@ -67,7 +71,12 @@ fun RvButton(
             .clip(shape)
             .then(if (variant == RvButtonVariant.Primary) Modifier.background(RvGradient.redCTA) else Modifier.background(fill!!))
             .then(if (border != null) Modifier.border(1.dp, border, shape) else Modifier)
-            .semantics { if (loading) stateDescription = "Working" }
+            .clearAndSetSemantics {
+                contentDescription = title
+                role = Role.Button
+                if (loading) stateDescription = "Working"
+                if (!enabled || loading) disabled()
+            }
             .pressable(enabled = enabled && !loading, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

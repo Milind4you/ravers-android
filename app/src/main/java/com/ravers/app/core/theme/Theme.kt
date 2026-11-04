@@ -1,5 +1,8 @@
 package com.ravers.app.core.theme
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.CubicBezierEasing
@@ -15,9 +18,13 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -168,7 +175,7 @@ object RvMotion {
 }
 
 /** True when the system animator scale is 0 (Settings ▸ Accessibility ▸ Remove animations). */
-val LocalReducedMotion = staticCompositionLocalOf { false }
+val LocalReducedMotion = compositionLocalOf { false }
 
 // Brand font families. Syne and Hanken Grotesk are variable fonts; each weight pins the wght axis.
 @OptIn(ExperimentalTextApi::class)
@@ -264,8 +271,17 @@ private val MaterialType = Typography().let { t ->
 @Composable
 fun RaversTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val reduced = remember {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    fun readReduced() = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    var reduced by remember { mutableStateOf(readReduced()) }
+    // Follow the "Remove animations" switch live, without needing an activity restart.
+    DisposableEffect(context) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                reduced = readReduced()
+            }
+        }
+        context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
     }
     // The app is dark-only, like the iOS build.
     CompositionLocalProvider(LocalReducedMotion provides reduced) {

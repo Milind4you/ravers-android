@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalMatches
 import com.ravers.app.app.LocalNavigator
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
 import com.ravers.app.core.components.Eyebrow
@@ -595,7 +596,9 @@ private fun InboxRowSkeleton() {
 fun EventChatView(event: Event) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
-    val store = remember(event.id) { EventChatStore(event.id, scope) }
+    // Session-scoped so an in-flight send survives leaving the screen or rotating.
+    val sessionScope = LocalSession.current.scope
+    val store = remember(event.id) { EventChatStore(event.id, sessionScope) }
     var draft by rememberSaveable { mutableStateOf("") }
     var refreshing by remember { mutableStateOf(false) }
     val pullState = rememberPullToRefreshState()

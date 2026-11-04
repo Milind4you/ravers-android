@@ -323,9 +323,9 @@ private fun Modifier.signalBleed(): Modifier {
         val width = size.width
         val brush = Brush.linearGradient(
             0f to Color.Transparent,
-            0.35f to Rv.RedDeep.copy(alpha = 0.32f),
-            0.5f to Rv.Red.copy(alpha = 0.18f),
-            0.65f to Rv.RedDeep.copy(alpha = 0.32f),
+            0.35f to Rv.RedDeep.copy(alpha = 0.16f),
+            0.5f to Rv.Red.copy(alpha = 0.09f),
+            0.65f to Rv.RedDeep.copy(alpha = 0.16f),
             1f to Color.Transparent,
             start = Offset.Zero,
             end = Offset(width * 2f, size.height),
