@@ -15,13 +15,24 @@ import com.ravers.app.core.supabase.SupabaseProvider
 import com.ravers.app.services.SocialException
 import com.ravers.app.services.SocialService
 import com.ravers.app.services.SocialServicing
+import com.ravers.app.services.isTransientNetworkError
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.util.UUID
 import kotlin.time.Duration.Companion.hours
 
+/**
+ * Partner discovery, matches and direct chat.
+ *
+ * Background refreshes ([load]) never block the user: swipes and sends are optimistic and run
+ * independently of polling. Only the very first load is meant to show loading UI
+ * (see [hasCompletedFirstLoad]). All state is touched on the main thread.
+ */
 class MatchStore(
     userID: String? = null,
     private val scope: CoroutineScope,
@@ -35,13 +46,21 @@ class MatchStore(
         private set
     var messages by mutableStateOf<Map<String, List<ChatMessage>>>(emptyMap())
         private set
+    /** Messages written here that the server hasn't confirmed, per raver id. */
+    var outbox by mutableStateOf<Map<String, List<OutgoingMessage>>>(emptyMap())
+        private set
     var isLoading by mutableStateOf(false)
+        private set
+    /** False until the first load finishes (successfully or not). Only then is loading UI shown. */
+    var hasCompletedFirstLoad by mutableStateOf(false)
         private set
     var isUpdating by mutableStateOf(false)
         private set
-    var isSending by mutableStateOf(false)
-        private set
+    /** Discovery / match-list problems. */
     var errorMessage by mutableStateOf<String?>(null)
+        private set
+    /** Direct-chat refresh problems (kept separate so discovery errors don't leak into a chat). */
+    var threadError by mutableStateOf<String?>(null)
         private set
     var lastMatch by mutableStateOf<RaverProfile?>(null)
     var notice by mutableStateOf<String?>(null)
@@ -49,9 +68,23 @@ class MatchStore(
     private var dismissedDemoIDs: Set<String> = emptySet()
     private var hasLoaded = false
     private val cacheKey: String? = userID?.let { "raverse.demo-social.${it.lowercase()}" }
+    private val blockedKey: String? = userID?.let { "raverse.blocked.${it.lowercase()}" }
     private val usesCloudHistory = userID != null
     private var sampleHistoryLoaded = userID == null
     private var sampleRevision = 0
+
+    /** Serialises full reloads; background polls skip while one is running. */
+    private val loadMutex = Mutex()
+    /** Serialises every read-modify-write of the sample history (it is revisioned server-side). */
+    private val historyMutex = Mutex()
+    /** Cards swiped away whose swipe is still being recorded. */
+    private val pendingSwipeIDs = mutableSetOf<String>()
+    /** Live people swiped this session, so a poll that raced the swipe can't put them back. */
+    private val swipedLiveIDs = mutableSetOf<String>()
+    /** Matches ended here, so a poll that raced the unmatch can't restore them. */
+    private val endedMatchIDs = mutableSetOf<String>()
+    /** People reported and blocked on this device. There is no backend for reports yet. */
+    private var blockedIDs: Set<String> = blockedKey?.let { defaults?.getStringSet(it, null)?.toSet() } ?: emptySet()
 
     init {
         val key = cacheKey
@@ -67,6 +100,7 @@ class MatchStore(
     val hasCandidates: Boolean get() = candidates.isNotEmpty()
     val topCandidate: RaverProfile? get() = candidates.firstOrNull()
     val isBusy: Boolean get() = isLoading || isUpdating
+    val isSending: Boolean get() = outbox.values.any { list -> list.any { it.state == SendState.Sending } }
     val showingSamples: Boolean get() = candidates.firstOrNull()?.isDemo == true
     val samplesSavedToAccount: Boolean get() = usesCloudHistory
 
@@ -81,8 +115,19 @@ class MatchStore(
 
     fun isMatched(raver: RaverProfile) = match(raver) != null
 
+    private fun isHidden(raver: RaverProfile) =
+        raver.id in pendingSwipeIDs || raver.id in swipedLiveIDs || raver.id in blockedIDs || isMatched(raver)
+
+    /** Background refresh. Returns immediately if a load is already running. */
     suspend fun load() {
-        if (isBusy || isSending) return
+        if (loadMutex.isLocked) return
+        loadMutex.withLock { reload() }
+    }
+
+    /** User-initiated refresh (pull-to-refresh, retry): waits for any running load, then reloads. */
+    suspend fun refresh() = loadMutex.withLock { reload() }
+
+    private suspend fun reload() {
         isLoading = true
         try {
             val failures = mutableListOf<String>()
@@ -90,24 +135,28 @@ class MatchStore(
             // prevent saved matches or the original countdown from being restored.
             if (usesCloudHistory) {
                 try {
-                    val saved = service.sampleHistory()
-                    if (saved != null) {
-                        sampleRevision = saved.revision
-                        applySampleHistory(saved.history)
-                    } else {
-                        val local = sampleHistory()
-                        if (local.matches.isNotEmpty() || local.dismissedIDs.isNotEmpty() || local.messages.isNotEmpty()) {
-                            // Upload the old per-account cache once, keeping its dates.
-                            val uploaded = service.saveSampleHistory(local, 0)
-                            sampleRevision = uploaded.revision
-                            applySampleHistory(uploaded.history)
+                    historyMutex.withLock {
+                        val saved = service.sampleHistory()
+                        if (saved != null) {
+                            sampleRevision = saved.revision
+                            applySampleHistory(saved.history)
                         } else {
-                            sampleRevision = 0
-                            applySampleHistory(SampleSocialHistory())
+                            val local = sampleHistory()
+                            if (local.matches.isNotEmpty() || local.dismissedIDs.isNotEmpty() || local.messages.isNotEmpty()) {
+                                // Upload the old per-account cache once, keeping its dates.
+                                val uploaded = service.saveSampleHistory(local, 0)
+                                sampleRevision = uploaded.revision
+                                applySampleHistory(uploaded.history)
+                            } else {
+                                sampleRevision = 0
+                                applySampleHistory(SampleSocialHistory())
+                            }
                         }
+                        sampleHistoryLoaded = true
+                        saveDemoHistory()
                     }
-                    sampleHistoryLoaded = true
-                    saveDemoHistory()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     logFailure("sample history", e)
                     sampleHistoryLoaded = false
@@ -118,14 +167,17 @@ class MatchStore(
             try {
                 apply(service.matches())
                 hasLoaded = true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logFailure("matches", e)
                 failures += "Couldn't refresh your matches. Please retry."
             }
             try {
-                val people = service.candidates()
-                candidates = people.filterNot { isMatched(it) }
-                if (candidates.isEmpty()) showSamples()
+                val people = service.candidates().filterNot { isHidden(it) }
+                if (people.isEmpty()) showSamples() else candidates = mergeCandidates(people)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logFailure("candidates", e)
                 failures += "Live discovery couldn't load. Please retry."
@@ -134,146 +186,259 @@ class MatchStore(
             errorMessage = failures.takeIf { it.isNotEmpty() }?.joinToString(" ")
         } finally {
             isLoading = false
+            hasCompletedFirstLoad = true
         }
+    }
+
+    /** Keeps the current deck order for people still available and appends new ones, so a poll never reshuffles the deck. */
+    private fun mergeCandidates(live: List<RaverProfile>): List<RaverProfile> {
+        val byID = live.associateBy { it.id }
+        val kept = candidates.mapNotNull { byID[it.id] }
+        val keptIDs = kept.mapTo(HashSet()) { it.id }
+        return kept + live.filter { it.id !in keptIDs }
     }
 
     private fun apply(live: List<PartnerMatch>) {
+        val visible = live.filter { it.id !in endedMatchIDs && it.raver.id !in blockedIDs }
         if (hasLoaded) {
-            live.firstOrNull { pair -> records.none { it.id == pair.id } }?.let { lastMatch = it.raver }
+            visible.firstOrNull { pair -> records.none { it.id == pair.id } }?.let { lastMatch = it.raver }
         }
-        records = live + records.filter { it.raver.isDemo }
-        val validIDs = records.map { it.raver.id }.toSet()
+        records = visible + records.filter { it.raver.isDemo }
+        val validIDs = records.mapTo(HashSet()) { it.raver.id }
         messages = messages.filterKeys { it in validIDs }
+        outbox = outbox.filterKeys { it in validIDs }
     }
 
-    suspend fun pass(raver: RaverProfile) = swipe(raver, liked = false)
-    suspend fun like(raver: RaverProfile) = swipe(raver, liked = true)
+    // ───────────────────────── Swipes ─────────────────────────
 
-    private suspend fun swipe(raver: RaverProfile, liked: Boolean) {
-        if (isBusy || isSending || candidates.none { it.id == raver.id }) return
-        isUpdating = true
-        errorMessage = null
-        try {
-            if (raver.isDemo) {
-                if (!sampleHistoryLoaded) return
-                var history = sampleHistory()
-                history = history.copy(dismissedIDs = history.dismissedIDs + raver.id)
-                if (liked && !isMatched(raver)) {
-                    val date = now()
-                    history = history.copy(
-                        matches = listOf(PartnerMatch("demo-${raver.id}", date, date + 3.hours, raver)) + history.matches,
-                    )
-                }
-                try {
-                    persistSampleHistory(history)
-                    candidates = candidates.filterNot { it.id == raver.id }
-                    if (liked) lastMatch = raver
-                } catch (e: Exception) {
-                    errorMessage = "Couldn't save your connection. Refresh and try again."
-                }
-                return
-            }
-            try {
-                service.swipe(raver.id, if (liked) "like" else "pass")
-                candidates = candidates.filterNot { it.id == raver.id }
-                notice = if (liked) "Like sent. You'll match when they like you back." else null
-                try {
-                    val live = service.matches()
-                    val previousIDs = records.map { it.id }.toSet()
-                    apply(live)
-                    live.firstOrNull { it.id !in previousIDs }?.let {
-                        lastMatch = it.raver
-                        notice = null
-                    }
-                } catch (e: Exception) {
-                    errorMessage = "Your swipe was saved. Refresh to check for new matches."
-                }
-            } catch (e: Exception) {
-                errorMessage = "Couldn't save your swipe. Please try again."
-            }
-        } finally {
-            isUpdating = false
+    /** Whether [swipe] would accept this card right now. */
+    fun canSwipe(raver: RaverProfile): Boolean =
+        candidates.any { it.id == raver.id } && raver.id !in pendingSwipeIDs && (!raver.isDemo || sampleHistoryLoaded)
+
+    /**
+     * Optimistic swipe: the card leaves the deck immediately and the swipe is recorded in the
+     * background (independent of polling). If recording fails, the card comes back on top and
+     * [errorMessage] explains. Returns false if the swipe was refused outright.
+     */
+    fun swipe(raver: RaverProfile, liked: Boolean): Boolean {
+        if (!canSwipe(raver)) {
+            if (raver.isDemo && !sampleHistoryLoaded) errorMessage = "Couldn't restore your saved sample connections. Retry before swiping."
+            return false
         }
+        val index = candidates.indexOfFirst { it.id == raver.id }
+        pendingSwipeIDs += raver.id
+        candidates = candidates.filterNot { it.id == raver.id }
+        if (!liked) notice = null
+        scope.launch {
+            val recorded = try {
+                if (raver.isDemo) recordSampleSwipe(raver, liked) else recordLiveSwipe(raver, liked)
+            } finally {
+                pendingSwipeIDs -= raver.id
+            }
+            if (!recorded && candidates.none { it.id == raver.id } && !isMatched(raver)) {
+                candidates = candidates.toMutableList().apply { add(index.coerceIn(0, size), raver) }
+            }
+        }
+        return true
     }
 
+    private suspend fun recordSampleSwipe(raver: RaverProfile, liked: Boolean): Boolean = try {
+        historyMutex.withLock {
+            var history = sampleHistory()
+            history = history.copy(dismissedIDs = history.dismissedIDs + raver.id)
+            if (liked && !isMatched(raver)) {
+                val date = now()
+                history = history.copy(
+                    matches = listOf(PartnerMatch("demo-${raver.id}", date, date + 3.hours, raver)) + history.matches,
+                )
+            }
+            persistSampleHistory(history)
+        }
+        if (liked) lastMatch = raver
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        errorMessage = "Couldn't save your connection. Refresh and try again."
+        false
+    }
+
+    private suspend fun recordLiveSwipe(raver: RaverProfile, liked: Boolean): Boolean {
+        try {
+            service.swipe(raver.id, if (liked) "like" else "pass")
+            swipedLiveIDs += raver.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorMessage = "Couldn't save your swipe. Please try again."
+            return false
+        }
+        notice = if (liked) "Like sent. You'll match when they like you back." else null
+        try {
+            val previousIDs = records.mapTo(HashSet()) { it.id }
+            val live = service.matches()
+            apply(live)
+            live.firstOrNull { it.id !in previousIDs && it.id !in endedMatchIDs }?.let {
+                lastMatch = it.raver
+                notice = null
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorMessage = "Your swipe was saved. Refresh to check for new matches."
+        }
+        return true
+    }
+
+    // ───────────────────────── Ending a match ─────────────────────────
+
+    /** Ends the match (`end_partner_match`, or the sample history). Returns false on failure. */
     suspend fun unmatch(raver: RaverProfile): Boolean {
         val pair = match(raver)
-        if (isBusy || isSending || pair == null) return false
+        if (isUpdating || pair == null) return false
         isUpdating = true
         try {
             if (raver.isDemo) {
                 if (!sampleHistoryLoaded) return false
-                val history = sampleHistory()
-                persistSampleHistory(
-                    history.copy(
-                        matches = history.matches.filterNot { it.raver.id == raver.id },
-                        messages = history.messages - raver.id,
-                    ),
-                )
+                historyMutex.withLock {
+                    val history = sampleHistory()
+                    persistSampleHistory(
+                        history.copy(
+                            matches = history.matches.filterNot { it.raver.id == raver.id },
+                            messages = history.messages - raver.id,
+                        ),
+                    )
+                }
             } else {
                 service.unmatch(pair.id)
+                endedMatchIDs += pair.id
                 records = records.filterNot { it.raver.id == raver.id }
                 messages = messages - raver.id
             }
+            outbox = outbox - raver.id
             if (lastMatch?.id == raver.id) lastMatch = null
             return true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            errorMessage = "Couldn't remove this match. Please try again."
             return false
         } finally {
             isUpdating = false
         }
     }
 
+    /**
+     * Records a report and block on this device only (there is no reporting backend yet),
+     * hides the person from discovery, then ends the match through [unmatch].
+     */
+    suspend fun reportAndBlock(raver: RaverProfile): Boolean {
+        blockedIDs = blockedIDs + raver.id
+        blockedKey?.let { defaults?.edit()?.putStringSet(it, blockedIDs)?.apply() }
+        candidates = candidates.filterNot { it.id == raver.id }
+        return unmatch(raver)
+    }
+
+    // ───────────────────────── Direct chat ─────────────────────────
+
     fun thread(raver: RaverProfile): List<ChatMessage> = messages[raver.id] ?: emptyList()
+
+    /** Confirmed messages plus pending/failed outgoing ones, oldest first. */
+    fun lines(raver: RaverProfile): List<ChatLine> = mergeLines(
+        thread(raver).map { ChatLine(it.id, it.text, it.isMine, if (it.isMine) "You" else raver.name, it.sentAt) },
+        outbox[raver.id].orEmpty(),
+    )
+
+    /** The newest line, for the inbox preview. */
+    fun lastLine(raver: RaverProfile): ChatLine? = lines(raver).lastOrNull()
 
     suspend fun loadMessages(raver: RaverProfile) {
         val pair = match(raver)
-        if (pair == null || raver.isDemo || isSending) return
-        val knownIDs = thread(raver).map { it.id }.toSet()
+        if (pair == null || raver.isDemo) return
+        val knownIDs = thread(raver).mapTo(HashSet()) { it.id }
         try {
             val received = service.messages(pair)
-            if (!isMatched(raver)) return
-            val receivedIDs = received.map { it.id }.toSet()
+            if (match(raver)?.id != pair.id) return
+            val receivedIDs = received.mapTo(HashSet()) { it.id }
+            // Keep messages confirmed by a send that finished while this request was in flight.
             val justSent = thread(raver).filter { it.isMine && it.id !in knownIDs && it.id !in receivedIDs }
-            messages = messages + (raver.id to (received + justSent).sortedBy { it.sentAt })
-            errorMessage = null
+            val merged = (received + justSent).sortedBy { it.sentAt }
+            if (merged != thread(raver)) messages = messages + (raver.id to merged)
+            pruneOutbox(raver.id, receivedIDs)
+            threadError = null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            errorMessage = "Couldn't refresh messages. Please try again."
+            threadError = "Couldn't refresh messages. We'll keep trying."
         }
     }
 
-    suspend fun send(text: String, raver: RaverProfile, id: String = UUID.randomUUID().toString().uppercase()): Boolean {
+    /**
+     * Sends independently of polling: the message appears at once as "sending…", then either
+     * becomes a confirmed message or stays as "failed — tap to retry" with its text intact.
+     * Returns false only when the message was not accepted at all (empty, too long, chat locked).
+     */
+    fun send(text: String, raver: RaverProfile): Boolean {
         val clean = text.trim()
+        if (clean.isEmpty() || clean.length > 2000 || !canChat(raver) || match(raver) == null) return false
+        val item = OutgoingMessage(UUID.randomUUID().toString().uppercase(), clean, now(), SendState.Sending)
+        outbox = outbox + (raver.id to outbox[raver.id].orEmpty() + item)
+        scope.launch { deliver(raver, item) }
+        return true
+    }
+
+    /** Retries a failed message with the same id, so the server can de-duplicate it. */
+    fun retry(raver: RaverProfile, messageID: String) {
+        val item = outbox[raver.id]?.firstOrNull { it.id == messageID && it.state == SendState.Failed } ?: return
+        setOutboxState(raver.id, item.id, SendState.Sending)
+        scope.launch { deliver(raver, item) }
+    }
+
+    private suspend fun deliver(raver: RaverProfile, item: OutgoingMessage) {
         val pair = match(raver)
-        if (clean.isEmpty() || clean.length > 2000 || isSending || isBusy || !canChat(raver) || pair == null) return false
-        isSending = true
+        if (pair == null) {
+            setOutboxState(raver.id, item.id, SendState.Failed)
+            return
+        }
         try {
             if (raver.isDemo) {
-                val history = sampleHistory()
-                val thread = history.messages[raver.id] ?: emptyList()
-                if (thread.any { it.id == id }) return true
-                persistSampleHistory(
-                    history.copy(
-                        messages = history.messages + (raver.id to thread + ChatMessage(id, raver.id, clean, true, now())),
-                    ),
-                )
+                historyMutex.withLock {
+                    val history = sampleHistory()
+                    val thread = history.messages[raver.id] ?: emptyList()
+                    if (thread.none { it.id == item.id }) {
+                        persistSampleHistory(
+                            history.copy(
+                                messages = history.messages + (raver.id to thread + ChatMessage(item.id, raver.id, item.text, true, item.sentAt)),
+                            ),
+                        )
+                    }
+                }
             } else {
-                val message = service.send(clean, id, pair)
-                if (match(raver)?.id != pair.id) return false
-                if (thread(raver).none { it.id == message.id }) {
+                val message = service.send(item.text, item.id, pair)
+                if (match(raver)?.id == pair.id && thread(raver).none { it.id == message.id }) {
                     messages = messages + (raver.id to thread(raver) + message)
                 }
             }
-            errorMessage = null
-            return true
+            outbox = outbox + (raver.id to outbox[raver.id].orEmpty().filterNot { it.id == item.id })
+        } catch (e: CancellationException) {
+            setOutboxState(raver.id, item.id, SendState.Failed)
+            throw e
         } catch (e: Exception) {
-            errorMessage = "Couldn't send your message. Keep it here and try again."
-            return false
-        } finally {
-            isSending = false
+            setOutboxState(raver.id, item.id, SendState.Failed)
         }
     }
+
+    private fun setOutboxState(raverID: String, messageID: String, state: SendState) {
+        val list = outbox[raverID] ?: return
+        outbox = outbox + (raverID to list.map { if (it.id == messageID) it.copy(state = state) else it })
+    }
+
+    private fun pruneOutbox(raverID: String, confirmedIDs: Set<String>) {
+        val list = outbox[raverID] ?: return
+        val left = list.filterNot { it.id in confirmedIDs }
+        if (left.size != list.size) outbox = outbox + (raverID to left)
+    }
+
+    // ───────────────────────── Samples ─────────────────────────
 
     fun loadIfNeeded() {
         if (candidates.isEmpty()) showSamples()
@@ -281,18 +446,22 @@ class MatchStore(
 
     private fun showSamples() {
         if (!sampleHistoryLoaded) return
-        candidates = sampleRavers.filter { it.id !in dismissedDemoIDs && !isMatched(it) }
+        candidates = sampleRavers.filter { it.id !in dismissedDemoIDs && !isHidden(it) }
     }
 
     fun resetSamplePasses() {
         scope.launch {
-            if (isBusy || isSending || !sampleHistoryLoaded) return@launch
+            if (isUpdating || !sampleHistoryLoaded) return@launch
             isUpdating = true
             try {
-                val history = sampleHistory()
-                persistSampleHistory(history.copy(dismissedIDs = history.matches.map { it.raver.id }.toSet()))
+                historyMutex.withLock {
+                    val history = sampleHistory()
+                    persistSampleHistory(history.copy(dismissedIDs = history.matches.map { it.raver.id }.toSet()))
+                }
                 showSamples()
                 errorMessage = null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 errorMessage = "Couldn't reset sample passes. Refresh and try again."
             } finally {
@@ -309,13 +478,14 @@ class MatchStore(
 
     private fun applySampleHistory(history: SampleSocialHistory) {
         val allowed = sampleRavers.map { it.id }.toSet()
-        val samples = history.matches.filter { it.raver.id in allowed }
+        val samples = history.matches.filter { it.raver.id in allowed && it.raver.id !in blockedIDs }
         records = records.filterNot { it.raver.isDemo } + samples
         val matchedIDs = samples.map { it.raver.id }.toSet()
         messages = messages.filterKeys { isUuid(it) } + history.messages.filterKeys { it in matchedIDs }
         dismissedDemoIDs = history.dismissedIDs.intersect(allowed) + matchedIDs
     }
 
+    /** Callers hold [historyMutex] when the history is revisioned in the cloud. */
     private suspend fun persistSampleHistory(history: SampleSocialHistory) {
         if (usesCloudHistory) {
             if (!sampleHistoryLoaded) throw SocialException.unavailable()
@@ -361,55 +531,112 @@ class MatchStore(
     }
 }
 
+/**
+ * Event group chat. Polling is silent: a transient network failure keeps the messages on
+ * screen and raises [connectionBlip]; only a real refusal (no ticket, signed out) clears them.
+ */
 class EventChatStore(
     private val eventID: String,
+    private val scope: CoroutineScope,
     private val service: SocialServicing = SocialService(),
 ) {
     var room by mutableStateOf<EventChatRoom?>(null)
         private set
     var messages by mutableStateOf<List<EventChatMessage>>(emptyList())
         private set
+    var outbox by mutableStateOf<List<OutgoingMessage>>(emptyList())
+        private set
     var isLoading by mutableStateOf(false)
         private set
-    var isSending by mutableStateOf(false)
+    var hasCompletedFirstLoad by mutableStateOf(false)
         private set
+    /** Access was refused (or the first load failed): the chat can't be shown. */
     var errorMessage by mutableStateOf<String?>(null)
         private set
+    /** A refresh failed for network reasons; the last messages stay visible. */
+    var connectionBlip by mutableStateOf<String?>(null)
+        private set
 
+    private val loadMutex = Mutex()
+
+    val isSending: Boolean get() = outbox.any { it.state == SendState.Sending }
+
+    val lines: List<ChatLine>
+        get() = mergeLines(messages.map { ChatLine(it.id, it.text, it.isMine, if (it.isMine) "You" else it.senderName, it.sentAt) }, outbox)
+
+    /** Background refresh; skipped while another load runs. */
     suspend fun load() {
-        if (isLoading) return
+        if (loadMutex.isLocked) return
+        loadMutex.withLock { reload() }
+    }
+
+    /** User-initiated refresh: waits for a running load, then reloads. */
+    suspend fun refresh() = loadMutex.withLock { reload() }
+
+    private suspend fun reload() {
         isLoading = true
+        val knownIDs = messages.mapTo(HashSet()) { it.id }
         try {
             val joined = service.eventRoom(eventID)
             val thread = service.eventMessages(eventID)
-            room = joined
-            messages = thread
+            if (room != joined) room = joined
+            val receivedIDs = thread.mapTo(HashSet()) { it.id }
+            val justSent = messages.filter { it.isMine && it.id !in knownIDs && it.id !in receivedIDs }
+            val merged = (thread + justSent).sortedBy { it.sentAt }
+            if (merged != messages) messages = merged
+            val left = outbox.filterNot { it.id in receivedIDs }
+            if (left.size != outbox.size) outbox = left
             errorMessage = null
+            connectionBlip = null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            // A refund or cancellation removes membership; do not keep showing stale chat.
-            room = null
-            messages = emptyList()
-            errorMessage = "Couldn't open this group. A paid ticket for this event is required. " +
-                "If you already have one, retry when connected."
+            if (room != null && e.isTransientNetworkError()) {
+                connectionBlip = "Connection blip. Showing the latest messages we have, retrying."
+            } else {
+                // A refund or cancellation removes membership; do not keep showing stale chat.
+                room = null
+                messages = emptyList()
+                connectionBlip = null
+                errorMessage = "Couldn't open this group. A paid ticket for this event is required. " +
+                    "If you already have one, retry when connected."
+            }
         } finally {
             isLoading = false
+            hasCompletedFirstLoad = true
         }
     }
 
-    suspend fun send(text: String, id: String): Boolean {
+    /** Optimistic send, independent of polling. See [MatchStore.send]. */
+    fun send(text: String): Boolean {
         val clean = text.trim()
-        if (room == null || isSending || clean.isEmpty() || clean.length > 2000) return false
-        isSending = true
+        if (room == null || clean.isEmpty() || clean.length > 2000) return false
+        val item = OutgoingMessage(UUID.randomUUID().toString().uppercase(), clean, Clock.System.now(), SendState.Sending)
+        outbox = outbox + item
+        scope.launch { deliver(item) }
+        return true
+    }
+
+    fun retry(messageID: String) {
+        val item = outbox.firstOrNull { it.id == messageID && it.state == SendState.Failed } ?: return
+        setState(item.id, SendState.Sending)
+        scope.launch { deliver(item) }
+    }
+
+    private suspend fun deliver(item: OutgoingMessage) {
         try {
-            service.sendEvent(clean, id, eventID)
-            isSending = false
-            load()
-            return true
+            val sent = service.sendEvent(item.text, item.id, eventID)
+            if (messages.none { it.id == sent.id }) messages = (messages + sent).sortedBy { it.sentAt }
+            outbox = outbox.filterNot { it.id == item.id }
+        } catch (e: CancellationException) {
+            setState(item.id, SendState.Failed)
+            throw e
         } catch (e: Exception) {
-            errorMessage = "Couldn't send your message. Retry, or refresh to check your ticket access."
-            return false
-        } finally {
-            isSending = false
+            setState(item.id, SendState.Failed)
         }
+    }
+
+    private fun setState(id: String, state: SendState) {
+        outbox = outbox.map { if (it.id == id) it.copy(state = state) else it }
     }
 }

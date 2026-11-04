@@ -12,6 +12,7 @@ import com.ravers.app.core.model.sameUuid
 import com.ravers.app.core.supabase.SupabaseProvider
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
@@ -33,7 +34,7 @@ interface SocialServicing {
     suspend fun send(text: String, id: String, match: PartnerMatch): ChatMessage
     suspend fun eventRoom(eventID: String): EventChatRoom
     suspend fun eventMessages(eventID: String): List<EventChatMessage>
-    suspend fun sendEvent(text: String, id: String, eventID: String)
+    suspend fun sendEvent(text: String, id: String, eventID: String): EventChatMessage
     suspend fun sampleHistory(): SampleSocialSnapshot?
     suspend fun saveSampleHistory(history: SampleSocialHistory, revision: Int): SampleSocialSnapshot
 }
@@ -158,16 +159,25 @@ class SocialService(private val expectedUserID: String? = null) : SocialServicin
         }
     }
 
-    override suspend fun sendEvent(text: String, id: String, eventID: String) {
+    override suspend fun sendEvent(text: String, id: String, eventID: String): EventChatMessage {
         val (client, userID) = client()
-        client.postgrest.rpc("send_event_chat_message", buildJsonObject {
+        val row = client.postgrest.rpc("send_event_chat_message", buildJsonObject {
             put("p_id", id)
             put("p_event", eventID)
             put("p_body", text)
         }).decodeList<MessageRow>().firstOrNull() ?: throw SocialException.unavailable()
         checkOwner(userID, client)
+        return EventChatMessage(row.id, row.senderName ?: "You", row.body, true, row.createdAt)
     }
 }
+
+/**
+ * True for failures that say nothing about access: no connection, timeouts, dropped sockets.
+ * A response from the server ([RestException]) or a [SocialException] means the request was
+ * actually refused (signed out, refunded ticket, ended match), so callers should not keep
+ * showing stale data for those.
+ */
+fun Throwable.isTransientNetworkError(): Boolean = this !is RestException && this !is SocialException
 
 @Serializable
 private data class SampleHistoryWrite(
