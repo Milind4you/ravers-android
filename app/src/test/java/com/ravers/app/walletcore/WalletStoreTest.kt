@@ -1,0 +1,267 @@
+package com.ravers.app.walletcore
+
+import com.ravers.app.core.wallet.EcdsaLowS
+import com.ravers.app.core.wallet.EcdsaP256
+import com.ravers.app.core.wallet.HistoryItem
+import com.ravers.app.core.wallet.KeyRegisterRequest
+import com.ravers.app.core.wallet.KeyRegisterResponse
+import com.ravers.app.core.wallet.OpenEvent
+import com.ravers.app.core.wallet.OpenEventsResponse
+import com.ravers.app.core.wallet.Purse
+import com.ravers.app.core.wallet.QrPayload
+import com.ravers.app.core.wallet.ServerClock
+import com.ravers.app.core.wallet.TopupCheckout
+import com.ravers.app.core.wallet.TopupCompleteResponse
+import com.ravers.app.core.wallet.TopupResponse
+import com.ravers.app.core.wallet.WalletLocalState
+import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.core.wallet.WalletSnapshot
+import com.ravers.app.features.wallet.NotReadyReason
+import com.ravers.app.features.wallet.PaymentPreparation
+import com.ravers.app.features.wallet.PaymentSigningResult
+import com.ravers.app.features.wallet.WalletKeyState
+import com.ravers.app.features.wallet.WalletStore
+import com.ravers.app.services.WalletServicing
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+import java.util.UUID
+import kotlin.coroutines.EmptyCoroutineContext
+
+class FakeWalletService : WalletServicing {
+    var snapshot = WalletSnapshot()
+    var registerResult: (KeyRegisterRequest) -> WalletResult<KeyRegisterResponse> = {
+        WalletResult.Approved(KeyRegisterResponse(kid = 42, walletId = WID, serverTimeMs = SERVER_MS))
+    }
+    val registered = mutableListOf<KeyRegisterRequest>()
+    val calls = mutableListOf<String>()
+
+    override suspend fun registerKey(request: KeyRegisterRequest): WalletResult<KeyRegisterResponse> {
+        calls += "keys"
+        registered += request
+        return registerResult(request)
+    }
+
+    override suspend fun wallet(): WalletResult<WalletSnapshot> {
+        calls += "wallet"
+        return WalletResult.Approved(snapshot)
+    }
+
+    override suspend fun events(): WalletResult<OpenEventsResponse> {
+        calls += "events"
+        return WalletResult.Approved(OpenEventsResponse(events = listOf(OpenEvent(2, "evt-bassment-004", "Bassment 004", "2026-11-08T16:00:00+00:00", "2026-11-08T23:30:00+00:00"))))
+    }
+
+    override suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse> {
+        calls += "topup $eid $amount"
+        return WalletResult.Approved(TopupResponse(topupId = TOPUP, checkout = TopupCheckout("dummy", "dummy_order_$TOPUP")))
+    }
+
+    override suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse> {
+        calls += "complete $topupId"
+        snapshot = snapshot.copy(purses = snapshot.purses.map { it.copy(balance = it.balance + 500) })
+        return WalletResult.Approved(TopupCompleteResponse(status = "credited", balance = 2_000))
+    }
+
+    companion object {
+        const val WID = "0b9d1f5e-8a7c-4f3e-9d2b-1a2b3c4d5e6f"
+        const val TOPUP = "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b"
+        const val SERVER_MS = 1_793_000_000_000L
+    }
+}
+
+class WalletStoreTest {
+    private val user = "8C1D2E3F-4A5B-4C6D-8E7F-901A2B3C4D5E"
+    private val log = mutableListOf<String>()
+    private val kv = FakeKv(log)
+    private val sources = FakeClockSources(elapsed = 10_000)
+    private val clock = ServerClock(kv, sources, prefix = "wallet.clock")
+    private val keys = SoftwarePayerKey(log)
+    private val service = FakeWalletService().apply {
+        snapshot = WalletSnapshot(
+            walletId = FakeWalletService.WID,
+            status = "active",
+            purses = listOf(Purse(2, "evt-bassment-004", "Bassment 004", "2026-11-08T23:30:00+00:00", balance = 1_500)),
+            serverTimeMs = FakeWalletService.SERVER_MS,
+        )
+    }
+    private val local = WalletLocalState(kv)
+    private fun store() = WalletStore(user, service, keys, local, clock, wallClockMs = { 1_000L }, io = EmptyCoroutineContext)
+
+    private fun registered(): WalletStore = runBlocking {
+        val s = store()
+        s.load()
+        val prompt = s.prepareKeyRegistration()!!
+        val r = s.finishKeyRegistration(prompt)
+        assertTrue(r is WalletResult.Approved)
+        s
+    }
+
+    @Test fun loadAppliesSnapshotAndSyncsClock() = runBlocking {
+        val s = store()
+        assertFalse(s.clockSynced)
+        s.load()
+        assertTrue(s.clockSynced)
+        assertEquals(1_500L, s.snapshot?.purse(2)?.balance)
+        assertEquals(FakeWalletService.WID, local.walletId)
+        assertEquals(FakeWalletService.WID, local.cachedWallet?.walletId)
+        assertEquals(WalletKeyState.NeedsRegistration, s.keyState)
+        val r = s.readiness(2)
+        assertFalse(r.isReady)
+        assertEquals(NotReadyReason.KeyNotRegistered, r.reason)
+    }
+
+    @Test fun keyRegistrationSendsAValidProofOfPossession() {
+        val s = registered()
+        assertEquals(WalletKeyState.Registered, s.keyState)
+        assertEquals(42L, local.kid)
+        val req = service.registered.single()
+        assertEquals("android", req.platform)
+        val pub = Base64.getDecoder().decode(req.publicKey)
+        val message = "RVRKEY1|${user.lowercase()}|${req.ts}".encodeToByteArray()
+        assertTrue(EcdsaP256.verify(pub, message, Base64.getDecoder().decode(req.popSig)))
+        assertEquals(FakeWalletService.SERVER_MS / 1000, req.ts) // server-corrected, not the wall clock
+        assertTrue(s.readiness(2).isReady)
+    }
+
+    @Test fun payProducesAVerifiableLowSQrAndPendingEntry() = runBlocking {
+        val s = registered()
+        sources.elapsed += 5_000
+        val prep = s.preparePayment(eid = 2, amount = 450)
+        val request = (prep as PaymentPreparation.Ready).request
+        val signed = s.finishPayment(request) as PaymentSigningResult.Signed
+        val parsed = QrPayload.parse(signed.qr.qr)
+        assertEquals(2L, parsed.payload.eid)
+        assertEquals(UUID.fromString(FakeWalletService.WID), parsed.payload.wid)
+        assertEquals(42L, parsed.payload.kid)
+        assertEquals(450L, parsed.payload.amt)
+        assertEquals(FakeWalletService.SERVER_MS / 1000 + 5, parsed.payload.ts)
+        assertEquals(parsed.payload.ts + 120, signed.qr.expiresAt)
+        assertTrue(EcdsaLowS.isLowS(parsed.sig))
+        assertTrue(EcdsaP256.verify(keys.publicKeyRaw()!!, parsed.signedBytes, parsed.sig))
+        assertEquals(request.ctr, parsed.payload.ctr)
+        assertEquals(1, s.pending.size)
+        assertEquals(1_050L, s.readiness(2).available)
+        assertFalse(signed.qr.toString().contains("RVR1"))
+        assertEquals(120L, s.secondsLeft(signed.qr))
+    }
+
+    @Test fun counterIsCommittedBeforeSigningAndNeverReused() = runBlocking {
+        val s = registered()
+        log.clear()
+        val first = (s.preparePayment(2, 100) as PaymentPreparation.Ready).request
+        s.finishPayment(first)
+        val commitIndex = log.indexOfFirst { it.startsWith("commit ctr=") }
+        val signIndex = log.indexOf("sign")
+        assertTrue("counter commit must precede signing: $log", commitIndex in 0 until signIndex)
+
+        // Auth fails on the next attempt: its counter is burnt, not reused.
+        keys.failSign = true
+        val second = (s.preparePayment(2, 100) as PaymentPreparation.Ready).request
+        val failed = s.finishPayment(second)
+        assertTrue(failed is PaymentSigningResult.Failed)
+        keys.failSign = false
+        // A request can't be signed twice.
+        assertTrue(s.finishPayment(second) is PaymentSigningResult.Failed)
+        val third = (s.preparePayment(2, 100) as PaymentPreparation.Ready).request
+        assertEquals(first.ctr + 1, second.ctr)
+        assertEquals(second.ctr + 1, third.ctr)
+        // An abandoned prepare (app killed before auth) also burns its counter.
+        val reopened = WalletStore(user, service, keys, WalletLocalState(kv), clock, io = EmptyCoroutineContext)
+        reopened.load()
+        val fourth = (reopened.preparePayment(2, 100) as PaymentPreparation.Ready).request
+        assertEquals(third.ctr + 1, fourth.ctr)
+    }
+
+    @Test fun counterCommitFailureBlocksSigning() = runBlocking {
+        val s = registered()
+        log.clear()
+        kv.failSyncCommits = true
+        val prep = s.preparePayment(2, 100)
+        assertEquals(PaymentPreparation.NotReady(NotReadyReason.StorageError), prep)
+        assertFalse(log.contains("sign"))
+    }
+
+    @Test fun notReadyCases() = runBlocking {
+        val s = registered()
+        assertEquals(PaymentPreparation.NotReady(NotReadyReason.InvalidAmount), s.preparePayment(2, 0))
+        assertEquals(PaymentPreparation.NotReady(NotReadyReason.InsufficientBalance), s.preparePayment(2, 1_501))
+        assertEquals(PaymentPreparation.NotReady(NotReadyReason.EventClosed), s.preparePayment(99, 10))
+        // Reboot: clock unsynced until the next GET /wallet.
+        sources.boot = 8
+        assertEquals(PaymentPreparation.NotReady(NotReadyReason.ClockNotSynced), s.preparePayment(2, 10))
+        s.load()
+        assertTrue(s.preparePayment(2, 10) is PaymentPreparation.Ready)
+    }
+
+    @Test fun pendingClearsWhenHistoryShowsThePayment() = runBlocking {
+        val s = registered()
+        val req = (s.preparePayment(2, 450) as PaymentPreparation.Ready).request
+        val qr = (s.finishPayment(req) as PaymentSigningResult.Signed).qr
+        assertEquals(1, s.pending.size)
+        val at = kotlinx.datetime.Instant.fromEpochSeconds(qr.signedAt + 20).toString()
+        service.snapshot = service.snapshot.copy(
+            purses = listOf(service.snapshot.purses[0].copy(balance = 1_050)),
+            history = listOf(HistoryItem("payment", "5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f", 2, 450, at, "Main Bar")),
+            serverTimeMs = (qr.signedAt + 30) * 1000,
+        )
+        s.load()
+        assertTrue(s.pending.isEmpty())
+        assertEquals(1_050L, s.readiness(2).available)
+    }
+
+    @Test fun keyInvalidationDeletesTheKeyAndRequiresReRegistration() = runBlocking {
+        val s = registered()
+        keys.invalidated = true
+        assertEquals(PaymentPreparation.NotReady(NotReadyReason.KeyInvalidated), s.preparePayment(2, 10))
+        assertEquals(WalletKeyState.Invalidated, s.keyState)
+        assertNull(keys.pair)
+        assertNull(local.kid)
+        service.registerResult = { WalletResult.Approved(KeyRegisterResponse(kid = 43, walletId = FakeWalletService.WID)) }
+        val prompt = s.prepareKeyRegistration()!!
+        assertTrue(s.finishKeyRegistration(prompt) is WalletResult.Approved)
+        assertEquals(43L, local.kid)
+        assertEquals(WalletKeyState.Registered, s.keyState)
+        assertEquals(2, keys.generated)
+    }
+
+    @Test fun forbiddenRegistrationReplacesTheKey() = runBlocking {
+        val s = store()
+        s.load()
+        service.registerResult = { WalletResult.Declined("FORBIDDEN", null, 403) }
+        val prompt = s.prepareKeyRegistration()!!
+        val firstKey = keys.publicKeyRaw()!!
+        s.finishKeyRegistration(prompt)
+        assertNull(keys.pair)
+        assertEquals(WalletKeyState.NeedsRegistration, s.keyState)
+        service.registerResult = { WalletResult.Approved(KeyRegisterResponse(kid = 50, walletId = FakeWalletService.WID)) }
+        s.finishKeyRegistration(s.prepareKeyRegistration()!!)
+        assertNotEquals(firstKey.toList(), keys.publicKeyRaw()!!.toList())
+        assertEquals(50L, local.kid)
+    }
+
+    @Test fun frozenWalletDropsTheKeyAndIsNotReady() = runBlocking {
+        val s = registered()
+        service.snapshot = service.snapshot.copy(status = "frozen")
+        s.load()
+        assertNull(keys.pair)
+        assertNull(local.kid)
+        assertEquals(NotReadyReason.Frozen, s.readiness(2).reason)
+    }
+
+    @Test fun topUpCreatesCompletesAndReloads() = runBlocking {
+        val s = registered()
+        s.loadEvents()
+        assertEquals(1, s.events.size)
+        val r = s.topUp(2, 500)
+        assertTrue(r is WalletResult.Approved)
+        assertEquals(listOf("topup 2 500", "complete ${FakeWalletService.TOPUP}", "wallet"), service.calls.takeLast(3))
+        assertEquals(2_000L, s.snapshot?.purse(2)?.balance)
+        assertTrue(s.topUp(2, 0) is WalletResult.Declined)
+    }
+}

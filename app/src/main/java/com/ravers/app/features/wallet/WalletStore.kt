@@ -1,0 +1,536 @@
+package com.ravers.app.features.wallet
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.ravers.app.core.wallet.AndroidClockSources
+import com.ravers.app.core.wallet.DeviceKeyManager
+import com.ravers.app.core.wallet.FailureKind
+import com.ravers.app.core.wallet.KeyRegisterRequest
+import com.ravers.app.core.wallet.KeyRegisterResponse
+import com.ravers.app.core.wallet.LockScreenRequiredException
+import com.ravers.app.core.wallet.OpenEvent
+import com.ravers.app.core.wallet.PayerAuthMode
+import com.ravers.app.core.wallet.PayerKeyStore
+import com.ravers.app.core.wallet.PayerSigningSession
+import com.ravers.app.core.wallet.PendingPayment
+import com.ravers.app.core.wallet.QrPayload
+import com.ravers.app.core.wallet.ServerClock
+import com.ravers.app.core.wallet.SharedPrefsWalletKv
+import com.ravers.app.core.wallet.TopupCompleteResponse
+import com.ravers.app.core.wallet.TopupResponse
+import com.ravers.app.core.wallet.WalletKeyInvalidatedException
+import com.ravers.app.core.wallet.WalletLocalState
+import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.core.wallet.WalletSnapshot
+import com.ravers.app.services.WalletService
+import com.ravers.app.services.WalletServicing
+import com.ravers.app.services.walletLog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.security.Signature
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+
+/** State of the payer key as far as this device knows. */
+enum class WalletKeyState {
+    /** No key, or a key the server hasn't confirmed for this user: run the registration prompt. */
+    NeedsRegistration,
+    Registered,
+    /** The old key was invalidated (new biometrics / lock screen change) and deleted: register again. */
+    Invalidated,
+    /** The device has no secure lock screen. */
+    LockScreenRequired,
+}
+
+/** Why the wallet can't sign a payment QR right now. */
+enum class NotReadyReason {
+    NoWallet,
+    KeyNotRegistered,
+    KeyInvalidated,
+    LockScreenRequired,
+    /** Never synced, or rebooted since: "Connect once to get ready". */
+    ClockNotSynced,
+    Frozen,
+    EventClosed,
+    NoBalance,
+    InvalidAmount,
+    InsufficientBalance,
+    StorageError,
+}
+
+/**
+ * "Ready to pay offline" for one event: key registered + clock synced + available balance > 0 +
+ * wallet not frozen (and the event balance still open).
+ */
+data class OfflineReadiness(
+    val eid: Long,
+    val keyRegistered: Boolean,
+    val clockSynced: Boolean,
+    val balance: Long,
+    val pending: Long,
+    val frozen: Boolean,
+    val purseOpen: Boolean,
+) {
+    /** Server balance minus QRs signed here that the server hasn't shown yet. */
+    val available: Long get() = (balance - pending).coerceAtLeast(0)
+    val isReady: Boolean get() = keyRegistered && clockSynced && available > 0 && !frozen && purseOpen
+
+    /** The first blocking reason, or null when ready. */
+    val reason: NotReadyReason?
+        get() = when {
+            frozen -> NotReadyReason.Frozen
+            !keyRegistered -> NotReadyReason.KeyNotRegistered
+            !clockSynced -> NotReadyReason.ClockNotSynced
+            !purseOpen -> NotReadyReason.EventClosed
+            available <= 0 -> NotReadyReason.NoBalance
+            else -> null
+        }
+}
+
+/**
+ * Key registration prompt: the UI runs BiometricPrompt per [mode] (CryptoObject = [signature]),
+ * then calls [WalletStore.finishKeyRegistration]. The proof-of-possession signs
+ * `RVRKEY1|<user_id>|<ts>` with the new key.
+ */
+class KeyRegistrationPrompt internal constructor(
+    val mode: PayerAuthMode,
+    val signature: Signature?,
+    internal val publicKey: ByteArray,
+    internal val ts: Long,
+    internal val message: ByteArray,
+)
+
+/**
+ * A payment waiting for user authentication. Its counter is already reserved and committed.
+ * The UI runs BiometricPrompt per [mode] (CryptoObject = [signature]) and then calls
+ * [WalletStore.finishPayment]. Each request signs at most once.
+ */
+class PaymentAuthRequest internal constructor(
+    val eid: Long,
+    val amount: Long,
+    val mode: PayerAuthMode,
+    val signature: Signature?,
+    internal val walletId: UUID,
+    internal val kid: Long,
+    internal val ctr: Long,
+) {
+    internal val used = AtomicBoolean(false)
+}
+
+sealed interface PaymentPreparation {
+    data class Ready(val request: PaymentAuthRequest) : PaymentPreparation
+    data class NotReady(val reason: NotReadyReason) : PaymentPreparation
+}
+
+/** A signed payment QR. [qr] is shown on screen only: never log or persist it. */
+class PaymentQr internal constructor(
+    val qr: String,
+    val eid: Long,
+    val amount: Long,
+    val kid: Long,
+    val ctr: Long,
+    /** Signed ts (server-corrected unix seconds). */
+    val signedAt: Long,
+) {
+    /** The pay screen counts down from 120 s after the signed ts. */
+    val expiresAt: Long get() = signedAt + QR_DISPLAY_SECONDS
+
+    override fun toString(): String = "PaymentQr(eid=$eid, amount=$amount, kid=$kid, ctr=$ctr, signedAt=$signedAt)"
+
+    companion object {
+        const val QR_DISPLAY_SECONDS = 120L
+    }
+}
+
+sealed interface PaymentSigningResult {
+    data class Signed(val qr: PaymentQr) : PaymentSigningResult
+    data class Failed(val reason: NotReadyReason?, val message: String) : PaymentSigningResult
+}
+
+/**
+ * Wallet UI state (CONTRACT section 4): balances per event, history, pending local payments, the
+ * "ready to pay offline" status and the pay flow (counter → sign → QR).
+ *
+ * All Compose state is written on the caller's thread; Keystore and disk work runs on [io].
+ */
+class WalletStore(
+    private val userID: String,
+    private val service: WalletServicing,
+    private val keys: PayerKeyStore,
+    private val local: WalletLocalState,
+    private val clock: ServerClock,
+    private val wallClockMs: () -> Long = System::currentTimeMillis,
+    private val io: CoroutineContext = Dispatchers.IO,
+) {
+    var snapshot by mutableStateOf(local.cachedWallet)
+        private set
+    /** True when [snapshot] came from this session's GET /wallet (not only the cache). */
+    var isCurrent by mutableStateOf(false)
+        private set
+    var events by mutableStateOf<List<OpenEvent>>(emptyList())
+        private set
+    var pending by mutableStateOf(local.pending)
+        private set
+    var keyState by mutableStateOf(WalletKeyState.NeedsRegistration)
+        private set
+    var clockSynced by mutableStateOf(clock.isSynced)
+        private set
+    var isLoading by mutableStateOf(false)
+        private set
+    var isWorking by mutableStateOf(false)
+        private set
+    var loadError by mutableStateOf<String?>(null)
+        private set
+    /** The QR currently on screen, if any. */
+    var activeQr by mutableStateOf<PaymentQr?>(null)
+        private set
+
+    private val gate = Mutex()
+
+    init {
+        runCatching { refreshKeyState() }
+    }
+
+    // -- loading ---------------------------------------------------------------------------------
+
+    /** GET /wallet: balances, history, clock sync, pending reconciliation and freeze handling. */
+    suspend fun load(): WalletResult<WalletSnapshot> {
+        isLoading = true
+        try {
+            val result = gate.withLock { service.wallet() }
+            when (result) {
+                is WalletResult.Approved -> apply(result.value)
+                is WalletResult.Declined -> loadError = WalletMessages.forCode(result.code, result.message)
+                is WalletResult.Failure -> loadError = WalletMessages.forFailure(result.kind)
+            }
+            clockSynced = clock.isSynced
+            return result
+        } finally {
+            isLoading = false
+        }
+    }
+
+    private suspend fun apply(w: WalletSnapshot) {
+        w.serverTimeMs?.let { clock.sync(it) }
+        snapshot = w
+        isCurrent = true
+        loadError = null
+        withContext(io) {
+            local.cachedWallet = w
+            local.setWalletId(w.walletId)
+            local.reconcile(w.history, clock.nowSeconds())
+        }
+        pending = local.pending
+        if (w.isFrozen && (local.kid != null || keys.publicKeyRaw() != null)) {
+            // Freezing revokes every key and unfreezing never restores them: drop ours now.
+            walletLog("wallet frozen: dropping local key kid=${local.kid}")
+            withContext(io) {
+                keys.delete()
+                local.clearRegistration()
+            }
+        }
+        refreshKeyState()
+    }
+
+    /** GET /wallet/events (events open for top-up). */
+    suspend fun loadEvents(): WalletResult<List<OpenEvent>> {
+        val result = service.events()
+        return when (result) {
+            is WalletResult.Approved -> {
+                events = result.value.events
+                WalletResult.Approved(result.value.events)
+            }
+            is WalletResult.Declined -> result
+            is WalletResult.Failure -> result
+        }
+    }
+
+    /** Wallet + events. */
+    suspend fun refresh() {
+        load()
+        loadEvents()
+    }
+
+    // -- key registration ------------------------------------------------------------------------
+
+    /** Recomputes [keyState] from the Keystore and local registration. */
+    fun refreshKeyState() {
+        val pub = keys.publicKeyRaw()
+        val kid = local.kid
+        keyState = when {
+            keyState == WalletKeyState.Invalidated && (pub == null || kid == null) -> WalletKeyState.Invalidated
+            keyState == WalletKeyState.LockScreenRequired && pub == null -> WalletKeyState.LockScreenRequired
+            pub == null || kid == null -> WalletKeyState.NeedsRegistration
+            local.registeredPublicKey != b64(pub) -> WalletKeyState.NeedsRegistration
+            else -> WalletKeyState.Registered
+        }
+    }
+
+    /**
+     * Creates the payer key if needed and prepares the proof-of-possession signature.
+     * Returns null (and updates [keyState]) when no lock screen is set.
+     */
+    suspend fun prepareKeyRegistration(): KeyRegistrationPrompt? {
+        val ts = clock.nowSeconds() ?: Math.floorDiv(wallClockMs(), 1000L)
+        return try {
+            withContext(io) {
+                var pub = keys.publicKeyRaw()
+                if (pub == null || (local.kid != null && local.registeredPublicKey != b64(pub))) {
+                    local.clearRegistration()
+                }
+                if (pub == null) pub = keys.generate()
+                val session = try {
+                    keys.beginSigning()
+                } catch (e: WalletKeyInvalidatedException) {
+                    keys.delete()
+                    local.clearRegistration()
+                    pub = keys.generate()
+                    keys.beginSigning()
+                }
+                val message = "RVRKEY1|${userID.lowercase()}|$ts".encodeToByteArray()
+                KeyRegistrationPrompt(session.mode, session.signature, pub, ts, message)
+            }
+        } catch (e: LockScreenRequiredException) {
+            keyState = WalletKeyState.LockScreenRequired
+            null
+        }
+    }
+
+    /** Signs the proof after authentication and registers the key (POST /wallet/keys). */
+    suspend fun finishKeyRegistration(
+        prompt: KeyRegistrationPrompt,
+        signature: Signature? = prompt.signature,
+    ): WalletResult<KeyRegisterResponse> {
+        isWorking = true
+        try {
+            val pop = try {
+                withContext(io) { keys.signRaw(signature, prompt.message) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: WalletKeyInvalidatedException) {
+                invalidateKey()
+                return WalletResult.Declined("KEY_INVALIDATED", WalletMessages.KEY_INVALIDATED)
+            } catch (e: Exception) {
+                return WalletResult.Declined("AUTH_REQUIRED", WalletMessages.AUTH_REQUIRED)
+            }
+            val request = KeyRegisterRequest(publicKey = b64(prompt.publicKey), platform = "android", ts = prompt.ts, popSig = b64(pop))
+            val result = service.registerKey(request)
+            when (result) {
+                is WalletResult.Approved -> {
+                    val r = result.value
+                    withContext(io) { local.setRegistration(r.walletId, r.kid, b64(prompt.publicKey)) }
+                    r.serverTimeMs?.let { clock.sync(it) }
+                    clockSynced = clock.isSynced
+                    keyState = WalletKeyState.Registered
+                    walletLog("key registered kid=${r.kid}")
+                }
+                is WalletResult.Declined -> {
+                    walletLog("key registration declined code=${result.code}")
+                    if (result.code == "FORBIDDEN") {
+                        // A revoked key (or one registered to another account on this device): replace it.
+                        withContext(io) {
+                            keys.delete()
+                            local.clearRegistration()
+                        }
+                        keyState = WalletKeyState.NeedsRegistration
+                    }
+                }
+                is WalletResult.Failure -> Unit
+            }
+            return result
+        } finally {
+            isWorking = false
+        }
+    }
+
+    private suspend fun invalidateKey() {
+        walletLog("payer key invalidated kid=${local.kid}")
+        withContext(io) {
+            keys.delete()
+            local.clearRegistration()
+        }
+        keyState = WalletKeyState.Invalidated
+    }
+
+    // -- readiness ------------------------------------------------------------------------------
+
+    fun readiness(eid: Long): OfflineReadiness {
+        val w = snapshot
+        val purse = w?.purse(eid)
+        val pendingTotal = pending.filter { it.eid == eid }.fold(0L) { acc, p -> Math.addExact(acc, p.amount) }
+        return OfflineReadiness(
+            eid = eid,
+            keyRegistered = keyState == WalletKeyState.Registered && local.kid != null,
+            clockSynced = clock.isSynced,
+            balance = purse?.balance ?: 0L,
+            pending = pendingTotal,
+            frozen = w?.isFrozen == true,
+            purseOpen = purse?.isOpen == true,
+        )
+    }
+
+    /** Events with an open balance, for the pay flow's event picker. */
+    val payableEids: List<Long> get() = snapshot?.purses?.filter { it.isOpen && it.balance > 0 }?.map { it.eid } ?: emptyList()
+
+    // -- top-up ---------------------------------------------------------------------------------
+
+    suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse> {
+        if (amount <= 0) return WalletResult.Declined("BAD_REQUEST", "Enter an amount")
+        return service.createTopup(eid, amount)
+    }
+
+    /** Dummy gateway: completes the top-up and reloads the wallet. */
+    suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse> {
+        val result = service.completeTopup(topupId)
+        if (result is WalletResult.Approved) load()
+        return result
+    }
+
+    /** Create + complete in one go (the dummy gateway sheet's "Pay"). */
+    suspend fun topUp(eid: Long, amount: Long): WalletResult<TopupCompleteResponse> {
+        isWorking = true
+        try {
+            return when (val created = createTopup(eid, amount)) {
+                is WalletResult.Approved -> completeTopup(created.value.topupId)
+                is WalletResult.Declined -> created
+                is WalletResult.Failure -> created
+            }
+        } finally {
+            isWorking = false
+        }
+    }
+
+    // -- pay ------------------------------------------------------------------------------------
+
+    /**
+     * Step 1 of paying: checks readiness, starts a signing session and reserves the counter
+     * (incremented and committed to disk before anything is signed).
+     */
+    suspend fun preparePayment(eid: Long, amount: Long): PaymentPreparation {
+        if (amount <= 0) return PaymentPreparation.NotReady(NotReadyReason.InvalidAmount)
+        if (keyState == WalletKeyState.Invalidated) return PaymentPreparation.NotReady(NotReadyReason.KeyInvalidated)
+        if (keyState == WalletKeyState.LockScreenRequired) return PaymentPreparation.NotReady(NotReadyReason.LockScreenRequired)
+        val w = snapshot ?: return PaymentPreparation.NotReady(NotReadyReason.NoWallet)
+        val wid = w.walletId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            ?: local.walletId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+            ?: return PaymentPreparation.NotReady(NotReadyReason.NoWallet)
+        val ready = readiness(eid)
+        ready.reason?.let { return PaymentPreparation.NotReady(it) }
+        if (amount > ready.available) return PaymentPreparation.NotReady(NotReadyReason.InsufficientBalance)
+        val kid = local.kid ?: return PaymentPreparation.NotReady(NotReadyReason.KeyNotRegistered)
+
+        val session: PayerSigningSession = try {
+            withContext(io) { keys.beginSigning() }
+        } catch (e: WalletKeyInvalidatedException) {
+            invalidateKey()
+            return PaymentPreparation.NotReady(NotReadyReason.KeyInvalidated)
+        }
+        val ctr = try {
+            withContext(io) { local.nextCounter(wallClockMs()) }
+        } catch (e: IllegalStateException) {
+            return PaymentPreparation.NotReady(NotReadyReason.StorageError)
+        }
+        return PaymentPreparation.Ready(PaymentAuthRequest(eid, amount, session.mode, session.signature, wid, kid, ctr))
+    }
+
+    /**
+     * Step 2, after the user authenticated: builds the payload with the current server-corrected
+     * time, signs it (low-S), records a pending −amount and returns the QR. The counter is never
+     * reused, whatever happens here.
+     */
+    suspend fun finishPayment(request: PaymentAuthRequest, signature: Signature? = request.signature): PaymentSigningResult {
+        if (!request.used.compareAndSet(false, true)) {
+            return PaymentSigningResult.Failed(null, "This payment was already signed. Start a new one.")
+        }
+        val ts = clock.nowSeconds()
+            ?: return PaymentSigningResult.Failed(NotReadyReason.ClockNotSynced, WalletMessages.CLOCK)
+        val payload = QrPayload(eid = request.eid, wid = request.walletId, kid = request.kid, ctr = request.ctr, amt = request.amount, ts = ts)
+        val sig = try {
+            withContext(io) { keys.signRaw(signature, payload.signedBytes()) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: WalletKeyInvalidatedException) {
+            invalidateKey()
+            return PaymentSigningResult.Failed(NotReadyReason.KeyInvalidated, WalletMessages.KEY_INVALIDATED)
+        } catch (e: Exception) {
+            return PaymentSigningResult.Failed(null, WalletMessages.AUTH_REQUIRED)
+        }
+        val qr = payload.toQr(sig)
+        val entry = PendingPayment(kid = request.kid, ctr = request.ctr, eid = request.eid, amount = request.amount, ts = ts)
+        withContext(io) { local.addPending(entry) }
+        pending = local.pending
+        walletLog("payment qr signed kid=${request.kid} ctr=${request.ctr} eid=${request.eid}")
+        return PaymentSigningResult.Signed(PaymentQr(qr, request.eid, request.amount, request.kid, request.ctr, ts)).also {
+            activeQr = it.qr
+        }
+    }
+
+    /** Seconds the on-screen QR has left (0 when expired), or null when the clock isn't synced. */
+    fun secondsLeft(qr: PaymentQr): Long? = clock.nowSeconds()?.let { (qr.expiresAt - it).coerceAtLeast(0) }
+
+    /** The pay screen's Done: hides the QR (it stays pending until GET /wallet settles it). */
+    fun dismissQr() {
+        activeQr = null
+    }
+
+    private fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    companion object {
+        fun create(context: Context, userID: String): WalletStore {
+            val kv = SharedPrefsWalletKv.forUser(context, userID)
+            return WalletStore(
+                userID = userID,
+                service = WalletService(),
+                keys = DeviceKeyManager(context),
+                local = WalletLocalState(kv),
+                clock = ServerClock(kv, AndroidClockSources(context), prefix = "wallet.clock"),
+            )
+        }
+    }
+}
+
+/** User-facing wallet messages. */
+object WalletMessages {
+    const val CLOCK = "Connect once to get ready to pay offline."
+    const val KEY_INVALIDATED = "Your screen lock or fingerprints changed. Set up paying on this phone again."
+    const val AUTH_REQUIRED = "Confirm it's you to continue."
+    const val NETWORK = "No connection. Check your internet and try again."
+
+    fun forFailure(kind: FailureKind): String = when (kind) {
+        FailureKind.Network -> NETWORK
+        FailureKind.Auth -> "Your session expired. Sign in again."
+        FailureKind.Server -> "Something went wrong on our side. Try again in a moment."
+    }
+
+    fun forCode(code: String, message: String? = null): String = when (code) {
+        "WALLET_DISABLED" -> "The wallet isn't available yet."
+        "WALLET_FROZEN" -> "Your wallet is blocked. Contact support."
+        "EVENT_CLOSED" -> "This event is closed."
+        "TOPUP_INVALID" -> "That top-up couldn't be completed."
+        "RATE_LIMITED" -> "Too many attempts, wait a moment."
+        "NOT_FOUND" -> "Not found."
+        "BAD_REQUEST" -> message ?: "Check the details and try again."
+        else -> message ?: "Something went wrong ($code)."
+    }
+
+    fun forReason(reason: NotReadyReason): String = when (reason) {
+        NotReadyReason.NoWallet -> "Top up to create your wallet."
+        NotReadyReason.KeyNotRegistered -> "Set up paying on this phone first."
+        NotReadyReason.KeyInvalidated -> KEY_INVALIDATED
+        NotReadyReason.LockScreenRequired -> "Set a screen lock (PIN, pattern or password) to pay with this phone."
+        NotReadyReason.ClockNotSynced -> CLOCK
+        NotReadyReason.Frozen -> "Your wallet is blocked. Contact support."
+        NotReadyReason.EventClosed -> "This event is closed."
+        NotReadyReason.NoBalance -> "No tokens for this event. Top up first."
+        NotReadyReason.InvalidAmount -> "Enter an amount."
+        NotReadyReason.InsufficientBalance -> "Not enough tokens for this event."
+        NotReadyReason.StorageError -> "Couldn't save on this phone. Free some space and try again."
+    }
+}

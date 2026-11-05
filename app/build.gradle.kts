@@ -27,6 +27,13 @@ android {
 
         buildConfigField("String", "SUPABASE_URL", "\"${secrets.getProperty("SUPABASE_URL", "")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secrets.getProperty("SUPABASE_ANON_KEY", "")}\"")
+        // Edge Functions base URL for the wallet and till clients.
+        buildConfigField("String", "FUNCTIONS_URL", "\"${secrets.getProperty("SUPABASE_URL", "").trimEnd('/')}/functions/v1\"")
+        // Wallet compile flag, OFF by default. Enable with `WALLET_ENABLED=true` in local.properties
+        // or `./gradlew -PWALLET_ENABLED=true ...` (the Gradle property wins).
+        val walletEnabled = (project.findProperty("WALLET_ENABLED") as String?
+            ?: secrets.getProperty("WALLET_ENABLED", "false")).trim().equals("true", ignoreCase = true)
+        buildConfigField("boolean", "WALLET_ENABLED", walletEnabled.toString())
     }
 
     buildTypes {
@@ -78,6 +85,13 @@ dependencies {
     implementation(libs.haze)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+
+    // Wallet (Phase 1): biometric-gated signing, till scanner, pinned Edge Function client.
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.okhttp)
 
     testImplementation(libs.junit)
 }

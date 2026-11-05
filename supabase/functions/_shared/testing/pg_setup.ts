@@ -1,0 +1,35 @@
+// Creates a fresh local test database for the Edge Function integration tests by reusing the DB
+// suite's Supabase stubs (supabase/tests/sql/bootstrap.sql), the up migrations and
+// _shared/testing/seed.sql. Never touches anything but LOCAL Postgres (see pgConfig).
+
+import { type PgConfig, pgConfig, runPsql } from "./psql_db.ts";
+
+const SUPABASE_DIR = new URL("../../../", import.meta.url);
+
+function path(rel: string): string {
+  return decodeURIComponent(new URL(rel, SUPABASE_DIR).pathname);
+}
+
+export const SETUP_FILES = [
+  "tests/sql/bootstrap.sql",
+  "migrations/202611050001_wallet_core.sql",
+  "migrations/202611050002_wallet_functions.sql",
+  "functions/_shared/testing/seed.sql",
+];
+
+/** Drops and recreates `database` (default wallet_edge_test), then applies SETUP_FILES. */
+export async function setupTestDatabase(database = Deno.env.get("WALLET_EDGE_TEST_DB") || "wallet_edge_test"): Promise<PgConfig> {
+  const cfg = pgConfig(database);
+  if (database === "wallet_test" || database === "postgres") throw new Error(`refusing to recreate ${database}`);
+  // database is validated by pgConfig (identifier regex), so it is safe in these statements.
+  await runPsql(cfg, `drop database if exists ${database} with (force);\n`, {}, "postgres");
+  await runPsql(cfg, `create database ${database};\n`, {}, "postgres");
+  for (const f of SETUP_FILES) {
+    await runPsql(cfg, await Deno.readTextFile(path(f)));
+  }
+  return cfg;
+}
+
+export async function dropTestDatabase(cfg: PgConfig): Promise<void> {
+  await runPsql(cfg, `drop database if exists ${cfg.database} with (force);\n`, {}, "postgres");
+}

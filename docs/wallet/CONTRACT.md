@@ -333,3 +333,17 @@ Declines insert into `decline_log`. More than 10 declines per minute per till in
 - **`create_topup`:** unknown event → NOT_FOUND; closed/ended → EVENT_CLOSED; same order id + same request is idempotent.
 - **New alert kinds:** `topup_payment_reused`, `till_registration_limit`, user-scoped `pin_locked`.
 - **Local test suite:** `supabase/tests/sql/run.sh` (local Postgres on 127.0.0.1:54329).
+
+## 6. Amendments from the services/android-core build (binding)
+- **`get_wallet` history:** payment rows also carry `kid` and `ctr` (nullable for other row types). Clients match pending local payments by (kid, ctr) when present.
+- **Till request signing:** `path` excludes the query string (`/tills/payments`, not `/tills/payments?limit=20`). Bodyless requests sign `sha256("")`.
+- **Time window:** the QR window (`qr_max_age_s`, `qr_max_future_s`) comes from `wallet.app_config` and is returned by `key_for_verify`. The env defaults are only a fallback.
+- **Retries after commit:** before the edge returns EXPIRED or WALLET_FROZEN for a signature-valid QR, it checks for an existing payment with the same (kid, ctr) + same till + same order. If there is one, it returns the original approval (replay). A retry after the window therefore still gets its original approval.
+- **eid range:** an eid outside the int4 range → DECLINED `WRONG_EVENT`, never 500.
+- **Edge decline logging:** declines at the edge (BAD_QR, BAD_SIGNATURE, EXPIRED, AMOUNT_MISMATCH, edge WALLET_FROZEN) are recorded via `wallet_svc_log_decline(p_till, p_code)` when the till is known, so the burst alert sees them.
+- **`register_till` takeover guard:** an existing device_id may be re-registered only by:
+  - its original `registered_by` user;
+  - an organizer or admin of the till's *current* organizer.
+
+  Otherwise → TILL_NOT_AUTHORISED.
+- **`MainActivity`** becomes a `FragmentActivity`, because `BiometricPrompt` requires one.

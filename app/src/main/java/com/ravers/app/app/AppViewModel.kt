@@ -7,14 +7,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ravers.app.BuildConfig
+import com.ravers.app.core.config.FeatureFlags
 import com.ravers.app.core.storage.LocalPrefs
+import com.ravers.app.core.wallet.SharedPrefsWalletKv
 import com.ravers.app.features.auth.AuthViewModel
 import com.ravers.app.features.checkout.PaymentMethodStore
 import com.ravers.app.features.match.MatchStore
 import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
+import com.ravers.app.features.till.TillStore
 import com.ravers.app.features.vault.VaultStore
 import com.ravers.app.features.vault.VaultTab
+import com.ravers.app.features.wallet.WalletStore
 import com.ravers.app.features.wishlist.WishlistStore
 import com.ravers.app.services.FilePurchaseHistoryCache
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +64,7 @@ enum class AppTab(val label: String, val symbol: String, val selectedSymbol: Str
 }
 
 class AppSession(val userID: String, context: Context, val scope: CoroutineScope) {
+    private val appContext = context.applicationContext
     private val prefs = LocalPrefs(context, userID)
     val localPrefs: LocalPrefs get() = prefs
 
@@ -68,6 +74,12 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     val matches = MatchStore(userID, scope, defaults = context.getSharedPreferences("raverse", Context.MODE_PRIVATE))
     val payments = PaymentMethodStore(userID)
     val profile = ProfileViewModel(scope)
+
+    // Wallet (behind BuildConfig.WALLET_ENABLED + the server flag). Lazy: nothing is created,
+    // read from disk or fetched unless a flag-gated screen asks for it.
+    val flags by lazy { FeatureFlags() }
+    val wallet by lazy { WalletStore.create(appContext, userID) }
+    val till by lazy { TillStore.create(appContext, userID) }
 
     var selectedTab by mutableStateOf(AppTab.Home)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
@@ -88,6 +100,8 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
             .remove("raverse.demo-social.${userID.lowercase()}")
             .remove("raverse.blocked.${userID.lowercase()}")
             .apply()
+        // Wallet per-user state (registration, counter, cached balances). The ledger stays on the server.
+        if (BuildConfig.WALLET_ENABLED) context.deleteSharedPreferences(SharedPrefsWalletKv.fileName(userID))
     }
 
     fun close() = scope.cancel()

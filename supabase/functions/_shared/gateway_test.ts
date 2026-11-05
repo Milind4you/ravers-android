@@ -1,0 +1,58 @@
+// deno test _shared/gateway_test.ts   (from supabase/functions)
+import { DummyGateway, gatewayFromEnv, GatewayPayloadError, hmacSha256Hex, timingSafeEqual } from "./gateway.ts";
+import { assert, assertEquals } from "./testing/assert.ts";
+
+Deno.test("gateway: HMAC-SHA256 hex (RFC 4231 test case 2)", async () => {
+  assertEquals(
+    await hmacSha256Hex("Jefe", new TextEncoder().encode("what do ya want for nothing?")),
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+  );
+});
+
+Deno.test("gateway: timingSafeEqual", () => {
+  assert(timingSafeEqual("abc", "abc"));
+  assert(!timingSafeEqual("abc", "abd"));
+  assert(!timingSafeEqual("abc", "abcd"));
+  assert(!timingSafeEqual("", "a"));
+  assert(timingSafeEqual("", ""));
+});
+
+Deno.test("gateway: gatewayFromEnv only accepts dummy", () => {
+  assertEquals(gatewayFromEnv({ GATEWAY_MODE: "dummy" })?.name, "dummy");
+  for (const m of [undefined, "", "Dummy", "razorpay"]) assertEquals(gatewayFromEnv({ GATEWAY_MODE: m }), null, String(m));
+});
+
+Deno.test("gateway: dummy createOrder / verifyWebhook / parseWebhook", async () => {
+  const g = new DummyGateway("s3cret");
+  const o = await g.createOrder("abc", 500);
+  assertEquals(o, { gateway: "dummy", orderId: "dummy_order_abc", checkout: { type: "dummy", order_id: "dummy_order_abc" } });
+  let threw = false;
+  try {
+    await g.createOrder("abc", 1.5);
+  } catch {
+    threw = true;
+  }
+  assert(threw, "float amount rejected");
+  const raw = new TextEncoder().encode('{"a":1}');
+  const sig = await hmacSha256Hex("s3cret", raw);
+  assert(await g.verifyWebhook(raw, new Headers({ "x-gateway-signature": sig })));
+  assert(!(await g.verifyWebhook(raw, new Headers({}))));
+  assert(!(await new DummyGateway(undefined).verifyWebhook(raw, new Headers({ "x-gateway-signature": sig }))));
+  assert(!(await new DummyGateway("").verifyWebhook(raw, new Headers({ "x-gateway-signature": "0".repeat(64) }))), "empty secret never verifies");
+  assertEquals(g.parseWebhook({ event: "payment.captured", order_id: "o", payment_id: "p", amount: 5 }), {
+    event: "payment.captured",
+    orderId: "o",
+    paymentId: "p",
+    amount: 5,
+  });
+  assertEquals(g.parseWebhook({ event: "refund.created" }), { event: "ignored" });
+  for (const b of [null, [], {}, { event: "payment.captured", order_id: "o", payment_id: "p", amount: 2 ** 53 }]) {
+    let e: unknown = null;
+    try {
+      g.parseWebhook(b);
+    } catch (x) {
+      e = x;
+    }
+    assert(e instanceof GatewayPayloadError, JSON.stringify(b));
+  }
+});

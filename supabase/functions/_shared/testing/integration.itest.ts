@@ -1,0 +1,371 @@
+// INTEGRATION tests: the real wallet / till / gateway-webhook handlers against the real SQL on
+// LOCAL Postgres (fresh database wallet_edge_test), with real P-256 keys (WebCrypto), real QRs
+// (qr.ts) and real till request signatures. Covers the owner's acceptance list for the online flow.
+//
+//   cd supabase/functions && deno task test:integration
+//
+// Needs the local Postgres test server (default 127.0.0.1:54329, user postgres); see psql_db.ts.
+
+import { handle as tillHandle } from "../../till/handler.ts";
+import { handle as walletHandle } from "../../wallet/handler.ts";
+import { handle as webhookHandle } from "../../gateway-webhook/handler.ts";
+import { hmacSha256Hex } from "../gateway.ts";
+import type { Deps } from "../http.ts";
+import { setLogSink } from "../http.ts";
+import { decodeQr, encodeQr } from "../qr.ts";
+import { assert, assertEquals, assertMatch } from "./assert.ts";
+import { TestKey } from "./crypto.ts";
+import { bodyOf, FakeAuth, makeReq, makeTillReq, rawBody } from "./fake.ts";
+import { setupTestDatabase } from "./pg_setup.ts";
+import { PsqlDb } from "./psql_db.ts";
+
+const logLines: string[] = [];
+setLogSink((_l, line) => logLines.push(line));
+
+const ORGANIZER = "0e000000-0000-4000-8000-0000000000a1";
+const CASHIER = "0e000000-0000-4000-8000-0000000000c1";
+const OUTSIDER = "0e000000-0000-4000-8000-0000000000f1";
+const BAR = "0e000000-0000-4000-8000-0000000000b1";
+const payerId = (i: number) => `0e000000-0000-4000-8000-0000000001${String(i).padStart(2, "0")}`;
+const WEBHOOK_SECRET = "itest-webhook-secret";
+
+type Res = { status: number; body: Record<string, unknown> };
+
+interface Payer {
+  id: string;
+  token: string;
+  key: TestKey;
+  kid: number;
+  wid: string;
+  ctr: number;
+}
+
+interface Till {
+  id: string;
+  key: TestKey;
+  token: string;
+}
+
+Deno.test({
+  name: "integration: online flow against local Postgres",
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn(t) {
+    const cfg = await setupTestDatabase();
+    const db = new PsqlDb(cfg);
+    const auth = new FakeAuth().add("tok-organizer", ORGANIZER).add("tok-cashier", CASHIER).add("tok-outsider", OUTSIDER);
+    for (let i = 1; i <= 12; i++) auth.add(`tok-payer-${i}`, payerId(i));
+    const env = { GATEWAY_MODE: "dummy", GATEWAY_WEBHOOK_SECRET: WEBHOOK_SECRET };
+    const deps: Deps = { db, auth, env, now: () => Date.now() };
+    const nowS = () => Math.floor(Date.now() / 1000);
+    const EID = Number(await db.query("select eid from wallet.events where event_ref = 'evt-edge-live'"));
+
+    // ---- helpers --------------------------------------------------------------------------------
+    const res = async (r: Response): Promise<Res> => ({ status: r.status, body: await bodyOf(r) });
+    const wallet = async (token: string, method: string, path: string, body?: unknown, d: Deps = deps) =>
+      res(await walletHandle(makeReq("wallet", method, path, { token, body }), d));
+    const till = async (tl: Till, method: string, path: string, body?: unknown, d: Deps = deps) =>
+      res(await tillHandle(await makeTillReq("till", method, path, tl.key, tl.id, nowS(), { token: tl.token, body }), d));
+    const sql = (q: string, vars: Record<string, string> = {}) => db.query(q, vars);
+    const balance = async (p: Payer) =>
+      Number(await sql("select balance from wallet.purses where wallet_id = :'w'::uuid and eid = :'e'::int", { w: p.wid, e: String(EID) }));
+    const paymentRows = async (p: Payer) =>
+      Number(await sql("select count(*) from wallet.payments where wallet_id = :'w'::uuid", { w: p.wid }));
+    const redeemOf = (tl: Till, qr: string, orderTotal: number, orderId: string, d: Deps = deps) =>
+      till(tl, "POST", "/payments/redeem", { qr, order_total: orderTotal, order_id: orderId }, d);
+    /** QR as the payer app builds it: ts from the server-corrected clock. */
+    const qrFor = (p: Payer, amt: number, ts = nowS() - 2) => p.key.qr({ eid: EID, wid: p.wid, kid: p.kid, ctr: ++p.ctr, amt, ts });
+
+    async function registerTill(token: string, user: string, device: string): Promise<Till> {
+      const key = await TestKey.generate();
+      const ts = nowS();
+      const r = await res(
+        await tillHandle(
+          makeReq("till", "POST", "/tills/register", {
+            token,
+            body: {
+              eid: EID,
+              vendor_id: BAR,
+              device_id: device,
+              public_key: key.publicB64,
+              ts,
+              pop_sig: await key.signB64(`RVRTILL1|${user}|${device}|${ts}`),
+            },
+          }),
+          deps,
+        ),
+      );
+      assertEquals(r.status, 200, `register till ${device}: ${JSON.stringify(r.body)}`);
+      return { id: r.body.till_id as string, key, token };
+    }
+
+    async function newPayer(i: number, topup = 0): Promise<Payer> {
+      const key = await TestKey.generate();
+      const id = payerId(i);
+      const token = `tok-payer-${i}`;
+      const ts = nowS();
+      const r = await wallet(token, "POST", "/wallet/keys", {
+        public_key: key.publicB64,
+        platform: "android",
+        ts,
+        pop_sig: await key.signB64(`RVRKEY1|${id}|${ts}`),
+      });
+      assertEquals(r.status, 200, `register key payer ${i}: ${JSON.stringify(r.body)}`);
+      const p: Payer = { id, token, key, kid: r.body.kid as number, wid: r.body.wallet_id as string, ctr: 0 };
+      if (topup > 0) await topUp(p, topup);
+      return p;
+    }
+
+    async function topUp(p: Payer, amount: number): Promise<number> {
+      const c = await wallet(p.token, "POST", "/wallet/topups", { eid: EID, amount });
+      assertEquals(c.status, 200, `create topup: ${JSON.stringify(c.body)}`);
+      const done = await wallet(p.token, "POST", `/wallet/topups/${c.body.topup_id}/complete`);
+      assertEquals(done.status, 200, `complete topup: ${JSON.stringify(done.body)}`);
+      assertEquals(done.body.status, "credited");
+      return done.body.balance as number;
+    }
+
+    function expectDeclined(r: Res, code: string, msg = code) {
+      assertEquals(r.status, 200, `${msg}: ${JSON.stringify(r.body)}`);
+      assertMatch(r.body, { ok: true, status: "DECLINED", code }, msg);
+      assert(typeof r.body.message === "string" && r.body.message.length > 0, `${msg}: message`);
+    }
+
+    // ---- fixtures -------------------------------------------------------------------------------
+    const tills: Till[] = [];
+    for (let i = 1; i <= 6; i++) tills.push(await registerTill("tok-organizer", ORGANIZER, `edge-till-${i}`));
+    const [T1, T2] = tills;
+    const cashierTill = await registerTill("tok-cashier", CASHIER, "edge-cashier-till");
+
+    await t.step("flag off: a user outside the beta list gets 403 WALLET_DISABLED", async () => {
+      const r = await wallet("tok-outsider", "GET", "/wallet");
+      assertEquals(r.status, 403);
+      assertMatch(r.body, { ok: false, code: "WALLET_DISABLED" });
+      const r2 = await wallet("tok-payer-1", "GET", "/wallet");
+      assertEquals(r2.status, 200, "beta user sees the wallet");
+      assertMatch(r2.body, { ok: true, wallet_id: null, purses: [] });
+    });
+
+    let A: Payer;
+    await t.step("top-up via dummy create + complete (and complete again is idempotent)", async () => {
+      A = await newPayer(1);
+      const c = await wallet(A.token, "POST", "/wallet/topups", { eid: EID, amount: 1000 });
+      assertMatch(c.body, { ok: true, gateway: "dummy" });
+      const order = (c.body.checkout as { order_id: string }).order_id;
+      assert(order.startsWith("dummy_order_"));
+      const first = await wallet(A.token, "POST", `/wallet/topups/${c.body.topup_id}/complete`);
+      assertEquals(first.body, { status: "credited", balance: 1000, ok: true });
+      const again = await wallet(A.token, "POST", `/wallet/topups/${c.body.topup_id}/complete`);
+      assertEquals(again.body, { status: "already_credited", balance: 1000, ok: true });
+      const other = await wallet("tok-payer-2", "POST", `/wallet/topups/${c.body.topup_id}/complete`);
+      assertEquals(other.status, 404, "another user cannot complete it");
+      assertEquals(await balance(A), 1000);
+      const tooSmall = await wallet(A.token, "POST", "/wallet/topups", { eid: EID, amount: 99 });
+      assertEquals(tooSmall.status, 409);
+      assertMatch(tooSmall.body, { code: "TOPUP_INVALID" });
+    });
+
+    let paidQr = "";
+    let paidId = "";
+    await t.step("pay 450 end to end: APPROVED with the new balance", async () => {
+      paidQr = await qrFor(A, 450);
+      const r = await redeemOf(T1, paidQr, 450, "order-450");
+      assertEquals(r.status, 200, JSON.stringify(r.body));
+      assertMatch(r.body, { ok: true, status: "APPROVED", amount: 450, balance: 550, replay: false, message: "Payment approved" });
+      paidId = r.body.payment_id as string;
+      assertEquals(await balance(A), 550);
+      const w = await wallet(A.token, "GET", "/wallet");
+      const purse = (w.body.purses as { eid: number; balance: number }[]).find((x) => x.eid === EID);
+      assertEquals(purse?.balance, 550);
+      assert((w.body.history as { type: string; id: string }[]).some((h) => h.type === "payment" && h.id === paidId), "history shows the payment");
+    });
+
+    await t.step("same QR twice at the same till + order: replay 'Already paid', ONE debit", async () => {
+      const r = await redeemOf(T1, paidQr, 450, "order-450");
+      assertMatch(r.body, { ok: true, status: "APPROVED", payment_id: paidId, balance: 550, replay: true, message: "Already paid ✓" });
+      assertEquals(await balance(A), 550);
+      assertEquals(await paymentRows(A), 1);
+    });
+
+    await t.step("same QR at a second till: CODE_USED, nothing debited", async () => {
+      expectDeclined(await redeemOf(T2, paidQr, 450, "order-450"), "CODE_USED");
+      expectDeclined(await redeemOf(T2, paidQr, 450, "other-order"), "CODE_USED", "different order too");
+      expectDeclined(await redeemOf(T1, paidQr, 450, "order-451"), "CODE_USED", "same till, new order");
+      assertEquals(await balance(A), 550);
+      assertEquals(await paymentRows(A), 1);
+    });
+
+    await t.step("till total 450 with a QR signed for 45: AMOUNT_MISMATCH, nothing debited", async () => {
+      const qr = await qrFor(A, 45);
+      expectDeclined(await redeemOf(T1, qr, 450, "order-mismatch"), "AMOUNT_MISMATCH");
+      assertEquals(await balance(A), 550);
+      assertEquals(await paymentRows(A), 1);
+    });
+
+    await t.step("QR older than 3 minutes: EXPIRED, nothing debited", async () => {
+      expectDeclined(await redeemOf(T1, await qrFor(A, 100, nowS() - 181), 100, "order-old"), "EXPIRED");
+      assertEquals(await balance(A), 550);
+    });
+
+    await t.step("tampered QR: BAD_SIGNATURE, nothing debited", async () => {
+      const d = decodeQr(await qrFor(A, 450));
+      const forged = encodeQr({ v: 1, eid: d.eid, wid: d.wid, kid: d.kid, ctr: d.ctr, amt: 45, ts: d.ts }, d.sig);
+      expectDeclined(await redeemOf(T1, forged, 45, "order-forged"), "BAD_SIGNATURE");
+      // A QR "signed" by another key for A's kid.
+      const thief = await TestKey.generate();
+      const stolen = await thief.qr({ eid: EID, wid: A.wid, kid: A.kid, ctr: ++A.ctr, amt: 100, ts: nowS() });
+      expectDeclined(await redeemOf(T1, stolen, 100, "order-thief"), "BAD_SIGNATURE");
+      expectDeclined(await redeemOf(T1, "RVR1:NOT-A-CODE", 100, "order-junk"), "BAD_QR");
+      assertEquals(await balance(A), 550);
+      assertEquals(await paymentRows(A), 1);
+    });
+
+    await t.step("payer phone clock 10 min off, ts from the server offset: APPROVED", async () => {
+      const E = await newPayer(5, 500);
+      const phoneNow = nowS() + 600; // phone clock is 10 minutes fast
+      const serverOffset = nowS() - phoneNow; // learned from server_time_ms at the last sync
+      const corrected = await qrFor(E, 200, phoneNow + serverOffset - 3);
+      const r = await redeemOf(T1, corrected, 200, "order-skew");
+      assertMatch(r.body, { ok: true, status: "APPROVED", balance: 300 }, JSON.stringify(r.body));
+      // Without the correction the same phone would make an unusable code.
+      expectDeclined(await redeemOf(T1, await qrFor(E, 200, phoneNow), 200, "order-skew-raw"), "EXPIRED");
+      assertEquals(await balance(E), 300);
+    });
+
+    await t.step("50 parallel redeems against a balance of 1000 never go below zero", async () => {
+      const B = await newPayer(2, 1000);
+      const qrs = await Promise.all(Array.from({ length: 50 }, () => qrFor(B, 30)));
+      const results = await Promise.all(qrs.map((qr, i) => redeemOf(tills[i % 5], qr, 30, `par-${i}`)));
+      const approved = results.filter((r) => r.body.status === "APPROVED");
+      const insufficient = results.filter((r) => r.body.code === "INSUFFICIENT_BALANCE");
+      assertEquals(results.filter((r) => r.status !== 200).length, 0, "all 200");
+      assertEquals(approved.length, 33, "floor(1000 / 30) approvals");
+      assertEquals(insufficient.length, 17);
+      assert(approved.every((r) => (r.body.balance as number) >= 0), "no negative balance reported");
+      assertEquals(new Set(approved.map((r) => r.body.balance)).size, 33, "each approval saw a distinct balance");
+      assertEquals(await balance(B), 10);
+      assertEquals(await sql("select count(*) || '|' || sum(amount) from wallet.payments where wallet_id = :'w'::uuid", { w: B.wid }), "33|990");
+    });
+
+    await t.step("network drop after commit: retry with the same QR + order returns the original approval", async () => {
+      const C = await newPayer(3, 1000);
+      const qr = await qrFor(C, 250);
+      // The redeem commits, then the connection drops before the response arrives.
+      const dropping: Deps = {
+        ...deps,
+        db: {
+          async rpc(name, args) {
+            const out = await db.rpc(name, args);
+            if (name === "redeem") throw new Error("connection reset after commit");
+            return out;
+          },
+        },
+      };
+      const lost = await redeemOf(T3(), qr, 250, "order-drop", dropping);
+      assertEquals(lost.status, 500);
+      assertEquals(lost.body, { ok: false, code: "INTERNAL", message: "Something went wrong" });
+      assertEquals(await balance(C), 750, "the debit committed");
+      const retry = await redeemOf(T3(), qr, 250, "order-drop");
+      const pid = await sql("select id from wallet.payments where wallet_id = :'w'::uuid", { w: C.wid });
+      assertMatch(retry.body, { ok: true, status: "APPROVED", payment_id: pid, amount: 250, balance: 750, replay: true });
+      assertEquals(await balance(C), 750, "still one debit");
+      assertEquals(await paymentRows(C), 1);
+    });
+    function T3() {
+      return tills[2];
+    }
+
+    await t.step("frozen wallet: declined at once (and still after unfreeze: keys stay revoked)", async () => {
+      const D = await newPayer(4, 500);
+      const qr = await qrFor(D, 100);
+      // Hostile text reaches SQL as a literal (psql variables), stored verbatim.
+      const reason = `it's "stolen" \\x41 :'a0' $$; drop table wallet.wallets; --`;
+      const f = await till(T1, "POST", `/wallets/${D.wid}/freeze`, { reason });
+      assertEquals(f.body, { status: "frozen", ok: true });
+      assertEquals(await sql("select frozen_reason from wallet.wallets where id = :'w'::uuid", { w: D.wid }), reason);
+      expectDeclined(await redeemOf(T1, qr, 100, "order-frozen"), "WALLET_FROZEN");
+      const cashierFreeze = await till(cashierTill, "POST", `/wallets/${D.wid}/unfreeze`, {});
+      assertEquals(cashierFreeze.status, 403, "a cashier may not unfreeze");
+      const u = await till(T1, "POST", `/wallets/${D.wid}/unfreeze`, { reason: "found" });
+      assertEquals(u.body, { status: "active", ok: true });
+      expectDeclined(await redeemOf(T1, await qrFor(D, 100), 100, "order-frozen-2"), "WALLET_FROZEN");
+      assertEquals(await balance(D), 500);
+      assertEquals(await paymentRows(D), 0);
+    });
+
+    await t.step("reversed payment rescanned: ALREADY_REVERSED", async () => {
+      const F = await newPayer(6, 1000);
+      const qr = await qrFor(F, 300);
+      const paid = await redeemOf(cashierTill, qr, 300, "order-rev");
+      assertMatch(paid.body, { status: "APPROVED", balance: 700 });
+      const wrongPin = await till(cashierTill, "POST", `/payments/${paid.body.payment_id}/refund`, { supervisor_pin: "0000", reason: "x" });
+      assertEquals(wrongPin.status, 409);
+      assertMatch(wrongPin.body, { ok: false, code: "PIN_INVALID" });
+      const ref = await till(cashierTill, "POST", `/payments/${paid.body.payment_id}/refund`, { supervisor_pin: "1234", reason: "wrong drink" });
+      assertMatch(ref.body, { ok: true, payment_id: paid.body.payment_id, status: "reversed", balance: 1000 });
+      const again = await till(cashierTill, "POST", `/payments/${paid.body.payment_id}/refund`, { supervisor_pin: "1234" });
+      assertEquals(again.status, 409);
+      assertMatch(again.body, { code: "ALREADY_REVERSED" });
+      expectDeclined(await redeemOf(cashierTill, qr, 300, "order-rev"), "ALREADY_REVERSED");
+      assertEquals(await balance(F), 1000);
+      const list = await till(cashierTill, "GET", "/tills/payments");
+      const row = (list.body.payments as Record<string, unknown>[]).find((x) => x.payment_id === paid.body.payment_id);
+      assertMatch(row, { status: "reversed", order_id: "order-rev", amount: 300 });
+      assert(!("wallet_id" in (row as object)), "staff role does not see wallet ids");
+    });
+
+    await t.step("top-up via webhook: bad HMAC 401, good HMAC credits, replay idempotent", async () => {
+      const G = await newPayer(7);
+      const c = await wallet(G.token, "POST", "/wallet/topups", { eid: EID, amount: 800 });
+      const orderId = (c.body.checkout as { order_id: string }).order_id;
+      const evt = rawBody({ event: "payment.captured", order_id: orderId, payment_id: "gw_pay_777", amount: 800 });
+      const hook = async (sig: string) =>
+        res(await webhookHandle(new Request("http://edge.local/functions/v1/gateway-webhook", { method: "POST", body: new Uint8Array(evt), headers: { "x-gateway-signature": sig } }), deps));
+      const bad = await hook(await hmacSha256Hex("wrong-secret", evt));
+      assertEquals(bad.status, 401);
+      assertEquals(await sql("select status from wallet.topups where gateway_order_id = :'o'", { o: orderId }), "created");
+      const good = await hook(await hmacSha256Hex(WEBHOOK_SECRET, evt));
+      assertEquals(good.body, { status: "credited", ok: true });
+      assertEquals(await balance(G), 800);
+      const replay = await hook(await hmacSha256Hex(WEBHOOK_SECRET, evt));
+      assertEquals(replay.body, { status: "already_credited", ok: true });
+      assertEquals(await balance(G), 800, "credited once");
+      const wrongAmt = rawBody({ event: "payment.captured", order_id: orderId, payment_id: "gw_pay_778", amount: 801 });
+      const r = await res(
+        await webhookHandle(
+          new Request("http://edge.local/gateway-webhook", { method: "POST", body: new Uint8Array(wrongAmt), headers: { "x-gateway-signature": await hmacSha256Hex(WEBHOOK_SECRET, wrongAmt) } }),
+          deps,
+        ),
+      );
+      assertEquals(r.status, 409);
+      assertMatch(r.body, { code: "TOPUP_INVALID" });
+    });
+
+    await t.step("till signature and staff checks against the real till rows", async () => {
+      const impostor: Till = { ...T1, key: await TestKey.generate() };
+      const r = await till(impostor, "GET", "/tills/sync");
+      assertEquals(r.status, 401);
+      const notStaff: Till = { ...T1, token: "tok-payer-1" };
+      const r2 = await till(notStaff, "GET", "/tills/sync");
+      assertEquals(r2.status, 403);
+      assertMatch(r2.body, { code: "TILL_NOT_AUTHORISED" });
+      const sync = await till(T1, "GET", "/tills/sync");
+      assertMatch(sync.body, { ok: true, role: "organizer" });
+      assertEquals((sync.body.menu as unknown[]).length, 2);
+      const s = await till(T1, "GET", `/events/${EID}/settlement`);
+      assertMatch(s.body, { ok: true, eid: EID, fee_bps: 0 });
+    });
+
+    await t.step("ledger invariants: no drift, balanced txns, no negative purse; no QR in logs", async () => {
+      assertEquals(await sql("select count(*) from wallet_private.balance_drift"), "0");
+      assertEquals(
+        await sql(`select count(*) from (select t.id from wallet.ledger_txns t left join wallet.ledger_entries e on e.txn_id = t.id
+                    group by t.id having count(e.id) < 2 or coalesce(sum(e.amount), 0) <> 0) x`),
+        "0",
+      );
+      assertEquals(await sql("select count(*) from wallet.purses where balance < 0"), "0");
+      assert(logLines.length > 50, "handlers logged");
+      for (const l of logLines) assert(!l.includes("RVR1:"), `QR in log: ${l}`);
+    });
+  },
+});

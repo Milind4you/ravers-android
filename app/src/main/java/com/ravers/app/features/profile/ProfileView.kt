@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MicExternalOn
+import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -52,11 +53,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ravers.app.BuildConfig
 import com.ravers.app.app.LocalAppNavigator
 import com.ravers.app.app.LocalAuth
 import com.ravers.app.app.LocalMatches
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalProfile
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
@@ -97,6 +100,8 @@ fun ProfileView() {
     val scope = rememberCoroutineScope()
     var openTicketID by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
+    // Wallet staff till: the compile flag short-circuits, so with it off flags are never touched.
+    val showStaffTill = BuildConfig.WALLET_ENABLED && LocalSession.current.flags.showStaffTill
 
     // Silent refresh: the current profile stays on screen until the new one arrives.
     LaunchedEffect(Unit) { model.load(forceRefresh = true) }
@@ -178,6 +183,12 @@ fun ProfileView() {
                 MenuCard(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l)) {
                     MenuRow("ticket", "Your Passes", "Event tickets and entry QR codes") { appNav.showVault(VaultTab.Passes) }
                     MenuDivider()
+                    if (showStaffTill) {
+                        MenuRow("person.badge.key", "Staff till", "Take token payments at your event", icon = Icons.Outlined.Badge) {
+                            nav.push(Route.Till)
+                        }
+                        MenuDivider()
+                    }
                     MenuRow("questionmark.circle", "Help & Support", "FAQs and how to reach us") { nav.push(Route.HelpSupport) }
                     MenuDivider()
                     MenuRow("gearshape", "Accounts & Settings", "Payments, your data and account") { nav.push(Route.AccountSettings) }

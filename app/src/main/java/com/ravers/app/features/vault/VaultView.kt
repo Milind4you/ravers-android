@@ -47,7 +47,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.ravers.app.BuildConfig
 import com.ravers.app.app.LocalNavigator
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
@@ -87,10 +89,24 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
 import com.ravers.app.features.checkout.SegmentedPicker
+import com.ravers.app.features.wallet.WalletVaultSection
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-enum class VaultTab(val title: String) { Holding("HOLDING"), Passes("PASSES"), Orders("ORDERS") }
+enum class VaultTab(val title: String) {
+    Holding("HOLDING"), Passes("PASSES"), Orders("ORDERS"),
+
+    /** Event tokens. Hidden, and never selectable, unless the wallet flag is on ([visibleVaultTabs]). */
+    Wallet("WALLET"),
+}
+
+/** The Vault segments to show: [VaultTab.Wallet] only when the wallet is enabled. */
+fun visibleVaultTabs(walletEnabled: Boolean): List<VaultTab> =
+    VaultTab.entries.filter { it != VaultTab.Wallet || walletEnabled }
+
+/** A saved or requested tab that isn't visible (Wallet with the flag off) falls back to Holding. */
+fun VaultTab.orVisible(walletEnabled: Boolean): VaultTab =
+    if (this == VaultTab.Wallet && !walletEnabled) VaultTab.Holding else this
 
 /**
  * Vault tab root. [requestedTab] lets other screens jump to a section
@@ -109,6 +125,10 @@ fun VaultView(
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+    // The compile flag short-circuits: with it off the session's wallet flags are never touched.
+    val walletEnabled = BuildConfig.WALLET_ENABLED && LocalSession.current.flags.walletEnabled
+    val visibleTabs = visibleVaultTabs(walletEnabled)
+    val shownTab = selectedTab.orVisible(walletEnabled)
     // Saved as ids so the open checkout (and its idempotency key) survives rotation.
     var checkoutIDs by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     val checkoutItems = checkoutIDs?.let { ids -> vault.items.filter { it.id in ids } }
@@ -198,11 +218,11 @@ fun VaultView(
                         VaultTab.Orders to vault.orders.size,
                     )
                     SegmentedPicker(
-                        VaultTab.entries.map { tab -> counts[tab]?.takeIf { it > 0 }?.let { "${tab.title} $it" } ?: tab.title },
-                        selectedTab.ordinal,
-                    ) { selectedTab = VaultTab.entries[it] }
+                        visibleTabs.map { tab -> counts[tab]?.takeIf { it > 0 }?.let { "${tab.title} $it" } ?: tab.title },
+                        visibleTabs.indexOf(shownTab),
+                    ) { selectedTab = visibleTabs[it] }
                 }
-                when (selectedTab) {
+                when (shownTab) {
                     VaultTab.Holding -> holdingSection(
                         items = vault.items,
                         state = sectionState(vault.items.isEmpty(), vault.itemsAreCurrent, vault.hasLoaded, vault.isLoading),
@@ -230,6 +250,7 @@ fun VaultView(
                         showingSaved = vault.isShowingSavedOrders && vault.hasLoaded && !vault.isLoading,
                         onRetry = ::reload,
                     )
+                    VaultTab.Wallet -> item(key = "wallet", contentType = "wallet") { WalletVaultSection() }
                 }
             }
         }

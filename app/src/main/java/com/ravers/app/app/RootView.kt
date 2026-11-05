@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import com.ravers.app.BuildConfig
 import com.ravers.app.core.components.LocalSharedTransitionScope
 import com.ravers.app.core.components.OverlayHost
 import com.ravers.app.core.components.RvAlert
@@ -121,6 +122,8 @@ private fun AuthenticatedAppView(session: AppSession) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             launch { session.vault.load() }
             launch { session.matches.load() }
+            // Wallet flags: only when the wallet is compiled in; otherwise no call is made.
+            if (BuildConfig.WALLET_ENABLED) launch { session.flags.refresh() }
         }
     }
 

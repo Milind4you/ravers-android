@@ -13,8 +13,10 @@ import com.ravers.app.features.profile.AccountSettingsView
 import com.ravers.app.features.profile.EditProfileView
 import com.ravers.app.features.profile.HelpSupportView
 import com.ravers.app.features.profile.HostRaveView
+import com.ravers.app.features.till.TillEntry
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
+import com.ravers.app.features.wallet.WalletPayEntry
 
 /** Every pushed destination (the iOS `navigationDestination`s). */
 sealed interface Route {
@@ -28,6 +30,10 @@ sealed interface Route {
     data object HostRave : Route
     data object HelpSupport : Route
     data object AccountSettings : Route
+    /** Staff till (wallet flag + staff role only). */
+    data object Till : Route
+    /** Pay with event tokens for wallet event [eid] (wallet flag only). */
+    data class WalletPay(val eid: Long) : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -48,5 +54,7 @@ fun RouteContent(route: Route) {
         Route.HostRave -> HostRaveView()
         Route.HelpSupport -> HelpSupportView()
         Route.AccountSettings -> AccountSettingsView()
+        Route.Till -> TillEntry()
+        is Route.WalletPay -> WalletPayEntry(route.eid)
     }
 }

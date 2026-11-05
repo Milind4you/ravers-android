@@ -1,0 +1,187 @@
+package com.ravers.app.services
+
+import android.util.Log
+import com.ravers.app.BuildConfig
+import com.ravers.app.core.net.OkHttpTransport
+import com.ravers.app.core.net.WireRequest
+import com.ravers.app.core.net.WireTransport
+import com.ravers.app.core.supabase.SupabaseProvider
+import com.ravers.app.core.wallet.FailureKind
+import com.ravers.app.core.wallet.KeyRegisterRequest
+import com.ravers.app.core.wallet.KeyRegisterResponse
+import com.ravers.app.core.wallet.OpenEventsResponse
+import com.ravers.app.core.wallet.TopupCompleteResponse
+import com.ravers.app.core.wallet.TopupRequest
+import com.ravers.app.core.wallet.TopupResponse
+import com.ravers.app.core.wallet.WalletJson
+import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.core.wallet.WalletSnapshot
+import io.github.jan.supabase.auth.auth
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerializationStrategy
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.IOException
+import java.util.UUID
+
+/** Supplies the auth headers: `Authorization: Bearer <access token>` + `apikey: <anon key>`. */
+interface AccessTokenProvider {
+    /** The signed-in user's Supabase access token, or null when there is no session. */
+    suspend fun accessToken(): String?
+    val apiKey: String
+}
+
+/** Reads the token from the existing supabase-kt session (it refreshes tokens itself). */
+object SupabaseAccessTokens : AccessTokenProvider {
+    override suspend fun accessToken(): String? =
+        runCatching { SupabaseProvider.client().auth.currentSessionOrNull()?.accessToken }.getOrNull()
+
+    override val apiKey: String get() = BuildConfig.SUPABASE_ANON_KEY
+}
+
+/** Wallet logging: ids, kid/ctr and codes only, never QR strings, PINs or tokens. */
+internal fun walletLog(message: String) {
+    runCatching { Log.i("RaversWallet", message) }
+}
+
+/**
+ * HTTP plumbing shared by [WalletService] and [TillService]: auth headers, JSON bodies and the
+ * error envelope mapping (CONTRACT section 3).
+ */
+class FunctionsClient(
+    /** e.g. `https://<ref>.supabase.co/functions/v1/wallet` */
+    private val functionUrl: String,
+    private val transport: WireTransport,
+    private val tokens: AccessTokenProvider,
+) {
+    sealed interface Raw {
+        data class Response(val status: Int, val body: String) : Raw
+        data object NoSession : Raw
+        data class Network(val cause: IOException) : Raw
+    }
+
+    suspend fun send(
+        method: String,
+        path: String,
+        query: String? = null,
+        body: ByteArray? = null,
+        headers: Map<String, String> = emptyMap(),
+        callTimeoutMs: Long? = null,
+    ): Raw {
+        require(body == null || body.size <= MAX_BODY_BYTES) { "wallet: request body over 8 KB" }
+        val token = tokens.accessToken()?.takeIf { it.isNotBlank() } ?: return Raw.NoSession
+        val all = linkedMapOf(
+            "Authorization" to "Bearer $token",
+            "apikey" to tokens.apiKey,
+            "Accept" to "application/json",
+        )
+        all.putAll(headers)
+        val url = functionUrl.trimEnd('/') + path + (query?.let { "?$it" } ?: "")
+        return try {
+            val r = transport.send(WireRequest(method, url, all, body, callTimeoutMs))
+            Raw.Response(r.status, r.body)
+        } catch (e: IOException) {
+            Raw.Network(e)
+        }
+    }
+
+    suspend fun <T> call(
+        method: String,
+        path: String,
+        deserializer: DeserializationStrategy<T>,
+        query: String? = null,
+        body: ByteArray? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): WalletResult<T> = when (val raw = send(method, path, query, body, headers)) {
+        Raw.NoSession -> WalletResult.Failure(FailureKind.Auth, "no session")
+        is Raw.Network -> WalletResult.Failure(FailureKind.Network, raw.cause.javaClass.simpleName)
+        is Raw.Response -> mapResponse(raw.status, raw.body, deserializer)
+    }
+
+    companion object {
+        const val MAX_BODY_BYTES = 8 * 1024
+
+        fun <T> encode(serializer: SerializationStrategy<T>, value: T): ByteArray =
+            WalletJson.encodeToString(serializer, value).encodeToByteArray()
+
+        internal fun parseObject(body: String): JsonObject? =
+            runCatching { WalletJson.parseToJsonElement(body) as? JsonObject }.getOrNull()
+
+        internal fun JsonObject.string(key: String): String? =
+            runCatching { get(key)?.jsonPrimitive?.contentOrNull }.getOrNull()
+
+        /**
+         * Maps an HTTP reply to a [WalletResult]:
+         * - 2xx with `ok:true` → Approved (an undecodable body → Failure(Server));
+         * - 401 or code UNAUTHENTICATED → Failure(Auth);
+         * - 5xx or code INTERNAL → Failure(Server);
+         * - any other `{ok:false, code}` envelope → Declined(code, message);
+         * - anything else → Failure(Server).
+         */
+        fun <T> mapResponse(status: Int, body: String, deserializer: DeserializationStrategy<T>): WalletResult<T> {
+            val obj = parseObject(body)
+            val ok = obj?.get("ok")?.let { runCatching { it.jsonPrimitive.booleanOrNull }.getOrNull() }
+            if (status in 200..299 && ok == true) {
+                return try {
+                    WalletResult.Approved(WalletJson.decodeFromJsonElement(deserializer, obj))
+                } catch (e: Exception) {
+                    WalletResult.Failure(FailureKind.Server, "unreadable response", status)
+                }
+            }
+            val code = obj?.string("code")
+            val message = obj?.string("message")
+            return when {
+                status == 401 || code == "UNAUTHENTICATED" -> WalletResult.Failure(FailureKind.Auth, code ?: "HTTP 401", status)
+                status >= 500 || code == "INTERNAL" -> WalletResult.Failure(FailureKind.Server, code ?: "HTTP $status", status)
+                code != null -> WalletResult.Declined(code, message, status)
+                else -> WalletResult.Failure(FailureKind.Server, "HTTP $status", status)
+            }
+        }
+    }
+}
+
+/** The `wallet` Edge Function (user JWT). */
+interface WalletServicing {
+    suspend fun registerKey(request: KeyRegisterRequest): WalletResult<KeyRegisterResponse>
+    suspend fun wallet(): WalletResult<WalletSnapshot>
+    suspend fun events(): WalletResult<OpenEventsResponse>
+    suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse>
+    suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse>
+}
+
+class WalletService(
+    private val client: FunctionsClient = FunctionsClient(
+        functionUrl = BuildConfig.FUNCTIONS_URL + "/wallet",
+        transport = OkHttpTransport(),
+        tokens = SupabaseAccessTokens,
+    ),
+) : WalletServicing {
+
+    /** POST /wallet/keys */
+    override suspend fun registerKey(request: KeyRegisterRequest): WalletResult<KeyRegisterResponse> =
+        client.call("POST", "/wallet/keys", KeyRegisterResponse.serializer(), body = FunctionsClient.encode(KeyRegisterRequest.serializer(), request))
+
+    /** GET /wallet */
+    override suspend fun wallet(): WalletResult<WalletSnapshot> =
+        client.call("GET", "/wallet", WalletSnapshot.serializer())
+
+    /** GET /wallet/events */
+    override suspend fun events(): WalletResult<OpenEventsResponse> =
+        client.call("GET", "/wallet/events", OpenEventsResponse.serializer())
+
+    /** POST /wallet/topups */
+    override suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse> =
+        client.call("POST", "/wallet/topups", TopupResponse.serializer(), body = FunctionsClient.encode(TopupRequest.serializer(), TopupRequest(eid, amount)))
+
+    /** POST /wallet/topups/{id}/complete (dummy gateway only) */
+    override suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse> {
+        val id = canonicalUuid(topupId) ?: return WalletResult.Declined("BAD_REQUEST", "invalid topup id")
+        return client.call("POST", "/wallet/topups/$id/complete", TopupCompleteResponse.serializer(), body = "{}".encodeToByteArray())
+    }
+}
+
+/** Lower-case canonical UUID, or null (ids are interpolated into paths, so they must be UUIDs). */
+internal fun canonicalUuid(value: String): String? =
+    runCatching { UUID.fromString(value.trim()).toString() }.getOrNull()?.takeIf { it.equals(value.trim(), ignoreCase = true) }
