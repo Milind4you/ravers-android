@@ -1427,7 +1427,15 @@ as $$
                 and coalesce(wallet_private.cfg('wallet_beta_users') ? lower(p_user::text), false)),
         'staff',
             coalesce((select jsonb_agg(jsonb_build_object('eid', s.eid, 'event_ref', e.event_ref,
-                                                          'role', s.role, 'vendor_id', s.vendor_id)
+                                                          'event_name', e.name, 'event_status', e.status,
+                                                          'role', s.role, 'vendor_id', s.vendor_id,
+                                                          -- vendors this user may register a till for
+                                                          'vendors', coalesce((
+                                                              select jsonb_agg(jsonb_build_object('id', v.id, 'name', v.name)
+                                                                               order by v.name, v.id)
+                                                                from wallet.vendors v
+                                                               where v.eid = s.eid and v.status = 'active'
+                                                                 and (s.vendor_id is null or v.id = s.vendor_id)), '[]'::jsonb))
                                        order by s.eid)
                         from wallet.staff s
                         join wallet.events e on e.eid = s.eid

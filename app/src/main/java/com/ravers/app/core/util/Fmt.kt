@@ -26,9 +26,12 @@ object Fmt {
     fun time(date: Instant) = format(date, "h:mm a")
 
     /** Indian-style grouping for rupee amounts: 1,23,456. */
-    fun rupees(amount: Int): String {
+    fun rupees(amount: Int): String = rupees(amount.toLong())
+
+    /** Same as [rupees] for Long amounts (wallet tokens are bigint on the server). */
+    fun rupees(amount: Long): String {
         // Done by hand: JVM/Android locale data disagree on lakh grouping for en-IN.
-        val digits = kotlin.math.abs(amount.toLong()).toString()
+        val digits = if (amount == Long.MIN_VALUE) "9223372036854775808" else kotlin.math.abs(amount).toString()
         val grouped = if (digits.length <= 3) digits else {
             val head = digits.dropLast(3)
             head.reversed().chunked(2).joinToString(",").reversed() + "," + digits.takeLast(3)

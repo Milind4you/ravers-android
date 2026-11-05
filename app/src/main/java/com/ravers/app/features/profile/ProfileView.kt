@@ -184,7 +184,7 @@ fun ProfileView() {
                     MenuRow("ticket", "Your Passes", "Event tickets and entry QR codes") { appNav.showVault(VaultTab.Passes) }
                     MenuDivider()
                     if (showStaffTill) {
-                        MenuRow("person.badge.key", "Staff till", "Take token payments at your event", icon = Icons.Outlined.Badge) {
+                        MenuRow("qrcode", "Staff till", "Take token payments at your event", icon = Icons.Outlined.Badge) {
                             nav.push(Route.Till)
                         }
                         MenuDivider()

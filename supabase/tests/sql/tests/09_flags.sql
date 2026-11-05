@@ -9,10 +9,17 @@ declare
     e2   int  := tst.mk_event('t09-b');
     org  uuid := tst.mk_org('Org 09');
     v    uuid;
+    v_other uuid;
+    v2a  uuid;
+    v2b  uuid;
     j    jsonb;
     v_beta_before jsonb;
 begin
     v := tst.mk_vendor(e, org, 'Bar 09');
+    v_other := tst.mk_vendor(e, org, 'Food 09');          -- same event, not this staff member's vendor
+    v2a := tst.mk_vendor(e2, org, 'B Bar');
+    v2b := tst.mk_vendor(e2, org, 'A Food');
+    insert into wallet.vendors (eid, organizer_id, name, status) values (e2, org, 'Closed stall', 'disabled');
     perform tst.mk_staff(st, e, 'staff', null, v);
     perform tst.mk_staff(st, e2, 'supervisor', org);
     insert into wallet.admins (user_id) values (adm);
@@ -38,8 +45,15 @@ begin
     -- staff list
     j := public.wallet_svc_flags_for(st);
     perform tst.eq(jsonb_array_length(j->'staff'), 2, 'two staff rows');
-    perform tst.eq(j->'staff'->0, jsonb_build_object('eid', e, 'event_ref', 't09', 'role', 'staff', 'vendor_id', v), 'staff row 1');
-    perform tst.eq(j->'staff'->1, jsonb_build_object('eid', e2, 'event_ref', 't09-b', 'role', 'supervisor', 'vendor_id', null), 'staff row 2');
+    perform tst.eq(j->'staff'->0, jsonb_build_object('eid', e, 'event_ref', 't09', 'event_name', 'T09', 'event_status', 'open',
+                                                     'role', 'staff', 'vendor_id', v,
+                                                     'vendors', jsonb_build_array(jsonb_build_object('id', v, 'name', 'Bar 09'))),
+                   'staff row 1: only their own vendor');
+    perform tst.eq(j->'staff'->1, jsonb_build_object('eid', e2, 'event_ref', 't09-b', 'event_name', 'T09-B', 'event_status', 'open',
+                                                     'role', 'supervisor', 'vendor_id', null,
+                                                     'vendors', jsonb_build_array(jsonb_build_object('id', v2b, 'name', 'A Food'),
+                                                                                  jsonb_build_object('id', v2a, 'name', 'B Bar'))),
+                   'staff row 2: all active vendors, sorted, disabled excluded');
     perform tst.eq(j->'is_admin', 'false'::jsonb, 'staff not admin');
     perform tst.eq(public.wallet_svc_flags_for(adm)->'is_admin', 'true'::jsonb, 'admin flag');
 end;

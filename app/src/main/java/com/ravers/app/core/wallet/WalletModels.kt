@@ -36,7 +36,18 @@ data class StaffAssignment(
     /** `staff`, `supervisor` or `organizer`. */
     val role: String,
     @SerialName("vendor_id") val vendorId: String? = null,
-)
+    @SerialName("event_name") val eventName: String? = null,
+    /** `open` or `closed`. */
+    @SerialName("event_status") val eventStatus: String = "open",
+    /** Vendors this user may register a till for (their own vendor for role `staff`). */
+    val vendors: List<VendorRef> = emptyList(),
+) {
+    val title: String get() = eventName ?: eventRef
+    val isOpen: Boolean get() = eventStatus == "open"
+}
+
+@Serializable
+data class VendorRef(val id: String, val name: String)
 
 // ---------------------------------------------------------------------------------------------
 // Error envelope
