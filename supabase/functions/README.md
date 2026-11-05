@@ -119,3 +119,11 @@ The integration tests drop and recreate `wallet_edge_test` (override with `WALLE
   - dummy and webhook top-ups;
   - ledger invariants;
   - CONTRACT section 6 / review fixes: eid beyond int4 → WRONG_EVENT, QR window from `app_config`, a retry after the window or after a freeze gets the original approval, edge declines in `decline_log` + burst alert, `register_till` takeover guard, history `kid`/`ctr`.
+
+## Live deployment (5 Nov 2026)
+
+- **Database:** migrations applied to project `kxbvrkociwrhfiifkvru`. The history shows `wallet_core` plus `202611050002` split into three parts (`wallet_functions_1_helpers_payer`, `wallet_functions_2_till`, `wallet_functions_3_organizer_wrappers_grants`); their content is identical to the repo files apart from comments. Seeded with `supabase/seed/wallet_sandbox.sql` for milind1342003@gmail.com; milindhero1342003@gmail.com was added to `wallet_beta_users`.
+- **Functions:** `wallet`, `till` (verify_jwt on) and `gateway-webhook` (verify_jwt off) were deployed as single-file bundles. Rebuild them from the repo with:
+  `deno bundle --external 'npm:*' --minify -o out/<name>.js <name>/index.ts`
+- **Secrets still to set:** under Dashboard → Edge Functions → Secrets, set `GATEWAY_MODE=dummy`. Without it, in-app top-ups answer 503. Set `GATEWAY_WEBHOOK_SECRET` only if you want to test the webhook.
+- **Rollback:** run the two `.down.sql` files (functions first, then core) and delete the three functions.

@@ -318,7 +318,7 @@ private fun MenuGrid(menu: List<MenuItem>, quantities: Map<String, Int>, modifie
 @Composable
 private fun OrderBar(total: Long, canClear: Boolean, onClear: () -> Unit, onCharge: () -> Unit, enabled: Boolean) {
     Column(
-        Modifier.fillMaxWidth().background(Rv.Surface).navigationBarsPadding().padding(RvSpace.gutter),
+        Modifier.fillMaxWidth().background(Rv.Surface).padding(RvSpace.gutter),
         verticalArrangement = Arrangement.spacedBy(RvSpace.m),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

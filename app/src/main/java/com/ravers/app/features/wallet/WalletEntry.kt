@@ -592,7 +592,7 @@ fun WalletPayEntry(eid: Long) {
                 )
             }
         }
-        Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
+        Box(Modifier.padding(RvSpace.gutter)) {
             RvButton(
                 if (amount > 0) "PAY ${Fmt.rupees(amount)}" else "PAY",
                 onClick = ::pay,
