@@ -47,6 +47,25 @@ Deno.test("db: checkRpcArgs enforces names and value types", () => {
   }
 });
 
+Deno.test("db: int arguments must fit int4 (a bigger number would be a Postgres 22003 -> 500)", () => {
+  const redeemArgs = (eid: number) => ({ p_till: "t", p_user: "u", p_kid: 1, p_ctr: 0, p_wid: "w", p_eid: eid, p_amount: 5, p_order_id: "o", p_signed_ts: 1 });
+  for (const eid of [2147483647, -2147483648, 0, 1]) checkRpcArgs("redeem", redeemArgs(eid));
+  for (const eid of [2147483648, -2147483649, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
+    let threw = false;
+    try {
+      checkRpcArgs("redeem", redeemArgs(eid));
+    } catch {
+      threw = true;
+    }
+    assert(threw, `p_eid ${eid}`);
+  }
+  // bigint parameters keep the full safe-integer range.
+  checkRpcArgs("key_for_verify", { p_kid: Number.MAX_SAFE_INTEGER });
+  checkRpcArgs("find_replay", { p_till: "t", p_user: "u", p_kid: 2 ** 40, p_ctr: 2 ** 33, p_order_id: "o", p_amount: 450 });
+  checkRpcArgs("log_decline", { p_till: "t", p_code: "BAD_QR" });
+  checkRpcArgs("till_payments", { p_till: "t", p_user: "u", p_limit: 20 });
+});
+
 Deno.test("db: byteaArg is Postgres hex text", () => {
   assertEquals(byteaArg(new Uint8Array([4, 0, 255])), "\\x0400ff");
 });

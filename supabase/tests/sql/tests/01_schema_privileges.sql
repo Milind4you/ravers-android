@@ -71,11 +71,11 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 33, 'wallet_private function count (31 + 2 trigger functions)');
+    perform tst.eq(n, 36, 'wallet_private function count (34 + 2 trigger functions)');
 
     -- public wrappers.
     select count(*) into n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%';
-    perform tst.eq(n, 18, '18 wallet_svc_* wrappers');
+    perform tst.eq(n, 20, '20 wallet_svc_* wrappers');
     for r in select p.oid, p.proname, p.prosecdef, p.proconfig from pg_proc p
               where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%'
     loop

@@ -2,18 +2,23 @@ package com.ravers.app
 
 import android.os.Bundle
 import android.os.SystemClock
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.fragment.app.FragmentActivity
 import com.ravers.app.app.AppViewModel
 import com.ravers.app.app.RootView
 import com.ravers.app.core.theme.RaversTheme
 import com.ravers.app.features.auth.AuthViewModel
 
-class MainActivity : ComponentActivity() {
+/**
+ * A [FragmentActivity] (still an androidx.activity ComponentActivity underneath, so setContent,
+ * viewModels(), enableEdgeToEdge and the splash screen work unchanged) because the wallet's
+ * BiometricPrompt needs one (CONTRACT section 6).
+ */
+class MainActivity : FragmentActivity() {
     private val vm: AppViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {

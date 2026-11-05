@@ -57,7 +57,8 @@ class FunctionsClient(
     private val tokens: AccessTokenProvider,
 ) {
     sealed interface Raw {
-        data class Response(val status: Int, val body: String) : Raw
+        /** [serverDateMs]: the reply's HTTP `Date` header, when present. */
+        data class Response(val status: Int, val body: String, val serverDateMs: Long? = null) : Raw
         data object NoSession : Raw
         data class Network(val cause: IOException) : Raw
     }
@@ -81,7 +82,7 @@ class FunctionsClient(
         val url = functionUrl.trimEnd('/') + path + (query?.let { "?$it" } ?: "")
         return try {
             val r = transport.send(WireRequest(method, url, all, body, callTimeoutMs))
-            Raw.Response(r.status, r.body)
+            Raw.Response(r.status, r.body, r.dateMs)
         } catch (e: IOException) {
             Raw.Network(e)
         }
@@ -94,14 +95,16 @@ class FunctionsClient(
         query: String? = null,
         body: ByteArray? = null,
         headers: Map<String, String> = emptyMap(),
-    ): WalletResult<T> = when (val raw = send(method, path, query, body, headers)) {
-        Raw.NoSession -> WalletResult.Failure(FailureKind.Auth, "no session")
-        is Raw.Network -> WalletResult.Failure(FailureKind.Network, raw.cause.javaClass.simpleName)
-        is Raw.Response -> mapResponse(raw.status, raw.body, deserializer)
-    }
+    ): WalletResult<T> = map(send(method, path, query, body, headers), deserializer)
 
     companion object {
         const val MAX_BODY_BYTES = 8 * 1024
+
+        fun <T> map(raw: Raw, deserializer: DeserializationStrategy<T>): WalletResult<T> = when (raw) {
+            Raw.NoSession -> WalletResult.Failure(FailureKind.Auth, "no session")
+            is Raw.Network -> WalletResult.Failure(FailureKind.Network, raw.cause.javaClass.simpleName)
+            is Raw.Response -> mapResponse(raw.status, raw.body, deserializer)
+        }
 
         fun <T> encode(serializer: SerializationStrategy<T>, value: T): ByteArray =
             WalletJson.encodeToString(serializer, value).encodeToByteArray()

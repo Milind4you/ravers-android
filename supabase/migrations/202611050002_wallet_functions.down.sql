@@ -3,6 +3,8 @@
 -- functions belong to 202611050001_wallet_core and are left in place.
 
 drop function if exists public.get_wallet_flags();
+drop function if exists public.wallet_svc_log_decline(uuid, text);
+drop function if exists public.wallet_svc_find_replay(uuid, uuid, bigint, bigint, text, bigint);
 drop function if exists public.wallet_svc_flags_for(uuid);
 drop function if exists public.wallet_svc_key_for_verify(bigint);
 drop function if exists public.wallet_svc_settlement(uuid, int);
@@ -23,7 +25,10 @@ drop function if exists public.wallet_svc_get_wallet(uuid);
 drop function if exists public.wallet_svc_register_key(uuid, bytea, text);
 
 drop function if exists wallet_private.flags_for(uuid);
+drop function if exists wallet_private.log_decline(uuid, text);
+drop function if exists wallet_private.find_replay(uuid, uuid, bigint, bigint, text, bigint);
 drop function if exists wallet_private.key_for_verify(bigint);
+drop function if exists wallet_private.cfg_int_or_null(text);
 drop function if exists wallet_private.settlement(uuid, int);
 drop function if exists wallet_private.close_event(uuid, int, boolean);
 drop function if exists wallet_private.unfreeze_wallet(uuid, uuid, text);

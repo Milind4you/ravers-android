@@ -177,7 +177,12 @@ Deno.test({
       const w = await wallet(A.token, "GET", "/wallet");
       const purse = (w.body.purses as { eid: number; balance: number }[]).find((x) => x.eid === EID);
       assertEquals(purse?.balance, 550);
-      assert((w.body.history as { type: string; id: string }[]).some((h) => h.type === "payment" && h.id === paidId), "history shows the payment");
+      const hist = w.body.history as Record<string, unknown>[];
+      const row = hist.find((h) => h.type === "payment" && h.id === paidId);
+      assert(row, "history shows the payment");
+      // CONTRACT section 6: payment rows carry (kid, ctr) so the app can match pending local payments.
+      assertEquals([row.kid, row.ctr], [A.kid, A.ctr], "history payment kid/ctr");
+      assert(hist.filter((h) => h.type !== "payment").every((h) => !("kid" in h) && !("ctr" in h)), "only payment rows carry kid/ctr");
     });
 
     await t.step("same QR twice at the same till + order: replay 'Already paid', ONE debit", async () => {
@@ -354,6 +359,179 @@ Deno.test({
       assertEquals((sync.body.menu as unknown[]).length, 2);
       const s = await till(T1, "GET", `/events/${EID}/settlement`);
       assertMatch(s.body, { ok: true, eid: EID, fee_bps: 0 });
+    });
+
+    // ---- CONTRACT section 6 and the edge review --------------------------------------------------
+
+    await t.step("signed eid beyond int4: 200 DECLINED WRONG_EVENT (not 500), recorded in decline_log", async () => {
+      const before = await balance(A);
+      const qr = await A.key.qr({ eid: 2 ** 31, wid: A.wid, kid: A.kid, ctr: ++A.ctr, amt: 10, ts: nowS() });
+      const r = await redeemOf(T2, qr, 10, "order-eid-overflow");
+      expectDeclined(r, "WRONG_EVENT");
+      assertEquals(await balance(A), before);
+      assertEquals(await sql("select count(*) from wallet_private.decline_log where till_id = :'t'::uuid and code = 'WRONG_EVENT'", { t: T2.id }), "1");
+      assert(!logLines.some((l) => l.includes("out of range")), "no SQL range error");
+    });
+
+    await t.step("QR window comes from wallet.app_config (env is only a fallback)", async () => {
+      const H = await newPayer(8, 1000);
+      const envDeps: Deps = { ...deps, env: { ...env, QR_MAX_AGE_S: "10", QR_MAX_FUTURE_S: "0" } };
+      // app_config says 180 s: a 60 s old code is fine even though env says 10.
+      assertMatch((await redeemOf(T1, await qrFor(H, 100, nowS() - 60), 100, "order-win-1", envDeps)).body, { status: "APPROVED" });
+      await sql("update wallet.app_config set value = '30'::jsonb where key = 'qr_max_age_s'");
+      try {
+        expectDeclined(await redeemOf(T1, await qrFor(H, 100, nowS() - 60), 100, "order-win-2"), "EXPIRED", "app_config 30 s");
+        assertMatch((await redeemOf(T1, await qrFor(H, 100, nowS() - 20), 100, "order-win-3")).body, { status: "APPROVED" });
+      } finally {
+        await sql("update wallet.app_config set value = '180'::jsonb where key = 'qr_max_age_s'");
+      }
+      assertEquals(await balance(H), 800);
+    });
+
+    await t.step("network drop after commit, retried AFTER the QR window: original approval, one debit", async () => {
+      const I = await newPayer(9, 1000);
+      const qr = await qrFor(I, 250, nowS() - 175);
+      const dropping: Deps = {
+        ...deps,
+        db: {
+          async rpc(name, args) {
+            const out = await db.rpc(name, args);
+            if (name === "redeem") throw new Error("connection reset after commit");
+            return out;
+          },
+        },
+      };
+      assertEquals((await redeemOf(T3(), qr, 250, "order-late", dropping)).status, 500);
+      assertEquals(await balance(I), 750, "the debit committed");
+      const later: Deps = { ...deps, now: () => Date.now() + 30_000 }; // the QR is now ~205 s old
+      const retry = await redeemOf(T3(), qr, 250, "order-late", later);
+      const pid = await sql("select id from wallet.payments where wallet_id = :'w'::uuid", { w: I.wid });
+      assertMatch(retry.body, { ok: true, status: "APPROVED", payment_id: pid, amount: 250, balance: 750, replay: true, message: "Already paid ✓" });
+      // The same stale code for a NEW order is still expired, and nothing more is debited.
+      expectDeclined(await redeemOf(T3(), qr, 250, "order-late-2", later), "EXPIRED");
+      expectDeclined(await redeemOf(T2, qr, 250, "order-late", later), "EXPIRED", "another till is not a replay");
+      assertEquals(await balance(I), 750);
+      assertEquals(await paymentRows(I), 1);
+    });
+
+    await t.step("wallet frozen after commit: the retry gets the original approval; anything else WALLET_FROZEN", async () => {
+      const J = await newPayer(10, 1000);
+      const qr = await qrFor(J, 300);
+      const paid = await redeemOf(T1, qr, 300, "order-fz");
+      assertMatch(paid.body, { status: "APPROVED", balance: 700, replay: false });
+      assertEquals((await till(T1, "POST", `/wallets/${J.wid}/freeze`, { reason: "reported stolen" })).status, 200);
+      const retry = await redeemOf(T1, qr, 300, "order-fz");
+      assertMatch(retry.body, { ok: true, status: "APPROVED", payment_id: paid.body.payment_id, balance: 700, replay: true });
+      expectDeclined(await redeemOf(T2, qr, 300, "order-fz"), "WALLET_FROZEN", "other till");
+      expectDeclined(await redeemOf(T1, qr, 300, "order-fz-2"), "WALLET_FROZEN", "other order");
+      expectDeclined(await redeemOf(T1, await qrFor(J, 300), 300, "order-fz-3"), "WALLET_FROZEN", "new code");
+      assertEquals(await balance(J), 700);
+      assertEquals(await paymentRows(J), 1);
+    });
+
+    await t.step("a replay is only 'Already paid' for the same signed amount and the same order total", async () => {
+      const K = await newPayer(11, 1000);
+      const qr = await qrFor(K, 300);
+      const ctr = K.ctr;
+      const paid = await redeemOf(T1, qr, 300, "order-amt");
+      assertMatch(paid.body, { status: "APPROVED", balance: 700, replay: false });
+      const later: Deps = { ...deps, now: () => Date.now() + 300_000 }; // the QR is now ~5 min old
+      // The cashier added items (same order id, total 999) and rescanned the old QR after the window.
+      expectDeclined(await redeemOf(T1, qr, 999, "order-amt", later), "AMOUNT_MISMATCH", "late, total changed");
+      expectDeclined(await redeemOf(T1, qr, 999, "order-amt"), "AMOUNT_MISMATCH", "in window, total changed");
+      // The unchanged retry still gets its original approval.
+      assertMatch((await redeemOf(T1, qr, 300, "order-amt", later)).body, { status: "APPROVED", payment_id: paid.body.payment_id, amount: 300, replay: true });
+      // A (kid, ctr) re-signed with another amount (a payer bug) is CODE_USED, in and after the window.
+      const reused = await K.key.qr({ eid: EID, wid: K.wid, kid: K.kid, ctr, amt: 999, ts: nowS() - 2 });
+      expectDeclined(await redeemOf(T1, reused, 999, "order-amt"), "CODE_USED", "SQL step 6");
+      expectDeclined(await redeemOf(T1, reused, 999, "order-amt", later), "CODE_USED", "find_replay");
+      assertEquals(await balance(K), 700);
+      assertEquals(await paymentRows(K), 1);
+    });
+
+    await t.step("wallet frozen between key_for_verify and redeem: the retry keeps its original approval", async () => {
+      const L = await newPayer(12, 1000);
+      const qr = await qrFor(L, 200);
+      const paid = await redeemOf(T1, qr, 200, "order-race");
+      assertMatch(paid.body, { status: "APPROVED", balance: 800, replay: false });
+      const rpcNames: string[] = [];
+      const racing: Deps = {
+        ...deps,
+        db: {
+          async rpc(name, args) {
+            rpcNames.push(name);
+            const out = await db.rpc(name, args);
+            if (name === "key_for_verify") {
+              // The freeze lands after the edge saw an active key, before SQL redeem runs.
+              const f = await db.rpc("freeze_wallet", { p_user: ORGANIZER, p_wallet: L.wid, p_reason: "race" });
+              assertMatch(f, { ok: true, status: "frozen" });
+            }
+            return out;
+          },
+        },
+      };
+      const retry = await redeemOf(T1, qr, 200, "order-race", racing);
+      assertMatch(retry.body, { ok: true, status: "APPROVED", payment_id: paid.body.payment_id, amount: 200, balance: 800, replay: true });
+      assertEquals(rpcNames.filter((n) => n !== "flags_for" && n !== "till_context"), ["key_for_verify", "redeem", "find_replay"]);
+      // Without a committed payment the race is still WALLET_FROZEN.
+      await sql("update wallet.wallets set status = 'active' where id = :'w'::uuid", { w: L.wid });
+      await sql("update wallet.device_keys set status = 'active' where kid = :'k'::bigint", { k: String(L.kid) });
+      expectDeclined(await redeemOf(T1, await qrFor(L, 200), 200, "order-race-2", racing), "WALLET_FROZEN", "new order");
+      assertEquals(await balance(L), 800);
+      assertEquals(await paymentRows(L), 1);
+    });
+
+    await t.step("QR window: the largest app_config value is honoured; beyond the bound is null (fallback)", async () => {
+      const kid = Number(await sql("select kid from wallet.device_keys order by kid limit 1"));
+      try {
+        await sql("update wallet.app_config set value = '999999'::jsonb where key = 'qr_max_age_s'");
+        assertMatch(await db.rpc("key_for_verify", { p_kid: kid }), { ok: true, qr_max_age_s: 999999 });
+        await sql("update wallet.app_config set value = '1000000'::jsonb where key = 'qr_max_age_s'");
+        assertMatch(await db.rpc("key_for_verify", { p_kid: kid }), { ok: true, qr_max_age_s: null });
+      } finally {
+        await sql("update wallet.app_config set value = '180'::jsonb where key = 'qr_max_age_s'");
+      }
+    });
+
+    await t.step("edge declines reach decline_log and the per-till burst alert", async () => {
+      // Earlier steps declined at the edge on T1: BAD_QR, BAD_SIGNATURE, EXPIRED, AMOUNT_MISMATCH, WALLET_FROZEN.
+      const codes = (await sql("select string_agg(distinct code, ',' order by code) from wallet_private.decline_log where till_id = :'t'::uuid", { t: T1.id })).split(",");
+      for (const c of ["AMOUNT_MISMATCH", "BAD_QR", "BAD_SIGNATURE", "EXPIRED", "WALLET_FROZEN"]) assert(codes.includes(c), `T1 decline_log has ${c}: ${codes}`);
+      // 11 forged codes at one till within a minute -> one till_decline_burst alert.
+      const T6 = tills[5];
+      const sec = new Date().getUTCSeconds();
+      if (sec >= 55) await new Promise((r) => setTimeout(r, (61 - sec) * 1000)); // stay inside one minute
+      const thief = await TestKey.generate();
+      const forged = await Promise.all(Array.from({ length: 11 }, (_, i) => thief.qr({ eid: EID, wid: A.wid, kid: A.kid, ctr: 900 + i, amt: 10, ts: nowS() })));
+      const results = await Promise.all(forged.map((qr, i) => redeemOf(T6, qr, 10, `forged-${i}`)));
+      for (const r of results) expectDeclined(r, "BAD_SIGNATURE");
+      assertEquals(await sql("select count(*) from wallet_private.decline_log where till_id = :'t'::uuid and code = 'BAD_SIGNATURE'", { t: T6.id }), "11");
+      assertEquals(await sql("select count(*) from wallet.alerts where kind = 'till_decline_burst' and subject = :'t'", { t: T6.id }), "1");
+    });
+
+    await t.step("register_till takeover guard: a cashier cannot take over the organizer's device", async () => {
+      const key = await TestKey.generate();
+      const ts = nowS();
+      const r = await res(
+        await tillHandle(
+          makeReq("till", "POST", "/tills/register", {
+            token: "tok-cashier",
+            body: { eid: EID, vendor_id: BAR, device_id: "edge-till-1", public_key: key.publicB64, ts, pop_sig: await key.signB64(`RVRTILL1|${CASHIER}|edge-till-1|${ts}`) },
+          }),
+          deps,
+        ),
+      );
+      assertEquals(r.status, 403, JSON.stringify(r.body));
+      assertMatch(r.body, { ok: false, code: "TILL_NOT_AUTHORISED" });
+      assertEquals(await sql("select registered_by from wallet.tills where id = :'t'::uuid", { t: T1.id }), ORGANIZER);
+      assertEquals((await till(T1, "GET", "/tills/sync")).status, 200, "the organizer's till still works");
+      assertEquals((await till({ ...T1, key, token: "tok-cashier" }, "GET", "/tills/sync")).status, 401, "the cashier's key is not the till's");
+      // The registrant itself may re-register (key rotation): same till id, old key stops working.
+      const T6 = tills[5];
+      const rotated = await registerTill("tok-organizer", ORGANIZER, "edge-till-6");
+      assertEquals(rotated.id, T6.id);
+      assertEquals((await till(T6, "GET", "/tills/sync")).status, 401, "old key");
+      assertEquals((await till(rotated, "GET", "/tills/sync")).status, 200, "new key");
     });
 
     await t.step("ledger invariants: no drift, balanced txns, no negative purse; no QR in logs", async () => {

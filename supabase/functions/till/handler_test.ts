@@ -8,7 +8,7 @@ import { decodeQr, encodeQr } from "../_shared/qr.ts";
 import { assert, assertEquals, assertMatch } from "../_shared/testing/assert.ts";
 import { TestKey, tillHeaders } from "../_shared/testing/crypto.ts";
 import { bodyOf, FakeAuth, FakeDb, makeDeps, makeReq, makeTillReq, rawBody, type ReqOpts } from "../_shared/testing/fake.ts";
-import { handle } from "./handler.ts";
+import { handle, MAX_QR_WINDOW_S } from "./handler.ts";
 
 const logs: string[] = [];
 setLogSink((_l, line) => logs.push(line));
@@ -44,6 +44,8 @@ function setup(handlers: H = {}, env: Record<string, string | undefined> = {}) {
     }),
     key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "active", wallet_status: "active" }),
     redeem: (a) => ({ ok: true, status: "APPROVED", payment_id: PAY, amount: a.p_amount, balance: 550, replay: false }),
+    find_replay: () => ({ ok: true, found: false }),
+    log_decline: () => ({ ok: true }),
     ...handlers,
   });
   const auth = new FakeAuth().add("tok-user", USER);
@@ -408,6 +410,288 @@ Deno.test("redeem: logs never contain the QR string", async () => {
     assert(!l.includes("RVR1:") && !l.includes(b.qr.slice(5, 40)), `QR leaked into log: ${l}`);
   }
   assert(logs.some((l) => l.includes('"kid":12') && l.includes('"ctr":5')), "kid/ctr logged");
+});
+
+// ---------------------------------------------------------------------------------------------
+// Reviewer findings + CONTRACT section 6
+
+const PG_INT4_MAX = 2147483647;
+
+Deno.test("redeem: signed eid outside int4 -> 200 DECLINED WRONG_EVENT, never reaches SQL", async () => {
+  for (const eid of [PG_INT4_MAX + 1, 2 ** 32, Number.MAX_SAFE_INTEGER]) {
+    const { call, db } = setup();
+    const r = await call("POST", "/payments/redeem", { body: await redeemBody({ eid }) });
+    expectDecline(r, "WRONG_EVENT", `eid ${eid}`);
+    assertEquals(db.called("redeem").length, 0, `eid ${eid}`);
+    assertEquals(db.called("log_decline").map((c) => c.args), [{ p_till: TILL, p_code: "WRONG_EVENT" }], `eid ${eid} logged`);
+  }
+  // The int4 maximum itself is a well-formed event id: SQL decides (WRONG_EVENT for this till).
+  const { call, db } = setup({ redeem: () => ({ ok: false, status: "DECLINED", code: "WRONG_EVENT" }) });
+  expectDecline(await call("POST", "/payments/redeem", { body: await redeemBody({ eid: PG_INT4_MAX }) }), "WRONG_EVENT");
+  assertEquals(db.called("redeem")[0].args.p_eid, PG_INT4_MAX);
+  assertEquals(db.called("log_decline").length, 0, "SQL declines are logged by SQL, not twice");
+  // A forged QR with a huge eid is still BAD_SIGNATURE (signature first).
+  const s = setup();
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ eid: 2 ** 31 }, {}, strangerKey) }), "BAD_SIGNATURE");
+});
+
+Deno.test("redeem: QR window comes from key_for_verify (app_config); env only as fallback", async () => {
+  const keyWith = (age: unknown, future: unknown) => () => ({
+    ok: true,
+    public_key_b64: payerKey.publicB64,
+    wallet_id: WID,
+    status: "active",
+    wallet_status: "active",
+    qr_max_age_s: age,
+    qr_max_future_s: future,
+  });
+  // DB says 30 / 0; env says 600 / 600 -> the DB wins.
+  const d = setup({ key_for_verify: keyWith(30, 0) }, { QR_MAX_AGE_S: "600", QR_MAX_FUTURE_S: "600" });
+  expectDecline(await d.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 31 }) }), "EXPIRED", "db age");
+  expectDecline(await d.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S + 1 }) }), "EXPIRED", "db future");
+  assertMatch((await d.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 30 }) })).body, { status: "APPROVED" }, "db age edge");
+  assertMatch((await d.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S }) })).body, { status: "APPROVED" }, "db future edge");
+  // DB values larger than the defaults are honoured too.
+  const wide = setup({ key_for_verify: keyWith(600, 120) });
+  assertMatch((await wide.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 600 }) })).body, { status: "APPROVED" }, "db 600");
+  assertMatch((await wide.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S + 120 }) })).body, { status: "APPROVED" }, "db +120");
+  expectDecline(await wide.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 601 }) }), "EXPIRED", "db 601");
+  // Unusable DB values (null / string / negative / float) fall back to env, then to the defaults.
+  for (const bad of [null, "30", -1, 1.5, undefined]) {
+    const e = setup({ key_for_verify: keyWith(bad, bad) }, { QR_MAX_AGE_S: "30" });
+    expectDecline(await e.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 31 }) }), "EXPIRED", `fallback env ${bad}`);
+    expectDecline(await e.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S + 61 }) }), "EXPIRED", `fallback default future ${bad}`);
+    assertMatch((await e.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S + 60 }) })).body, { status: "APPROVED" }, `default future edge ${bad}`);
+  }
+});
+
+Deno.test("redeem: every QR window the DB returns is honoured; a rejected DB value is logged", async () => {
+  const keyWith = (age: unknown, future: unknown) => () => ({
+    ok: true,
+    public_key_b64: payerKey.publicB64,
+    wallet_id: WID,
+    status: "active",
+    wallet_status: "active",
+    qr_max_age_s: age,
+    qr_max_future_s: future,
+  });
+  // SQL cfg_int_or_null returns at most 6 digits, the edge bound: same limit in both places.
+  assertEquals(MAX_QR_WINDOW_S, 999_999);
+  const sql = await Deno.readTextFile(new URL("../../migrations/202611050002_wallet_functions.sql", import.meta.url));
+  const fn = sql.slice(sql.indexOf("create function wallet_private.cfg_int_or_null"));
+  assert(fn.slice(0, 600).includes(`'^[0-9]{1,${String(MAX_QR_WINDOW_S).length}}$'`), "SQL bound matches MAX_QR_WINDOW_S");
+  // The largest value is used, no fallback, no warning.
+  logs.length = 0;
+  const max = setup({ key_for_verify: keyWith(MAX_QR_WINDOW_S, 60) }, { QR_MAX_AGE_S: "30" });
+  assertMatch((await max.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - MAX_QR_WINDOW_S }) })).body, { status: "APPROVED" });
+  assert(!logs.some((l) => l.includes("qr_window_config_fallback")), "no warning for a usable value");
+  // A value beyond the bound (an older SQL) falls back, and says so.
+  logs.length = 0;
+  const big = setup({ key_for_verify: keyWith(1_000_000, 60) }, { QR_MAX_AGE_S: "30" });
+  expectDecline(await big.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 31 }) }), "EXPIRED", "fallback to env 30");
+  assert(logs.some((l) => l.includes('"event":"qr_window_config_fallback"') && l.includes('"key":"qr_max_age_s"') && l.includes('"reason":"out_of_range"')), "out of range logged");
+  // null (missing / unusable app_config row) is a fallback too, and logged.
+  logs.length = 0;
+  const nul = setup({ key_for_verify: keyWith(null, 60) });
+  expectDecline(await nul.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 181 }) }), "EXPIRED", "fallback default");
+  assert(logs.some((l) => l.includes('"event":"qr_window_config_fallback"') && l.includes('"reason":"missing_or_invalid"')), "null logged");
+  // A response without the keys at all (no window from the DB) does not warn.
+  logs.length = 0;
+  const absent = setup();
+  assertMatch((await absent.call("POST", "/payments/redeem", { body: await redeemBody() })).body, { status: "APPROVED" });
+  assert(!logs.some((l) => l.includes("qr_window_config_fallback")), "absent keys do not warn");
+});
+
+Deno.test("redeem: a late retry of a committed redeem gets the original approval, not EXPIRED", async () => {
+  const original = { ok: true, found: true, status: "APPROVED", payment_id: PAY, amount: 450, balance: 550, replay: true };
+  const { call, db } = setup({ find_replay: () => original });
+  const r = await call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 190 }) });
+  assertEquals(r.status, 200);
+  assertEquals(r.body, { status: "APPROVED", payment_id: PAY, amount: 450, balance: 550, replay: true, message: "Already paid ✓", ok: true });
+  assertEquals(db.called("find_replay")[0].args, { p_till: TILL, p_user: USER, p_kid: KID, p_ctr: 5, p_order_id: "order-1", p_amount: 450 });
+  assertEquals(db.called("redeem").length, 0, "no new debit attempt");
+  assertEquals(db.called("log_decline").length, 0, "an approval is not a decline");
+  // Also for a QR from the future beyond the window.
+  assertMatch((await call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S + 61 }) })).body, { status: "APPROVED", replay: true });
+});
+
+Deno.test("redeem: a retry after the wallet was frozen / key revoked gets the original approval", async () => {
+  const original = { ok: true, found: true, status: "APPROVED", payment_id: PAY, amount: 450, balance: 550, replay: true };
+  for (const [name, key] of [
+    ["frozen wallet", { status: "revoked", wallet_status: "frozen" }],
+    ["revoked key", { status: "revoked", wallet_status: "active" }],
+  ] as const) {
+    const { call, db } = setup({
+      key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, ...key }),
+      find_replay: () => original,
+    });
+    const r = await call("POST", "/payments/redeem", { body: await redeemBody() });
+    assertMatch(r.body, { ok: true, status: "APPROVED", payment_id: PAY, replay: true }, name);
+    assertEquals(db.called("find_replay").length, 1, name);
+    assertEquals(db.called("redeem").length, 0, name);
+  }
+});
+
+Deno.test("redeem: replay lookup finds nothing -> EXPIRED / WALLET_FROZEN; reversed -> ALREADY_REVERSED", async () => {
+  let s = setup();
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 181 }) }), "EXPIRED");
+  assertEquals(s.db.called("find_replay").length, 1);
+  s = setup({ key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "active", wallet_status: "frozen" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 181 }) }), "WALLET_FROZEN", "frozen wins over expired");
+  s = setup({ find_replay: () => ({ ok: true, found: true, status: "REVERSED" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 181 }) }), "ALREADY_REVERSED");
+  assertEquals(s.db.called("log_decline").map((c) => c.args.p_code), ["ALREADY_REVERSED"]);
+  // An unexpected lookup result is treated as "nothing found".
+  s = setup({ find_replay: () => ({ ok: false, code: "BAD_REQUEST" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 181 }) }), "EXPIRED", "lookup not ok");
+  // A thrown lookup error is a 500 like any DB failure (the till shows "payment not taken").
+  s = setup({
+    find_replay: () => {
+      throw new Error("connection refused");
+    },
+  });
+  assertEquals((await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 181 }) })).status, 500);
+});
+
+Deno.test("redeem: a stale replay whose order_total changed is AMOUNT_MISMATCH, never 'Already paid'", async () => {
+  // Response lost, cashier adds items (order id unchanged, total 450 -> 999), rescans the old QR
+  // after the window: it must not read as paid. Same answer as inside the window.
+  const original = { ok: true, found: true, status: "APPROVED", payment_id: PAY, amount: 450, balance: 50, replay: true };
+  for (const [name, ts, key] of [
+    ["expired", NOW_S - 1000, undefined],
+    ["future", NOW_S + 61, undefined],
+    ["frozen", NOW_S - 2, { status: "revoked", wallet_status: "frozen" }],
+  ] as const) {
+    const { call, db } = setup({
+      find_replay: () => original,
+      ...(key ? { key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, ...key }) } : {}),
+    });
+    expectDecline(await call("POST", "/payments/redeem", { body: await redeemBody({ ts }, { order_total: 999 }) }), "AMOUNT_MISMATCH", name);
+    assertEquals(db.called("find_replay")[0].args.p_amount, 450, `${name}: the signed amount is sent`);
+    assertEquals(db.called("log_decline").map((c) => c.args.p_code), ["AMOUNT_MISMATCH"], name);
+    assertEquals(db.called("redeem").length, 0, name);
+  }
+  // Inside the window the same rescan was already AMOUNT_MISMATCH.
+  const fresh = setup({ find_replay: () => original });
+  expectDecline(await fresh.call("POST", "/payments/redeem", { body: await redeemBody({}, { order_total: 999 }) }), "AMOUNT_MISMATCH", "fresh");
+  // A refunded payment with a changed total: AMOUNT_MISMATCH too (the amount check comes first, as in the window).
+  const rev = setup({ find_replay: () => ({ ok: true, found: true, status: "REVERSED" }) });
+  expectDecline(await rev.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 1000 }, { order_total: 999 }) }), "AMOUNT_MISMATCH", "reversed");
+  // Nothing found: the contract order applies (EXPIRED before AMOUNT_MISMATCH).
+  const none = setup();
+  expectDecline(await none.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 1000 }, { order_total: 999 }) }), "EXPIRED", "not found");
+});
+
+Deno.test("redeem: a stale replay is only 'Already paid' for the signed amount", async () => {
+  // find_replay: same kid/ctr/till/order stored with another amount -> CODE_USED.
+  let s = setup({ find_replay: () => ({ ok: true, found: true, status: "CODE_USED" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 1000 }) }), "CODE_USED");
+  assertEquals(s.db.called("log_decline").map((c) => c.args.p_code), ["CODE_USED"]);
+  // Defence in depth: an APPROVED lookup whose amount is not the signed amount is never replayed.
+  logs.length = 0;
+  s = setup({ find_replay: () => ({ ok: true, found: true, status: "APPROVED", payment_id: PAY, amount: 10, balance: 50, replay: true }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 1000 }) }), "CODE_USED", "stored 10, signed 450");
+  assert(logs.some((l) => l.includes('"event":"find_replay_amount_mismatch"')), "logged");
+  // An unknown lookup status is treated as nothing found.
+  s = setup({ find_replay: () => ({ ok: true, found: true, status: "WHAT" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 1000 }) }), "EXPIRED", "unknown status");
+});
+
+Deno.test("redeem: WALLET_FROZEN from SQL (freeze after key_for_verify) still replays a committed payment", async () => {
+  const original = { ok: true, found: true, status: "APPROVED", payment_id: PAY, amount: 450, balance: 550, replay: true };
+  const sqlFrozen = () => ({ ok: false, status: "DECLINED", code: "WALLET_FROZEN" });
+  let s = setup({ redeem: sqlFrozen, find_replay: () => original });
+  const r = await s.call("POST", "/payments/redeem", { body: await redeemBody() });
+  assertEquals(r.body, { status: "APPROVED", payment_id: PAY, amount: 450, balance: 550, replay: true, message: "Already paid ✓", ok: true });
+  assertEquals(s.db.calls.map((c) => c.name), ["flags_for", "till_context", "key_for_verify", "redeem", "find_replay"]);
+  assertEquals(s.db.called("find_replay")[0].args, { p_till: TILL, p_user: USER, p_kid: KID, p_ctr: 5, p_order_id: "order-1", p_amount: 450 });
+  // Nothing committed: WALLET_FROZEN as before; SQL already logged it, so the edge logs nothing.
+  s = setup({ redeem: sqlFrozen });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody() }), "WALLET_FROZEN", "nothing found");
+  assertEquals(s.db.called("find_replay").length, 1);
+  assertEquals(s.db.called("log_decline").length, 0, "SQL logged it");
+  // A refunded payment -> ALREADY_REVERSED; a stored other amount -> CODE_USED.
+  s = setup({ redeem: sqlFrozen, find_replay: () => ({ ok: true, found: true, status: "REVERSED" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody() }), "ALREADY_REVERSED");
+  s = setup({ redeem: sqlFrozen, find_replay: () => ({ ok: true, found: true, status: "CODE_USED" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody() }), "CODE_USED");
+  assertEquals(s.db.called("log_decline").length, 0);
+  // Other SQL declines do not trigger the lookup.
+  for (const code of ["INSUFFICIENT_BALANCE", "EVENT_CLOSED", "CODE_USED", "WRONG_EVENT"]) {
+    s = setup({ redeem: () => ({ ok: false, status: "DECLINED", code }), find_replay: () => original });
+    expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody() }), code);
+    assertEquals(s.db.called("find_replay").length, 0, code);
+  }
+});
+
+Deno.test("redeem: the replay lookup runs only for a signature-valid stale QR with a valid order_id", async () => {
+  // Fresh + active: straight to redeem, no lookup.
+  let s = setup();
+  assertMatch((await s.call("POST", "/payments/redeem", { body: await redeemBody() })).body, { status: "APPROVED", replay: false });
+  assertEquals(s.db.called("find_replay").length, 0, "fresh QR");
+  // Forged signature on a stale QR: BAD_SIGNATURE, no lookup (cannot probe for payments).
+  s = setup({ find_replay: () => ({ ok: true, found: true, status: "APPROVED", payment_id: PAY, amount: 450, balance: 550, replay: true }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 500 }, {}, strangerKey) }), "BAD_SIGNATURE");
+  assertEquals(s.db.called("find_replay").length, 0, "forged");
+  // Unknown kid: WALLET_FROZEN, nothing to verify, no lookup.
+  s = setup({ key_for_verify: () => ({ ok: false, code: "WALLET_FROZEN" }), find_replay: () => ({ ok: true, found: true, status: "REVERSED" }) });
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 500 }) }), "WALLET_FROZEN");
+  assertEquals(s.db.called("find_replay").length, 0, "unknown kid");
+  // Malformed order_id on a stale QR: no lookup (no payment can have it), plain EXPIRED.
+  s = setup();
+  expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ ts: NOW_S - 500 }, { order_id: "bad id" }) }), "EXPIRED");
+  assertEquals(s.db.called("find_replay").length, 0, "bad order id");
+});
+
+Deno.test("redeem: every edge-level decline is recorded with wallet_svc_log_decline(till, code)", async () => {
+  const qr = (await redeemBody()).qr;
+  const cases: [string, Record<string, unknown>, H, string][] = [
+    ["BAD_QR", { qr: "RVR1:nope", order_total: 450, order_id: "o1" }, {}, "BAD_QR"],
+    ["BAD_SIGNATURE", await redeemBody({}, {}, strangerKey), {}, "BAD_SIGNATURE"],
+    ["EXPIRED", await redeemBody({ ts: NOW_S - 181 }), {}, "EXPIRED"],
+    ["AMOUNT_MISMATCH", { qr, order_total: 451, order_id: "o1" }, {}, "AMOUNT_MISMATCH"],
+    ["WALLET_FROZEN (no key)", await redeemBody(), { key_for_verify: () => ({ ok: false, code: "WALLET_FROZEN" }) }, "WALLET_FROZEN"],
+    [
+      "WALLET_FROZEN (revoked)",
+      await redeemBody(),
+      { key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "revoked", wallet_status: "active" }) },
+      "WALLET_FROZEN",
+    ],
+    ["WRONG_EVENT (eid overflow)", await redeemBody({ eid: 2 ** 31 }), {}, "WRONG_EVENT"],
+  ];
+  for (const [name, body, handlers, code] of cases) {
+    const { call, db } = setup(handlers);
+    expectDecline(await call("POST", "/payments/redeem", { body }), code, name);
+    assertEquals(db.called("log_decline").map((c) => c.args), [{ p_till: TILL, p_code: code }], name);
+  }
+  // SQL-stage declines are already in decline_log (redeem_decline); the edge does not log them again.
+  const { call, db } = setup({ redeem: () => ({ ok: false, status: "DECLINED", code: "INSUFFICIENT_BALANCE" }) });
+  expectDecline(await call("POST", "/payments/redeem", { body: await redeemBody() }), "INSUFFICIENT_BALANCE");
+  assertEquals(db.called("log_decline").length, 0);
+  // Approvals and 400s are not declines.
+  const a = setup();
+  await a.call("POST", "/payments/redeem", { body: await redeemBody() });
+  await a.call("POST", "/payments/redeem", { body: { qr, order_total: 450, order_id: "bad id" } });
+  assertEquals(a.db.called("log_decline").length, 0);
+});
+
+Deno.test("redeem: a failing decline log never changes the decline response", async () => {
+  logs.length = 0;
+  for (
+    const handler of [
+      () => {
+        throw new Error("db down");
+      },
+      () => ({ ok: false, code: "NOT_FOUND" }),
+      () => null,
+    ]
+  ) {
+    const { call } = setup({ log_decline: handler });
+    expectDecline(await call("POST", "/payments/redeem", { body: await redeemBody({}, {}, strangerKey) }), "BAD_SIGNATURE");
+  }
+  assert(logs.some((l) => l.includes('"event":"log_decline_failed"')), "failure logged");
+  assert(logs.some((l) => l.includes('"event":"log_decline_rejected"')), "rejection logged");
+  for (const l of logs) assert(!l.includes("RVR1:") && !l.includes("db down"), `log line: ${l}`);
 });
 
 // ---------------------------------------------------------------------------------------------

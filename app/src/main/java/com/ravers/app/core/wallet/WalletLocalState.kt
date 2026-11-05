@@ -92,6 +92,21 @@ class WalletLocalState(private val kv: WalletKv) {
         }) { "wallet: registration not persisted" }
     }
 
+    /**
+     * Base64 of the payer public key THIS user generated on this device. The Keystore alias is
+     * device-wide, so the key present may belong to another account signed in on the same phone;
+     * only a key this user generated or registered is ever deleted on this user's behalf.
+     */
+    val generatedPublicKey: String? get() = kv.getString(K_KEY_GENERATED)
+
+    fun setGeneratedKey(publicKeyB64: String?) {
+        kv.edit(sync = true) { putString(K_KEY_GENERATED, publicKeyB64) }
+    }
+
+    /** True when [publicKeyB64] is a key this user generated or registered. */
+    fun ownsKey(publicKeyB64: String?): Boolean =
+        publicKeyB64 != null && (publicKeyB64 == generatedPublicKey || publicKeyB64 == registeredPublicKey)
+
     /** Forgets the registered key (invalidated, revoked or replaced). The counter is kept. */
     fun clearRegistration() {
         kv.edit(sync = true) {
@@ -151,10 +166,14 @@ class WalletLocalState(private val kv: WalletKv) {
      * Drops pending entries that the server history now shows, or that can no longer be redeemed.
      * Returns the entries removed. See [PendingReconciler] for the matching rule.
      */
-    fun reconcile(history: List<HistoryItem>, serverNowSeconds: Long?): List<PendingPayment> {
+    fun reconcile(
+        history: List<HistoryItem>,
+        serverNowSeconds: Long?,
+        window: PendingReconciler.Window = PendingReconciler.Window.DEFAULT,
+    ): List<PendingPayment> {
         val current = pending
         if (current.isEmpty()) return emptyList()
-        val (keep, removed) = PendingReconciler.reconcile(current, history, serverNowSeconds)
+        val (keep, removed) = PendingReconciler.reconcile(current, history, serverNowSeconds, window)
         if (removed.isNotEmpty()) savePending(keep)
         return removed
     }
@@ -163,6 +182,7 @@ class WalletLocalState(private val kv: WalletKv) {
         private const val K_WID = "wid"
         private const val K_KID = "kid"
         private const val K_KEY_PUB = "kid_public_key"
+        private const val K_KEY_GENERATED = "generated_public_key"
         private const val K_CTR = "ctr"
         private const val K_WALLET = "wallet_json"
         private const val K_PENDING = "pending"
@@ -177,14 +197,16 @@ class WalletLocalState(private val kv: WalletKv) {
 /**
  * Matches pending local payments against GET /wallet history.
  *
- * The history rows carry the payment id but **not (kid, ctr)** (get_wallet in
- * 202611050002_wallet_functions.sql), so an exact (kid, ctr) match is impossible on the client.
- * The heuristic, chosen so it can only err towards removing a pending row early:
- * - a `payment` row matches a pending entry when eid and amount are equal and its `at` lies in
- *   `[ts - QR_MAX_FUTURE_S, ts + QR_MAX_AGE_S + SLACK_S]`, the only window in which the till can
- *   accept that QR; each history row matches at most one pending entry (oldest ctr first, earliest row first);
- * - an unmatched entry is dropped once server time is past `ts + QR_MAX_AGE_S + SLACK_S`: the QR
- *   can no longer be redeemed, so it was never charged.
+ * - **Exact:** a `payment` row that carries (kid, ctr) (CONTRACT section 6) matches only the pending
+ *   entry with the same (kid, ctr). A payment from another of the wallet's keys, or another QR from
+ *   this key, never clears this device's entry.
+ * - **Fallback heuristic**, only for `payment` rows without (kid, ctr) (servers before section 6):
+ *   eid and amount equal and `at` within `[ts - maxFuture, ts + maxAge + SLACK_S]`, the only
+ *   window in which the till can accept that QR; each row matches at most one entry (oldest ctr
+ *   first, earliest row first). It can only err towards removing a pending entry early.
+ * - **Expiry:** an unmatched entry is dropped once server time is past `ts + maxAge + SLACK_S`: the
+ *   QR can no longer be redeemed, so it was never charged.
+ *
  * The server balance is always authoritative; pending entries only adjust what is displayed.
  */
 object PendingReconciler {
@@ -193,22 +215,50 @@ object PendingReconciler {
     const val QR_MAX_FUTURE_S = 60L
     const val SLACK_S = 60L
 
+    /**
+     * The QR acceptance window. Values the server reports are only ever used to widen the
+     * defaults: a longer window keeps an unredeemed entry pending longer, the safe direction.
+     */
+    data class Window(val maxAgeS: Long = QR_MAX_AGE_S, val maxFutureS: Long = QR_MAX_FUTURE_S) {
+        companion object {
+            val DEFAULT = Window()
+
+            fun from(maxAgeS: Long?, maxFutureS: Long?) = Window(
+                maxAgeS = maxOf(QR_MAX_AGE_S, maxAgeS?.takeIf { it in 0..MAX_WINDOW_S } ?: 0L),
+                maxFutureS = maxOf(QR_MAX_FUTURE_S, maxFutureS?.takeIf { it in 0..MAX_WINDOW_S } ?: 0L),
+            )
+
+            fun of(snapshot: WalletSnapshot) = from(snapshot.qrMaxAgeS, snapshot.qrMaxFutureS)
+
+            /** Ignore absurd config values (one day). */
+            private const val MAX_WINDOW_S = 86_400L
+        }
+    }
+
     fun reconcile(
         pending: List<PendingPayment>,
         history: List<HistoryItem>,
         serverNowSeconds: Long?,
+        window: Window = Window.DEFAULT,
     ): Pair<List<PendingPayment>, List<PendingPayment>> {
-        val payments = history
-            .filter { it.type == "payment" }
+        val payments = history.filter { it.type == "payment" }
+        val exact = payments.mapNotNull { h -> if (h.kid != null && h.ctr != null) h.kid to h.ctr else null }.toSet()
+        // Heuristic candidates: only rows without (kid, ctr).
+        val legacy = payments
+            .filter { it.kid == null || it.ctr == null }
             .mapNotNull { h -> parseEpochSeconds(h.at)?.let { h to it } }
             .sortedBy { it.second }
         val used = mutableSetOf<String>()
         val keep = mutableListOf<PendingPayment>()
         val removed = mutableListOf<PendingPayment>()
         for (p in pending.sortedWith(compareBy({ it.kid }, { it.ctr }))) {
-            val lo = p.ts - QR_MAX_FUTURE_S
-            val hi = p.ts + QR_MAX_AGE_S + SLACK_S
-            val match = payments.firstOrNull { (h, at) ->
+            if ((p.kid to p.ctr) in exact) {
+                removed += p
+                continue
+            }
+            val lo = p.ts - window.maxFutureS
+            val hi = p.ts + window.maxAgeS + SLACK_S
+            val match = legacy.firstOrNull { (h, at) ->
                 h.id !in used && h.eid == p.eid && h.amount == p.amount && at in lo..hi
             }
             when {

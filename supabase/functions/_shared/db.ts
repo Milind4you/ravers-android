@@ -55,12 +55,26 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
   close_event: [["p_user", "uuid"], ["p_eid", "int"], ["p_force", "boolean"]],
   settlement: [["p_user", "uuid"], ["p_eid", "int"]],
   key_for_verify: [["p_kid", "bigint"]],
+  find_replay: [
+    ["p_till", "uuid"],
+    ["p_user", "uuid"],
+    ["p_kid", "bigint"],
+    ["p_ctr", "bigint"],
+    ["p_order_id", "text"],
+    ["p_amount", "bigint"],
+  ],
+  log_decline: [["p_till", "uuid"], ["p_code", "text"]],
   flags_for: [["p_user", "uuid"]],
 };
 
+/** Postgres int4 range: an `int` argument outside it would make the SQL call fail (22003). */
+export const PG_INT4_MIN = -2147483648;
+export const PG_INT4_MAX = 2147483647;
+
 /**
  * Validates an RPC call against RPC_SIGNATURES: known function, exactly the declared argument
- * names, and values of the right JS type (or null). Throws Error on any mismatch.
+ * names, and values of the right JS type (or null). `int` values must also fit int4, so no route
+ * can turn an out-of-range number into a Postgres error. Throws Error on any mismatch.
  */
 export function checkRpcArgs(name: string, args: Record<string, unknown>): ReadonlyArray<readonly [string, PgType]> {
   const sig = Object.hasOwn(RPC_SIGNATURES, name) ? RPC_SIGNATURES[name] : undefined;
@@ -71,7 +85,9 @@ export function checkRpcArgs(name: string, args: Record<string, unknown>): Reado
   for (const [n, t] of sig) {
     const v = args[n];
     if (v === null) continue;
-    const okType = t === "int" || t === "bigint"
+    const okType = t === "int"
+      ? typeof v === "number" && Number.isSafeInteger(v) && v >= PG_INT4_MIN && v <= PG_INT4_MAX
+      : t === "bigint"
       ? typeof v === "number" && Number.isSafeInteger(v)
       : t === "boolean"
       ? typeof v === "boolean"

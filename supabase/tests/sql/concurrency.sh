@@ -145,6 +145,72 @@ check "(d) credited once per round (balance 1500)" 1500 "$(bal_of "$WID_D")"
 check "(d) reuse alerts written" 3 "$("${QV[@]}" -c "select count(*) from wallet.alerts where kind = 'topup_payment_reused' and detail->>'gateway_payment_id' like 'conc_d_pay_same_%'")"
 check "(d) no drift, ledger balanced" "" "$("${QV[@]}" -c "select tst.check_ledger()" 2>&1)"
 
+# ---------------------------------------------------------------- (e) two cashiers race to register one NEW device_id
+# Without the per-device lock both would see "no such device" and the loser's upsert would silently
+# overwrite the winner's till (the takeover the guard forbids).
+CASH_E1=000000c0-0000-4000-8000-0000000000e1
+CASH_E2=000000c0-0000-4000-8000-0000000000e2
+"${Q[@]}" -c "
+do \$\$
+declare v uuid;
+begin
+    select id into v from wallet.vendors where name = 'Conc Bar';
+    perform tst.mk_user('$CASH_E1', 'conc-e1@test');
+    perform tst.mk_user('$CASH_E2', 'conc-e2@test');
+    perform tst.mk_staff('$CASH_E1', $EID, 'staff', null, v);
+    perform tst.mk_staff('$CASH_E2', $EID, 'staff', null, v);
+end
+\$\$" > "$OUT/e_setup.txt" 2>&1 || bad "(e) setup" "$(cat "$OUT/e_setup.txt")"
+VEND_E="$("${QV[@]}" -c "select id from wallet.vendors where name = 'Conc Bar'")"
+for round in 1 2 3 4 5; do
+    GO="$("${QV[@]}" -c "select (clock_timestamp() + interval '1 second')::text")"
+    for u in "$CASH_E1" "$CASH_E2"; do
+        "${QV[@]}" \
+            -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
+            -c "set role service_role" \
+            -c "select public.wallet_svc_register_till('$u', $EID, '$VEND_E', 'conc-race-$round', tst.pubkey('race-$u'))" \
+            > "$OUT/e_${round}_${u}.txt" 2>&1 &
+    done
+    wait
+done
+check "(e) same new device from two cashiers x5: 5 registered" 5 "$(count e '"ok": true')"
+check "(e) same new device from two cashiers x5: 5 TILL_NOT_AUTHORISED" 5 "$(count e 'TILL_NOT_AUTHORISED')"
+check "(e) no SQL errors (no unique_violation)" 0 "$(count e 'ERROR')"
+check "(e) each device keeps its winner's key" 5 \
+    "$("${QV[@]}" -c "select count(*) from wallet.tills where device_id like 'conc-race-%' and public_key = tst.pubkey('race-' || registered_by::text)")"
+
+# ---------------------------------------------------------------- (f) 11 parallel declines at one till
+# Each decline counts the till's declines this minute. Unserialised, concurrent transactions do not
+# see each other's rows, so none may count > 10 and the till_decline_burst alert is missed.
+"${Q[@]}" -c "
+do \$\$
+declare v uuid; i int;
+begin
+    select id into v from wallet.vendors where name = 'Conc Bar';
+    for i in 1..3 loop
+        perform tst.mk_till('$STAFF', $EID, v, 'conc-burst-' || i);
+    end loop;
+end
+\$\$" > "$OUT/f_setup.txt" 2>&1 || bad "(f) setup" "$(cat "$OUT/f_setup.txt")"
+for round in 1 2 3; do
+    TILL_F="$("${QV[@]}" -c "select id from wallet.tills where device_id = 'conc-burst-$round'")"
+    # Keep each round inside one clock minute (the alert window).
+    "${QV[@]}" -c "select pg_sleep(case when extract(second from clock_timestamp()) >= 55 then 61 - extract(second from clock_timestamp()) else 0 end)" > /dev/null
+    GO="$("${QV[@]}" -c "select (clock_timestamp() + interval '1 second')::text")"
+    for i in $(seq 1 11); do
+        "${QV[@]}" \
+            -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
+            -c "set role service_role" \
+            -c "select public.wallet_svc_log_decline('$TILL_F', 'BAD_SIGNATURE')" \
+            > "$OUT/f_${round}_$i.txt" 2>&1 &
+    done
+    wait
+done
+check "(f) 3 x 11 parallel declines: all logged" 33 "$(count f '"ok": true')"
+check "(f) no SQL errors" 0 "$(count f 'ERROR')"
+check "(f) exactly one burst alert per till" "1,1,1" \
+    "$("${QV[@]}" -c "select string_agg(n::text, ',') from (select (select count(*) from wallet.alerts a where a.kind = 'till_decline_burst' and a.subject = t.id::text) as n from wallet.tills t where t.device_id like 'conc-burst-%' order by t.device_id) x")"
+
 # ---------------------------------------------------------------- commit-time ledger checks
 out="$("${Q[@]}" -c "
 do \$\$

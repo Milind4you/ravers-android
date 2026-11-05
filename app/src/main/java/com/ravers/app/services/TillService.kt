@@ -83,10 +83,19 @@ class TillService(
     ),
     /** Keystore signing is blocking IPC: keep it off the main thread. */
     private val signContext: CoroutineContext = Dispatchers.IO,
+    /**
+     * Called with each reply's HTTP `Date` (server epoch ms). [outOfSync] is true when the server
+     * rejected this till's `x-till-ts` as outside its ±300 s window; the owner then resyncs the
+     * till clock (and should also sync whenever it has no anchor, e.g. after a reboot).
+     */
+    private val onServerTime: (serverMs: Long, outOfSync: Boolean) -> Unit = { _, _ -> },
 ) : TillServicing {
 
-    override suspend fun register(request: TillRegisterRequest): WalletResult<TillRegisterResponse> =
-        client.call("POST", "/tills/register", TillRegisterResponse.serializer(), body = FunctionsClient.encode(TillRegisterRequest.serializer(), request))
+    override suspend fun register(request: TillRegisterRequest): WalletResult<TillRegisterResponse> {
+        val raw = client.send("POST", "/tills/register", body = FunctionsClient.encode(TillRegisterRequest.serializer(), request))
+        (raw as? FunctionsClient.Raw.Response)?.serverDateMs?.let { onServerTime(it, false) }
+        return FunctionsClient.map(raw, TillRegisterResponse.serializer())
+    }
 
     override suspend fun sync(): WalletResult<TillSyncResponse> = signed("GET", "/tills/sync", TillSyncResponse.serializer())
 
@@ -95,10 +104,13 @@ class TillService(
         val till = tillId() ?: return RedeemOutcome.Failure(FailureKind.Auth, "till not registered")
         val path = "/payments/redeem"
         val body = FunctionsClient.encode(RedeemRequest.serializer(), RedeemRequest(qr, orderTotal, orderId))
-        val ts = nowSeconds()
-        val headers = withContext(signContext) { TillRequestSigning.sign(signer, till, "POST", path, ts, body) }
-        val raw = client.send("POST", path, body = body, headers = headers, callTimeoutMs = PinnedHttp.REDEEM_CALL_TIMEOUT_MS)
-        val outcome = mapRedeem(raw)
+        // A clock-skew 401 is rejected before the ledger is touched, so the single retry inside
+        // signedSend can't double charge (and the same QR + order id would only replay anyway).
+        val sent = signedSend(till, "POST", path, null, body, PinnedHttp.REDEEM_CALL_TIMEOUT_MS)
+        val outcome = mapRedeem(sent.raw).let { o ->
+            val detail = sent.tillAuthDetail()
+            if (o is RedeemOutcome.Failure && o.kind == FailureKind.Auth && detail != null) o.copy(detail = detail) else o
+        }
         when (outcome) {
             is RedeemOutcome.Approved -> walletLog("redeem approved payment=${outcome.paymentId} replay=${outcome.replay} till=$till")
             is RedeemOutcome.Declined -> walletLog("redeem declined code=${outcome.code} till=$till")
@@ -145,13 +157,73 @@ class TillService(
         body: ByteArray? = null,
     ): WalletResult<T> {
         val till = tillId() ?: return WalletResult.Failure(FailureKind.Auth, "till not registered")
-        val ts = nowSeconds()
-        val headers = withContext(signContext) { TillRequestSigning.sign(signer, till, method, path, ts, body ?: ByteArray(0)) }
-        return client.call(method, path, deserializer, query = query, body = body, headers = headers)
+        val sent = signedSend(till, method, path, query, body, null)
+        val mapped = FunctionsClient.map(sent.raw, deserializer)
+        val detail = sent.tillAuthDetail()
+        return if (mapped is WalletResult.Failure && mapped.kind == FailureKind.Auth && detail != null) mapped.copy(detail = detail) else mapped
+    }
+
+    /** A sent till request: the reply and the `x-till-ts` it carried. */
+    private class Sent(val raw: FunctionsClient.Raw, val ts: Long) {
+        fun tillAuthDetail(): String? = (raw as? FunctionsClient.Raw.Response)?.let { tillAuthDetail(it.status, it.body, ts, it.serverDateMs) }
+    }
+
+    /**
+     * Signs and sends one till request. When the server rejects `x-till-ts` as out of sync, the
+     * reply's `Date` header resyncs the till clock (via [onServerTime]) and the request is signed
+     * again and re-sent once.
+     */
+    private suspend fun signedSend(till: String, method: String, path: String, query: String?, body: ByteArray?, callTimeoutMs: Long?): Sent {
+        var retried = false
+        while (true) {
+            val ts = nowSeconds()
+            val headers = withContext(signContext) { TillRequestSigning.sign(signer, till, method, path, ts, body ?: ByteArray(0)) }
+            val sent = Sent(client.send(method, path, query = query, body = body, headers = headers, callTimeoutMs = callTimeoutMs), ts)
+            val date = (sent.raw as? FunctionsClient.Raw.Response)?.serverDateMs
+            val clockRejected = sent.tillAuthDetail() == DETAIL_TILL_CLOCK
+            if (date != null) onServerTime(date, clockRejected)
+            if (clockRejected && !retried && date != null &&
+                Math.abs(nowSeconds() - Math.floorDiv(date, 1000L)) <= SIG_WINDOW_S
+            ) {
+                walletLog("till clock out of sync: resynced from Date, retrying once till=$till path=$path")
+                retried = true
+                continue
+            }
+            return sent
+        }
     }
 
     companion object {
         private val ORDER_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+        /** `x-till-ts` must be within ±300 s of server time (supabase/functions/_shared/till_sig.ts). */
+        const val SIG_WINDOW_S = 300L
+
+        /** [WalletResult.Failure.detail] / [RedeemOutcome.Failure.detail] for a 401 caused by the till clock. */
+        const val DETAIL_TILL_CLOCK = "TILL_CLOCK"
+
+        /** ... for a 401 caused by a till signature the server can't verify (till key changed): register again. */
+        const val DETAIL_TILL_SIGNATURE = "TILL_SIGNATURE"
+
+        /**
+         * Tells a till-specific 401 apart from a missing / expired user JWT. till_sig.ts answers
+         * `{code:UNAUTHENTICATED, message:"Till clock out of sync" | "Bad till signature"}`; a
+         * `Date` more than [SIG_WINDOW_S] away from the ts we signed also means clock skew.
+         * Returns null for any other reply.
+         */
+        fun tillAuthDetail(status: Int, body: String, sentTs: Long, serverDateMs: Long?): String? {
+            if (status != 401) return null
+            val obj = FunctionsClient.parseObject(body)
+            val code = obj?.let { with(FunctionsClient) { it.string("code") } }
+            if (code != null && code != "UNAUTHENTICATED") return null
+            val message = obj?.let { with(FunctionsClient) { it.string("message") } }
+            return when {
+                message == "Till clock out of sync" -> DETAIL_TILL_CLOCK
+                serverDateMs != null && Math.abs(Math.floorDiv(serverDateMs, 1000L) - sentTs) > SIG_WINDOW_S -> DETAIL_TILL_CLOCK
+                message == "Bad till signature" -> DETAIL_TILL_SIGNATURE
+                else -> null
+            }
+        }
 
         fun isValidOrderId(orderId: String): Boolean = ORDER_ID.matches(orderId)
 

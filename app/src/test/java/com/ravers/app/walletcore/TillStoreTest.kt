@@ -21,6 +21,7 @@ import com.ravers.app.core.wallet.TillRegisterRequest
 import com.ravers.app.core.wallet.TillRegisterResponse
 import com.ravers.app.core.wallet.TillSyncResponse
 import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.features.till.OrderCheck
 import com.ravers.app.features.till.OrderMath
 import com.ravers.app.features.till.RedeemState
 import com.ravers.app.features.till.TillMessages
@@ -47,13 +48,19 @@ class FakeTillService : TillServicing {
     val redeems = mutableListOf<Redeem>()
     val outcomes = ArrayDeque<RedeemOutcome>()
     var registered: TillRegisterRequest? = null
+    val registerRequests = mutableListOf<TillRegisterRequest>()
+    var registerResult: (TillRegisterRequest) -> WalletResult<TillRegisterResponse> = {
+        WalletResult.Approved(TillRegisterResponse(tillId = TILL, serverTimeMs = 1_793_000_000_000))
+    }
+    var recentPayments = listOf(TillPayment("p1", "o_x", 600, "2026-11-05T21:00:00+00:00", "posted"))
     val menu = listOf(MenuItem("beer", "Beer", 300), MenuItem("water", "Water", 50))
     var refundResult: WalletResult<RefundResponse> = WalletResult.Approved(RefundResponse(paymentId = "p1", status = "reversed", balance = 900))
     var paymentsLoads = 0
 
     override suspend fun register(request: TillRegisterRequest): WalletResult<TillRegisterResponse> {
         registered = request
-        return WalletResult.Approved(TillRegisterResponse(tillId = TILL, serverTimeMs = 1_793_000_000_000))
+        registerRequests += request
+        return registerResult(request)
     }
 
     override suspend fun sync(): WalletResult<TillSyncResponse> = WalletResult.Approved(
@@ -72,7 +79,7 @@ class FakeTillService : TillServicing {
     }
 
     override suspend fun payments(limit: Int) = WalletResult.Approved(
-        TillPaymentsResponse(payments = listOf(TillPayment("p1", "o_x", 600, "2026-11-05T21:00:00+00:00", "posted"))),
+        TillPaymentsResponse(payments = recentPayments),
     ).also { paymentsLoads++ }
 
     override suspend fun refund(paymentId: String, supervisorPin: String, reason: String) = refundResult
@@ -98,12 +105,15 @@ class TillStoreTest {
     private val deviceKv = FakeKv()
     private val userKv = FakeKv()
     private var orderSeq = 0
-    private val store = TillStore(
-        user, service, signer, TillDevice(deviceKv, userKv),
-        ServerClock(userKv, FakeClockSources(), prefix = "till.clock"),
+    private val clockSources = FakeClockSources()
+    private fun newStore(forUser: String = user, kv: FakeKv = userKv) = TillStore(
+        forUser, service, signer, TillDevice(deviceKv, kv),
+        ServerClock(kv, clockSources, prefix = "till.clock"),
         newOrderId = { "o_test_${++orderSeq}" },
+        wallClockMs = { 1_700_000_000_000 },
         io = EmptyCoroutineContext,
     )
+    private val store = newStore()
 
     private fun qr(amount: Long, ctr: Long = 1, eid: Long = 2): String {
         val payload = QrPayload(eid = eid, wid = wid, kid = 9, ctr = ctr, amt = amount, ts = 1_793_000_000)
@@ -204,6 +214,152 @@ class TillStoreTest {
         assertEquals("No connection — payment not taken", TillMessages.forOutcome(RedeemOutcome.NoConnection))
     }
 
+    // -- review findings: unresolved orders survive restarts and can't be dropped by accident ----
+
+    @Test fun aRestartedTillReusesTheUnresolvedOrderId() = runBlocking {
+        ready()
+        val id = store.orderId
+        service.outcomes += RedeemOutcome.NoConnection
+        store.redeem(qr(650, ctr = 1))
+        assertTrue(store.hasUnresolvedOrder)
+        // Process death / crash / AppSession re-created: a new TillStore over the same storage.
+        val restarted = newStore()
+        assertTrue(restarted.hasUnresolvedOrder)
+        assertEquals(id, restarted.orderId)
+        assertFalse(restarted.newOrder())
+        restarted.sync()
+        restarted.add(service.menu[0]); restarted.add(service.menu[0]); restarted.add(service.menu[1])
+        // The customer shows a fresh QR: same order id, so the server answers ORDER_ALREADY_PAID.
+        service.outcomes += RedeemOutcome.Declined("ORDER_ALREADY_PAID", null)
+        restarted.redeem(qr(650, ctr = 2))
+        assertEquals(id, service.redeems.last().orderId)
+        assertFalse(restarted.hasUnresolvedOrder)
+        assertNull(TillDevice(deviceKv, userKv).unresolvedOrder)
+        assertTrue(restarted.newOrder())
+        assertNotEquals(id, restarted.orderId)
+    }
+
+    @Test fun theUnresolvedMarkerIsCommittedBeforeSendingAndNeverHoldsTheQr() = runBlocking {
+        ready()
+        val code = qr(650)
+        service.outcomes += RedeemOutcome.NoConnection
+        store.redeem(code)
+        val marker = TillDevice(deviceKv, userKv).unresolvedOrder!!
+        assertEquals(FakeTillService.TILL, marker.tillId)
+        assertEquals(service.redeems.single().orderId, marker.orderId)
+        assertEquals(650L, marker.total)
+        assertEquals(9L, marker.kid)
+        assertEquals(1L, marker.ctr)
+        assertTrue(deviceKv.syncCommits.any { "till.unresolved_order" in it })
+        assertFalse(deviceKv.values.values.any { it.toString().contains("RVR1") })
+        assertFalse(userKv.values.values.any { it.toString().contains("RVR1") })
+    }
+
+    @Test fun aFailedCommitMeansTheRedeemIsNotSent() = runBlocking {
+        ready()
+        deviceKv.failSyncCommits = true
+        val out = store.redeem(qr(650))
+        assertEquals(RedeemOutcome.Declined(TillStore.STORAGE_ERROR, null), out)
+        assertTrue(service.redeems.isEmpty())
+        assertEquals("Couldn't save on this phone — payment not taken", (store.redeemState as RedeemState.Done).message)
+    }
+
+    @Test fun newOrderRegisterAndUnregisterRefuseWhileUnresolved() = runBlocking {
+        ready()
+        val id = store.orderId
+        service.outcomes += RedeemOutcome.Failure(FailureKind.Server, "HTTP 502", 502)
+        store.redeem(qr(650))
+        assertTrue((store.redeemState as RedeemState.Done).canRetry)
+        assertFalse(store.newOrder())
+        assertEquals(id, store.orderId)
+        assertEquals(WalletResult.Declined(TillStore.ORDER_UNRESOLVED, null), store.register(2, FakeTillService.VENDOR))
+        assertFalse(store.unregister())
+        assertTrue(store.isRegistered)
+        assertEquals(id, store.orderId)
+        // Only an explicit cashier decision drops it.
+        store.abandonUnresolvedOrder()
+        assertFalse(store.hasUnresolvedOrder)
+        assertTrue(store.newOrder())
+        assertNotEquals(id, store.orderId)
+    }
+
+    @Test fun aDeclineAfterAnUncertainAttemptKeepsTheOrderUnresolved() = runBlocking {
+        ready()
+        service.outcomes += RedeemOutcome.NoConnection
+        service.outcomes += RedeemOutcome.Declined("EXPIRED", null) // decided before the ledger
+        store.redeem(qr(650, ctr = 1))
+        store.redeem(qr(650, ctr = 2))
+        assertTrue(store.hasUnresolvedOrder)
+        assertEquals(1L, store.unresolvedOrder!!.ctr) // still the attempt in doubt
+        assertFalse(store.newOrder())
+        // INSUFFICIENT_BALANCE is decided after the order check: nothing was charged for this order.
+        service.outcomes += RedeemOutcome.Declined("INSUFFICIENT_BALANCE", null)
+        store.redeem(qr(650, ctr = 3))
+        assertFalse(store.hasUnresolvedOrder)
+    }
+
+    @Test fun aPlainDeclineLeavesNothingUnresolved() = runBlocking {
+        ready()
+        service.outcomes += RedeemOutcome.Declined("EXPIRED", null)
+        store.redeem(qr(650))
+        assertFalse(store.hasUnresolvedOrder)
+        assertNull(TillDevice(deviceKv, userKv).unresolvedOrder)
+        service.outcomes += RedeemOutcome.Failure(FailureKind.Auth, "UNAUTHENTICATED", 401)
+        store.redeem(qr(650, ctr = 2))
+        assertFalse(store.hasUnresolvedOrder) // a 401 never reaches the ledger
+    }
+
+    @Test fun checkUnresolvedOrderSettlesFromRecentPayments() = runBlocking {
+        ready()
+        service.outcomes += RedeemOutcome.NoConnection
+        store.redeem(qr(650))
+        val id = store.unresolvedOrder!!.orderId
+        assertEquals(OrderCheck.NotFound, store.checkUnresolvedOrder())
+        assertTrue(store.hasUnresolvedOrder)
+        service.recentPayments = listOf(TillPayment("p9", id, 650, "2026-11-05T21:00:00+00:00", "posted"))
+        val check = store.checkUnresolvedOrder()
+        assertEquals("p9", (check as OrderCheck.Paid).payment.paymentId)
+        assertFalse(store.hasUnresolvedOrder)
+        assertEquals(0L, store.total)
+        assertNotEquals(id, store.orderId)
+        assertEquals(OrderCheck.NothingUnresolved, store.checkUnresolvedOrder())
+    }
+
+    @Test fun anotherStaffUserOnTheSameTillPicksUpTheUnresolvedOrder() = runBlocking {
+        ready()
+        service.outcomes += RedeemOutcome.NoConnection
+        store.redeem(qr(650))
+        val id = store.unresolvedOrder!!.orderId
+        // User B signs in on the same phone: own prefs, same device storage and till row.
+        val other = newStore("9d2e3f40-5b6c-4d7e-8f90-a1b2c3d4e5f6", FakeKv())
+        assertFalse(other.isRegistered)
+        assertTrue(other.register(2, FakeTillService.VENDOR) is WalletResult.Approved)
+        assertTrue(other.hasUnresolvedOrder)
+        assertEquals(id, other.orderId)
+    }
+
+    @Test fun registerRetriesOnceWhenTheReplySyncedAnUnsyncedClock() = runBlocking {
+        val clock = ServerClock(userKv, clockSources, prefix = "till.clock")
+        var calls = 0
+        service.registerResult = {
+            calls++
+            if (calls == 1) {
+                clock.sync(1_793_000_000_000) // what TillService.onServerTime does with the Date header
+                WalletResult.Declined("BAD_REQUEST", "Proof of possession expired; sync the clock and retry", 400)
+            } else {
+                WalletResult.Approved(TillRegisterResponse(tillId = FakeTillService.TILL, serverTimeMs = 1_793_000_000_000))
+            }
+        }
+        assertTrue(store.register(2, FakeTillService.VENDOR) is WalletResult.Approved)
+        assertEquals(listOf(1_700_000_000L, 1_793_000_000L), service.registerRequests.map { it.ts })
+    }
+
+    @Test fun tillAuthFailuresHaveTheirOwnMessages() {
+        assertEquals(TillMessages.TILL_CLOCK, TillMessages.forOutcome(RedeemOutcome.Failure(FailureKind.Auth, TillService.DETAIL_TILL_CLOCK, 401)))
+        assertEquals(TillMessages.TILL_SIGNATURE, TillMessages.forOutcome(RedeemOutcome.Failure(FailureKind.Auth, TillService.DETAIL_TILL_SIGNATURE, 401)))
+        assertEquals("Sign in again to use the till", TillMessages.forOutcome(RedeemOutcome.Failure(FailureKind.Auth, "UNAUTHENTICATED", 401)))
+    }
+
     @Test fun refundsAndOrganizerTools() = runBlocking {
         ready()
         assertTrue(store.refund("p1", "", "x") is WalletResult.Declined)
@@ -278,6 +434,63 @@ class TillServiceTest {
         assertTrue(service.freeze("not-a-uuid", "r") is WalletResult.Declined)
         transport.fail()
         assertEquals(FailureKind.Network, (service.sync() as WalletResult.Failure).kind)
+    }
+
+    @Test fun clockSkew401ResyncsFromTheDateHeaderAndRetriesOnce() = runBlocking {
+        var now = 1_793_000_000L + 3_600 // wall clock an hour fast after a reboot
+        val synced = mutableListOf<Pair<Long, Boolean>>()
+        val skewed = TillService(
+            signer = signer,
+            tillId = { FakeTillService.TILL },
+            nowSeconds = { now },
+            client = FunctionsClient("https://ref.supabase.co/functions/v1/till", transport, FakeTokens),
+            signContext = EmptyCoroutineContext,
+            onServerTime = { ms, outOfSync ->
+                synced += ms to outOfSync
+                if (outOfSync) now = ms / 1000
+            },
+        )
+        transport.reply(401, """{"ok":false,"code":"UNAUTHENTICATED","message":"Till clock out of sync"}""", dateMs = 1_793_000_000_000)
+        transport.reply(200, """{"ok":true,"status":"APPROVED","payment_id":"p1","amount":450,"balance":50,"replay":false}""", dateMs = 1_793_000_001_000)
+        assertTrue(skewed.redeem("RVR1:ABC", 450, "o_1") is RedeemOutcome.Approved)
+        assertEquals(listOf("1793003600", "1793000000"), transport.requests.map { it.headers["x-till-ts"] })
+        assertEquals(transport.requests[0].body!!.toList(), transport.requests[1].body!!.toList()) // same QR + order id
+        assertEquals(listOf(1_793_000_000_000L to true, 1_793_000_001_000L to false), synced)
+    }
+
+    @Test fun clockSkewThatCantBeFixedIsNotASignInProblem() = runBlocking {
+        // No Date header and no resync: one attempt, then a till-clock failure (not "sign in again").
+        transport.reply(401, """{"ok":false,"code":"UNAUTHENTICATED","message":"Till clock out of sync"}""")
+        val out = service.sync() as WalletResult.Failure
+        assertEquals(FailureKind.Auth, out.kind)
+        assertEquals(TillService.DETAIL_TILL_CLOCK, out.detail)
+        assertEquals(1, transport.requests.size)
+        transport.reply(401, """{"ok":false,"code":"UNAUTHENTICATED","message":"Bad till signature"}""")
+        assertEquals(TillService.DETAIL_TILL_SIGNATURE, (service.redeem("RVR1:A", 1, "o") as RedeemOutcome.Failure).detail)
+        transport.reply(401, """{"ok":false,"code":"UNAUTHENTICATED","message":"Sign in required"}""")
+        assertEquals("UNAUTHENTICATED", (service.payments(5) as WalletResult.Failure).detail)
+        // A Date header far from the signed ts identifies skew even without the message.
+        assertEquals(TillService.DETAIL_TILL_CLOCK, TillService.tillAuthDetail(401, """{"ok":false,"code":"UNAUTHENTICATED"}""", 1_793_000_000, 1_792_999_000_000))
+        assertNull(TillService.tillAuthDetail(401, """{"ok":false,"code":"UNAUTHENTICATED"}""", 1_793_000_000, 1_793_000_010_000))
+        assertNull(TillService.tillAuthDetail(403, """{"ok":false,"code":"TILL_NOT_AUTHORISED"}""", 1, null))
+    }
+
+    /** CONTRACT section 6 + supabase/functions/_shared/till_sig.ts: path without query, sha256("") for no body. */
+    @Test fun bodylessRequestsSignTheEmptyHashAndTheRoutePath() = runBlocking {
+        transport.reply(200, """{"ok":true,"eid":2,"fee_bps":0,"totals":{"gross":0,"reversed":0,"net_collected":0,"fee":0,"payable":0,"payments":0},"forfeited_total":0}""")
+        transport.reply(200, """{"ok":true,"payments":[]}""")
+        service.settlement(2)
+        service.payments(7)
+        val (settle, pays) = transport.requests
+        assertNull(settle.body)
+        assertEquals("https://ref.supabase.co/functions/v1/till/events/2/settlement", settle.url)
+        val empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        for ((req, path) in listOf(settle to "/events/2/settlement", pays to "/tills/payments")) {
+            val canonical = "GET\n$path\n1793000000\n$empty"
+            assertEquals(canonical, TillRequestSigning.canonical("GET", path, 1_793_000_000, ByteArray(0)))
+            assertTrue(EcdsaP256.verify(signer.publicKeyRaw(), canonical.encodeToByteArray(), Base64.getDecoder().decode(req.headers["x-till-sig"])))
+        }
+        assertTrue(pays.url.endsWith("/tills/payments?limit=7"))
     }
 
     @Test fun missingSessionIsAnAuthFailure() = runBlocking {

@@ -79,7 +79,8 @@ class WireRequest(
     override fun toString(): String = "WireRequest($method $url)"
 }
 
-class WireResponse(val status: Int, val body: String)
+/** [dateMs]: the HTTP `Date` header (server time, 1 s resolution), when present. */
+class WireResponse(val status: Int, val body: String, val dateMs: Long? = null)
 
 fun interface WireTransport {
     /** @throws IOException on any network failure, timeout or certificate pin mismatch. */
@@ -113,7 +114,7 @@ class OkHttpTransport(private val client: () -> OkHttpClient = { PinnedHttp.clie
 
             override fun onResponse(call: Call, response: Response) {
                 val result = try {
-                    response.use { WireResponse(it.code, it.body?.string().orEmpty()) }
+                    response.use { WireResponse(it.code, it.body?.string().orEmpty(), it.headers.getDate("Date")?.time) }
                 } catch (e: IOException) {
                     if (cont.isActive) cont.resumeWithException(e)
                     return

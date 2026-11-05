@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Merged over src/main only when WALLET_ENABLED is false (see app/build.gradle.kts). It removes
+  everything the wallet adds to the manifest, so the flag-off APK declares the same permissions,
+  features and components as before the wallet.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" tools:node="remove" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" tools:node="remove" />
+    <uses-permission android:name="android.permission.CAMERA" tools:node="remove" />
+    <uses-feature android:name="android.hardware.camera" tools:node="remove" />
+    <uses-feature android:name="android.hardware.camera.any" tools:node="remove" />
+
+    <application>
+        <service
+            android:name="androidx.camera.core.impl.MetadataHolderService"
+            tools:node="remove" />
+    </application>
+</manifest>

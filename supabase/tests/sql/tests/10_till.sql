@@ -60,7 +60,12 @@ begin
     perform tst.eq((select status from wallet.tills where id = t2), 'disabled', 'still disabled');
     -- moving a device to another event (user must be staff there)
     perform tst.code(public.wallet_svc_register_till(sup, e2, v_e2, 'd10-c', tst.pubkey('d10-c')), 'TILL_NOT_AUTHORISED', 'move without staff');
-    perform tst.ok(public.wallet_svc_register_till(other, e2, v_e2, 'd10-c', tst.pubkey('d10-c')), 'move to e2');
+    -- takeover guard: staff of e2 who did not register the device may not move it (CONTRACT section 6)
+    perform tst.code(public.wallet_svc_register_till(other, e2, v_e2, 'd10-c', tst.pubkey('d10-c-other')), 'TILL_NOT_AUTHORISED', 'takeover by other staff');
+    perform tst.eq((select registered_by from wallet.tills where id = t2), sup, 'takeover refused: registered_by unchanged');
+    perform tst.eq((select eid from wallet.tills where id = t2), e, 'takeover refused: eid unchanged');
+    perform tst.mk_staff(sup, e2, 'supervisor');
+    perform tst.ok(public.wallet_svc_register_till(sup, e2, v_e2, 'd10-c', tst.pubkey('d10-c')), 'move to e2 by its registrant');
     perform tst.eq((select eid from wallet.tills where id = t2), e2, 're-register updates eid');
 
     -- till_context

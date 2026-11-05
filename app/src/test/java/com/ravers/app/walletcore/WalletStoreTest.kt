@@ -254,6 +254,72 @@ class WalletStoreTest {
         assertEquals(NotReadyReason.Frozen, s.readiness(2).reason)
     }
 
+    /** Review finding: the payer alias is device-wide; another account's frozen load must not delete it. */
+    @Test fun frozenWalletOfAnotherAccountKeepsThisDevicesKey() = runBlocking {
+        val b = registered() // account B owns and registered the device key
+        val bKey = keys.publicKeyRaw()!!.toList()
+        val aKv = FakeKv()
+        val aService = FakeWalletService().apply { snapshot = WalletSnapshot(walletId = "1d2c3b4a-0000-4000-8000-000000000001", status = "frozen", serverTimeMs = FakeWalletService.SERVER_MS) }
+        val a = WalletStore("a0000000-0000-4000-8000-00000000000a", aService, keys, WalletLocalState(aKv), ServerClock(aKv, sources, "wallet.clock"), io = EmptyCoroutineContext)
+        a.load()
+        assertEquals(bKey, keys.publicKeyRaw()!!.toList())
+        b.refreshKeyState()
+        assertEquals(WalletKeyState.Registered, b.keyState)
+        assertTrue(b.readiness(2).isReady)
+    }
+
+    /** Review finding: FORBIDDEN for a key another account registered must not delete it. */
+    @Test fun forbiddenForAnotherAccountsKeyKeepsItUntilTheUserChoosesToReplaceIt() = runBlocking {
+        val b = registered()
+        val bKey = keys.publicKeyRaw()!!.toList()
+        val aKv = FakeKv()
+        val aService = FakeWalletService().apply {
+            snapshot = WalletSnapshot(walletId = null, status = "active", serverTimeMs = FakeWalletService.SERVER_MS)
+            registerResult = { WalletResult.Declined("FORBIDDEN", null, 403) }
+        }
+        val aLocal = WalletLocalState(aKv)
+        val a = WalletStore("a0000000-0000-4000-8000-00000000000a", aService, keys, aLocal, ServerClock(aKv, sources, "wallet.clock"), io = EmptyCoroutineContext)
+        a.load()
+        assertTrue(a.finishKeyRegistration(a.prepareKeyRegistration()!!) is WalletResult.Declined)
+        assertEquals(WalletKeyState.InUseByAnotherAccount, a.keyState)
+        assertEquals(bKey, keys.publicKeyRaw()!!.toList())
+        assertEquals(1, keys.generated)
+        // No pointless biometric prompt while the key is someone else's.
+        assertNull(a.prepareKeyRegistration())
+        b.refreshKeyState()
+        assertEquals(WalletKeyState.Registered, b.keyState)
+
+        // The user explicitly takes the phone over: a new key replaces B's.
+        aService.registerResult = { WalletResult.Approved(KeyRegisterResponse(kid = 77, walletId = FakeWalletService.WID)) }
+        assertTrue(a.finishKeyRegistration(a.prepareKeyRegistration(replaceOtherAccountsKey = true)!!) is WalletResult.Approved)
+        assertEquals(77L, aLocal.kid)
+        assertEquals(WalletKeyState.Registered, a.keyState)
+        assertNotEquals(bKey, keys.publicKeyRaw()!!.toList())
+        b.refreshKeyState()
+        assertEquals(WalletKeyState.NeedsRegistration, b.keyState)
+    }
+
+    @Test fun pendingFromThisPhoneSurvivesAnotherKeysPaymentOfTheSameAmount() = runBlocking {
+        val s = registered()
+        val qr = (s.finishPayment((s.preparePayment(2, 100) as PaymentPreparation.Ready).request) as PaymentSigningResult.Signed).qr
+        val at = kotlinx.datetime.Instant.fromEpochSeconds(qr.signedAt + 10).toString()
+        service.snapshot = service.snapshot.copy(
+            purses = listOf(service.snapshot.purses[0].copy(balance = 1_400)),
+            history = listOf(HistoryItem("payment", "p-other", 2, 100, at, "Main Bar", kid = 77, ctr = 5)),
+            serverTimeMs = (qr.signedAt + 20) * 1000,
+        )
+        s.load()
+        assertEquals(1, s.pending.size)
+        assertEquals(1_300L, s.readiness(2).available)
+        service.snapshot = service.snapshot.copy(
+            purses = listOf(service.snapshot.purses[0].copy(balance = 1_300)),
+            history = service.snapshot.history + HistoryItem("payment", "p-ours", 2, 100, at, "Main Bar", kid = qr.kid, ctr = qr.ctr),
+        )
+        s.load()
+        assertTrue(s.pending.isEmpty())
+        assertEquals(1_300L, s.readiness(2).available)
+    }
+
     @Test fun topUpCreatesCompletesAndReloads() = runBlocking {
         val s = registered()
         s.loadEvents()

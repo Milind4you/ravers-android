@@ -15,6 +15,7 @@ import com.ravers.app.core.wallet.PayerAuthMode
 import com.ravers.app.core.wallet.PayerKeyStore
 import com.ravers.app.core.wallet.PayerSigningSession
 import com.ravers.app.core.wallet.PendingPayment
+import com.ravers.app.core.wallet.PendingReconciler
 import com.ravers.app.core.wallet.QrPayload
 import com.ravers.app.core.wallet.ServerClock
 import com.ravers.app.core.wallet.SharedPrefsWalletKv
@@ -47,6 +48,13 @@ enum class WalletKeyState {
     Invalidated,
     /** The device has no secure lock screen. */
     LockScreenRequired,
+    /**
+     * The device-wide payer key belongs to another account signed in on this phone (the server
+     * answered FORBIDDEN). It is never deleted silently; the user may choose to take it over with
+     * `prepareKeyRegistration(replaceOtherAccountsKey = true)`, which makes the other account
+     * register again.
+     */
+    InUseByAnotherAccount,
 }
 
 /** Why the wallet can't sign a payment QR right now. */
@@ -225,15 +233,22 @@ class WalletStore(
         withContext(io) {
             local.cachedWallet = w
             local.setWalletId(w.walletId)
-            local.reconcile(w.history, clock.nowSeconds())
+            local.reconcile(w.history, clock.nowSeconds(), PendingReconciler.Window.of(w))
         }
         pending = local.pending
-        if (w.isFrozen && (local.kid != null || keys.publicKeyRaw() != null)) {
-            // Freezing revokes every key and unfreezing never restores them: drop ours now.
-            walletLog("wallet frozen: dropping local key kid=${local.kid}")
+        if (w.isFrozen) {
+            // Freezing revokes every key and unfreezing never restores them: drop ours now. The
+            // Keystore alias is device-wide, so the key is deleted only when THIS user owns it; a
+            // key another account registered on this phone stays.
             withContext(io) {
-                keys.delete()
-                local.clearRegistration()
+                val pub = keys.publicKeyRaw()
+                val owns = pub != null && local.ownsKey(b64(pub))
+                if (owns || local.kid != null) walletLog("wallet frozen: dropping local key kid=${local.kid} owned=$owns")
+                if (owns) {
+                    keys.delete()
+                    local.setGeneratedKey(null)
+                }
+                if (local.kid != null) local.clearRegistration()
             }
         }
         refreshKeyState()
@@ -265,6 +280,8 @@ class WalletStore(
         val pub = keys.publicKeyRaw()
         val kid = local.kid
         keyState = when {
+            keyState == WalletKeyState.InUseByAnotherAccount && pub != null && !local.ownsKey(b64(pub)) ->
+                WalletKeyState.InUseByAnotherAccount
             keyState == WalletKeyState.Invalidated && (pub == null || kid == null) -> WalletKeyState.Invalidated
             keyState == WalletKeyState.LockScreenRequired && pub == null -> WalletKeyState.LockScreenRequired
             pub == null || kid == null -> WalletKeyState.NeedsRegistration
@@ -275,9 +292,12 @@ class WalletStore(
 
     /**
      * Creates the payer key if needed and prepares the proof-of-possession signature.
-     * Returns null (and updates [keyState]) when no lock screen is set.
+     * Returns null (and updates [keyState]) when no lock screen is set, or when the device key is
+     * known to belong to another account ([WalletKeyState.InUseByAnotherAccount]) and
+     * [replaceOtherAccountsKey] is false. Pass true only after the user confirmed taking this phone
+     * over for their account: the other account's key is then replaced.
      */
-    suspend fun prepareKeyRegistration(): KeyRegistrationPrompt? {
+    suspend fun prepareKeyRegistration(replaceOtherAccountsKey: Boolean = false): KeyRegistrationPrompt? {
         val ts = clock.nowSeconds() ?: Math.floorDiv(wallClockMs(), 1000L)
         return try {
             withContext(io) {
@@ -285,13 +305,22 @@ class WalletStore(
                 if (pub == null || (local.kid != null && local.registeredPublicKey != b64(pub))) {
                     local.clearRegistration()
                 }
-                if (pub == null) pub = keys.generate()
+                if (pub != null && !local.ownsKey(b64(pub))) {
+                    if (replaceOtherAccountsKey) {
+                        walletLog("payer key: replacing another account's device key")
+                        pub = null // generate() deletes the old key
+                    } else if (keyState == WalletKeyState.InUseByAnotherAccount) {
+                        return@withContext null
+                    }
+                }
+                if (pub == null) pub = generateOwnedKey()
                 val session = try {
                     keys.beginSigning()
                 } catch (e: WalletKeyInvalidatedException) {
+                    // A permanently invalidated key is useless to every account: replace it.
                     keys.delete()
                     local.clearRegistration()
-                    pub = keys.generate()
+                    pub = generateOwnedKey()
                     keys.beginSigning()
                 }
                 val message = "RVRKEY1|${userID.lowercase()}|$ts".encodeToByteArray()
@@ -334,12 +363,19 @@ class WalletStore(
                 is WalletResult.Declined -> {
                     walletLog("key registration declined code=${result.code}")
                     if (result.code == "FORBIDDEN") {
-                        // A revoked key (or one registered to another account on this device): replace it.
-                        withContext(io) {
-                            keys.delete()
-                            local.clearRegistration()
+                        val pubB64 = b64(prompt.publicKey)
+                        if (withContext(io) { local.ownsKey(pubB64) }) {
+                            // Our own key, revoked on the server: replace it.
+                            withContext(io) {
+                                if (keys.publicKeyRaw()?.let { b64(it) } == pubB64) keys.delete()
+                                local.setGeneratedKey(null)
+                                local.clearRegistration()
+                            }
+                            keyState = WalletKeyState.NeedsRegistration
+                        } else {
+                            // Registered by another account on this phone: never delete it silently.
+                            keyState = WalletKeyState.InUseByAnotherAccount
                         }
-                        keyState = WalletKeyState.NeedsRegistration
                     }
                 }
                 is WalletResult.Failure -> Unit
@@ -354,10 +390,14 @@ class WalletStore(
         walletLog("payer key invalidated kid=${local.kid}")
         withContext(io) {
             keys.delete()
+            local.setGeneratedKey(null)
             local.clearRegistration()
         }
         keyState = WalletKeyState.Invalidated
     }
+
+    /** Generates a new device key (replacing any old one) and records that this user owns it. */
+    private fun generateOwnedKey(): ByteArray = keys.generate().also { local.setGeneratedKey(b64(it)) }
 
     // -- readiness ------------------------------------------------------------------------------
 
@@ -501,6 +541,7 @@ object WalletMessages {
     const val CLOCK = "Connect once to get ready to pay offline."
     const val KEY_INVALIDATED = "Your screen lock or fingerprints changed. Set up paying on this phone again."
     const val AUTH_REQUIRED = "Confirm it's you to continue."
+    const val KEY_IN_USE = "Paying on this phone is set up for another account. Use it for this account instead?"
     const val NETWORK = "No connection. Check your internet and try again."
 
     fun forFailure(kind: FailureKind): String = when (kind) {

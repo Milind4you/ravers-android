@@ -14,6 +14,11 @@ val secrets = Properties().apply {
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
+// Wallet compile flag, OFF by default. Enable with `WALLET_ENABLED=true` in local.properties
+// or `./gradlew -PWALLET_ENABLED=true ...` (the Gradle property wins).
+val walletEnabled = (project.findProperty("WALLET_ENABLED") as String?
+    ?: secrets.getProperty("WALLET_ENABLED", "false")).trim().equals("true", ignoreCase = true)
+
 android {
     namespace = "com.ravers.app"
     compileSdk = 35
@@ -29,11 +34,15 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secrets.getProperty("SUPABASE_ANON_KEY", "")}\"")
         // Edge Functions base URL for the wallet and till clients.
         buildConfigField("String", "FUNCTIONS_URL", "\"${secrets.getProperty("SUPABASE_URL", "").trimEnd('/')}/functions/v1\"")
-        // Wallet compile flag, OFF by default. Enable with `WALLET_ENABLED=true` in local.properties
-        // or `./gradlew -PWALLET_ENABLED=true ...` (the Gradle property wins).
-        val walletEnabled = (project.findProperty("WALLET_ENABLED") as String?
-            ?: secrets.getProperty("WALLET_ENABLED", "false")).trim().equals("true", ignoreCase = true)
         buildConfigField("boolean", "WALLET_ENABLED", walletEnabled.toString())
+    }
+
+    // With the wallet flag off the APK keeps the pre-wallet permission set: this overlay strips the
+    // wallet's CAMERA / USE_BIOMETRIC (and androidx.biometric's USE_FINGERPRINT), the camera
+    // features and CameraX's disabled metadata service from the merged manifest. Build-type
+    // manifests merge over src/main, so it applies to every variant.
+    if (!walletEnabled) {
+        listOf("debug", "release").forEach { sourceSets.getByName(it).manifest.srcFile("src/walletOff/AndroidManifest.xml") }
     }
 
     buildTypes {
@@ -87,6 +96,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     // Wallet (Phase 1): biometric-gated signing, till scanner, pinned Edge Function client.
+    // androidx.biometric also brings androidx.fragment (FragmentActivity for MainActivity).
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)

@@ -204,6 +204,10 @@ declare
     v_count  bigint;
 begin
     if p_till is not null then
+        -- Serialise a till's decline accounting until commit: without it, concurrent declines (e.g. a
+        -- burst of forged codes via log_decline) each count only their own uncommitted row plus the
+        -- committed ones, so none may see > 10 and the burst alert is missed (or written twice).
+        perform pg_advisory_xact_lock(1381388852 /* till declines */, hashtext(p_till::text));
         insert into wallet_private.decline_log (till_id, code) values (p_till, p_code);
         select count(*) into v_count
           from wallet_private.decline_log d
@@ -331,24 +335,26 @@ begin
       join wallet.events e on e.eid = p.eid
      where p.wallet_id = r_wallet.id;
 
+    -- Payment rows also carry (kid, ctr) so clients can match pending local payments (CONTRACT
+    -- section 6). Other row types have null kid/ctr, which jsonb_strip_nulls leaves out.
     with h as (
         select 'topup'::text as h_type, t.id as h_id, t.eid as h_eid, t.amount as h_amount,
-               t.credited_at as h_at, null::text as h_vendor
+               t.credited_at as h_at, null::text as h_vendor, null::bigint as h_kid, null::bigint as h_ctr
           from wallet.topups t
          where t.wallet_id = r_wallet.id and t.status = 'credited'
         union all
-        select 'payment', p.id, p.eid, p.amount, p.accepted_at, v.name
+        select 'payment', p.id, p.eid, p.amount, p.accepted_at, v.name, p.kid, p.ctr
           from wallet.payments p
           join wallet.vendors v on v.id = p.vendor_id
          where p.wallet_id = r_wallet.id
         union all
-        select 'reversal', r.id, p.eid, p.amount, r.created_at, v.name
+        select 'reversal', r.id, p.eid, p.amount, r.created_at, v.name, null, null
           from wallet.reversals r
           join wallet.payments p on p.id = r.payment_id
           join wallet.vendors v on v.id = p.vendor_id
          where p.wallet_id = r_wallet.id
         union all
-        select 'forfeit', x.id, x.eid, -le.amount, x.created_at, null
+        select 'forfeit', x.id, x.eid, -le.amount, x.created_at, null, null, null
           from wallet.ledger_txns x
           join wallet.ledger_entries le on le.txn_id = x.id and le.account_type = 'purse'
          where x.kind = 'forfeit' and x.ref_id = r_wallet.id
@@ -357,7 +363,7 @@ begin
     )
     select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
                'type', l.h_type, 'id', l.h_id, 'eid', l.h_eid, 'amount', l.h_amount,
-               'at', l.h_at, 'vendor_name', l.h_vendor))
+               'at', l.h_at, 'vendor_name', l.h_vendor, 'kid', l.h_kid, 'ctr', l.h_ctr))
              order by l.h_at desc, l.h_id desc), '[]'::jsonb)
       into v_history
       from latest l;
@@ -591,10 +597,11 @@ security definer
 set search_path = ''
 as $$
 declare
-    r_staff  record;
-    r_vendor record;
-    v_id     uuid;
-    v_recent bigint;
+    r_staff    record;
+    r_vendor   record;
+    r_existing record;
+    v_id       uuid;
+    v_recent   bigint;
 begin
     if p_user is null or p_eid is null or p_vendor is null
        or coalesce(p_device_id, '') = '' or length(p_device_id) > 128
@@ -620,35 +627,60 @@ begin
         return wallet_private.err('TILL_NOT_AUTHORISED');
     end if;
 
-    -- Cap new devices per user per event per rolling hour (5 for role staff, 50 otherwise), so a
-    -- cashier cannot mint throwaway tills. Re-registering an existing device_id is not counted.
-    if not exists (select 1 from wallet.tills t where t.device_id = p_device_id) then
-        perform pg_advisory_xact_lock(1381388850 /* till registration */, hashtext(p_user::text || ':' || p_eid::text));
-        select count(*) into v_recent
-          from wallet.tills t
-         where t.registered_by = p_user and t.eid = p_eid and t.created_at > now() - interval '1 hour';
-        if v_recent >= (case when r_staff.role = 'staff' then 5 else 50 end) then
-            if not exists (select 1 from wallet.alerts a
-                            where a.kind = 'till_registration_limit' and a.subject = p_user::text
-                              and a.created_at > now() - interval '1 hour') then
-                insert into wallet.alerts (kind, subject, detail)
-                values ('till_registration_limit', p_user::text,
-                        jsonb_build_object('user_id', p_user, 'eid', p_eid, 'role', r_staff.role,
-                                           'recent_tills', v_recent));
-            end if;
-            return wallet_private.err('RATE_LIMITED');
+    -- Serialise registrations of one device_id, so the takeover check below and the write that
+    -- follows it see the same row (no check-then-upsert race on a brand-new device_id).
+    perform pg_advisory_xact_lock(1381388851 /* till device */, hashtext(p_device_id));
+
+    select t.id, t.registered_by, v.organizer_id into r_existing
+      from wallet.tills t
+      join wallet.vendors v on v.id = t.vendor_id
+     where t.device_id = p_device_id
+       for update of t;
+
+    if found then
+        -- Takeover guard (CONTRACT section 6): device_id is not a secret, so an existing device may be
+        -- re-registered only by the user who registered it, an admin, or an organizer of the till's
+        -- CURRENT organizer. Anyone else would silently disable the till and could read its history.
+        if r_existing.registered_by is distinct from p_user
+           and not wallet_private.is_admin(p_user)
+           and not exists (select 1 from wallet.staff s
+                            where s.user_id = p_user and s.role = 'organizer'
+                              and s.organizer_id = r_existing.organizer_id) then
+            return wallet_private.err('TILL_NOT_AUTHORISED');
         end if;
+        -- Re-registering updates eid/vendor/key. Status is kept: a disabled till stays disabled.
+        update wallet.tills t
+           set public_key = p_public_key,
+               eid = p_eid,
+               vendor_id = p_vendor,
+               registered_by = p_user
+         where t.id = r_existing.id;
+        return jsonb_build_object('ok', true, 'till_id', r_existing.id);
     end if;
 
-    -- Re-registering a device updates eid/vendor/key. Status is kept: a disabled till stays disabled.
-    insert into wallet.tills as t (device_id, public_key, eid, vendor_id, registered_by)
+    -- Cap new devices per user per event per rolling hour (5 for role staff, 50 otherwise), so a
+    -- cashier cannot mint throwaway tills. Re-registering an existing device_id is not counted.
+    perform pg_advisory_xact_lock(1381388850 /* till registration */, hashtext(p_user::text || ':' || p_eid::text));
+    select count(*) into v_recent
+      from wallet.tills t
+     where t.registered_by = p_user and t.eid = p_eid and t.created_at > now() - interval '1 hour';
+    if v_recent >= (case when r_staff.role = 'staff' then 5 else 50 end) then
+        if not exists (select 1 from wallet.alerts a
+                        where a.kind = 'till_registration_limit' and a.subject = p_user::text
+                          and a.created_at > now() - interval '1 hour') then
+            insert into wallet.alerts (kind, subject, detail)
+            values ('till_registration_limit', p_user::text,
+                    jsonb_build_object('user_id', p_user, 'eid', p_eid, 'role', r_staff.role,
+                                       'recent_tills', v_recent));
+        end if;
+        return wallet_private.err('RATE_LIMITED');
+    end if;
+
+    -- Plain insert: the device lock above means a conflict here is a bug, and it must raise rather
+    -- than overwrite someone else's till.
+    insert into wallet.tills (device_id, public_key, eid, vendor_id, registered_by)
     values (p_device_id, p_public_key, p_eid, p_vendor, p_user)
-    on conflict (device_id) do update
-        set public_key = excluded.public_key,
-            eid = excluded.eid,
-            vendor_id = excluded.vendor_id,
-            registered_by = excluded.registered_by
-    returning t.id into v_id;
+    returning id into v_id;
 
     return jsonb_build_object('ok', true, 'till_id', v_id);
 end;
@@ -798,7 +830,9 @@ begin
      where p.kid = p_kid and p.ctr = p_ctr
        for update;
     if found then
-        if r_pay.till_id = p_till and r_pay.order_id = p_order_id then
+        -- A replay is the same signed QR: same till, same order AND the same amount. A (kid, ctr)
+        -- stored with another amount is CODE_USED, never "Already paid" for a different sum.
+        if r_pay.till_id = p_till and r_pay.order_id = p_order_id and r_pay.amount = p_amount then
             -- A refunded payment must never read as "Already paid".
             if r_pay.status = 'reversed' then
                 return wallet_private.redeem_decline(p_till, 'ALREADY_REVERSED');
@@ -838,14 +872,15 @@ begin
                   from wallet.payments p
                  where p.kid = p_kid and p.ctr = p_ctr;
                 if found then
-                    if r_pay.till_id = p_till and r_pay.order_id = p_order_id and r_pay.status = 'reversed' then
+                    if r_pay.till_id is distinct from p_till or r_pay.order_id is distinct from p_order_id
+                       or r_pay.amount is distinct from p_amount then
+                        v_code := 'CODE_USED';
+                    elsif r_pay.status = 'reversed' then
                         v_code := 'ALREADY_REVERSED';
-                    elsif r_pay.till_id = p_till and r_pay.order_id = p_order_id then
+                    else
                         v_result := jsonb_build_object('ok', true, 'status', 'APPROVED', 'payment_id', r_pay.id,
                                                        'amount', r_pay.amount, 'balance', r_pay.balance_after,
                                                        'replay', true);
-                    else
-                        v_code := 'CODE_USED';
                     end if;
                 elsif exists (select 1 from wallet.payments p where p.till_id = p_till and p.order_id = p_order_id) then
                     v_code := 'ORDER_ALREADY_PAID';
@@ -1264,6 +1299,24 @@ begin
 end;
 $$;
 
+-- Non-negative integer app_config value of at most 6 digits (0..999999), or null when missing /
+-- not a usable number. Used for values the edge layer has its own fallback for (the QR window), so a
+-- bad row never breaks redeem. The bound is the edge's own (MAX_QR_WINDOW_S in till/handler.ts and
+-- its 1-6 digit env values): every value returned here is one the edge accepts.
+create function wallet_private.cfg_int_or_null(p_key text)
+returns bigint
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case when jsonb_typeof(v) = 'number' and (v #>> '{}') ~ '^[0-9]{1,6}$' then (v #>> '{}')::bigint end
+      from (select wallet_private.cfg(p_key) as v) c;
+$$;
+
+-- Key lookup for QR verification. Also returns the QR time window from wallet.app_config
+-- (qr_max_age_s / qr_max_future_s; CONTRACT section 6), so app_config is the source of truth and
+-- the edge env values are only a fallback. A missing/invalid config value is returned as null.
 create function wallet_private.key_for_verify(p_kid bigint)
 returns jsonb
 language plpgsql
@@ -1282,7 +1335,81 @@ begin
         return wallet_private.err('WALLET_FROZEN');
     end if;
     return jsonb_build_object('ok', true, 'public_key_b64', wallet_private.b64(r.public_key),
-                              'wallet_id', r.wallet_id, 'status', r.status, 'wallet_status', r.wallet_status);
+                              'wallet_id', r.wallet_id, 'status', r.status, 'wallet_status', r.wallet_status,
+                              'qr_max_age_s', wallet_private.cfg_int_or_null('qr_max_age_s'),
+                              'qr_max_future_s', wallet_private.cfg_int_or_null('qr_max_future_s'));
+end;
+$$;
+
+-- Read-only replay lookup for the edge layer (CONTRACT section 6, "Retries after commit"): before
+-- the edge declines a signature-valid QR as EXPIRED or WALLET_FROZEN it asks whether this exact
+-- signed QR (kid, ctr, amount) was already paid at this till for this order. Scoped to the
+-- authorised till/user: an unknown/disabled till or a user who is not staff for it gets
+-- {found:false}, never a payment.
+--   {ok:true, found:false}
+--   {ok:true, found:true, status:'APPROVED', payment_id, amount, balance, replay:true}
+--   {ok:true, found:true, status:'REVERSED'}            (the edge declines ALREADY_REVERSED)
+--   {ok:true, found:true, status:'CODE_USED'}           (same kid/ctr/till/order, another amount:
+--                                                         not this QR, so never "Already paid")
+create function wallet_private.find_replay(
+    p_till uuid, p_user uuid, p_kid bigint, p_ctr bigint, p_order_id text, p_amount bigint)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    r_auth record;
+    r_pay  record;
+begin
+    if p_till is null or p_user is null or p_kid is null or p_ctr is null
+       or p_order_id is null or p_order_id !~ '^[A-Za-z0-9_-]{1,64}$'
+       or p_amount is null or p_amount < 1 then
+        return wallet_private.err('BAD_REQUEST');
+    end if;
+    select * into r_auth from wallet_private.till_auth(p_till, p_user);
+    if r_auth.o_code is not null then
+        return jsonb_build_object('ok', true, 'found', false);
+    end if;
+    select p.id, p.amount, p.balance_after, p.status into r_pay
+      from wallet.payments p
+     where p.kid = p_kid and p.ctr = p_ctr and p.till_id = p_till and p.order_id = p_order_id;
+    if not found then
+        return jsonb_build_object('ok', true, 'found', false);
+    end if;
+    if r_pay.amount <> p_amount then
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    if r_pay.status = 'reversed' then
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'REVERSED');
+    end if;
+    return jsonb_build_object('ok', true, 'found', true, 'status', 'APPROVED', 'payment_id', r_pay.id,
+                              'amount', r_pay.amount, 'balance', r_pay.balance_after, 'replay', true);
+end;
+$$;
+
+-- Records a decline the edge layer decided on its own (BAD_QR, BAD_SIGNATURE, EXPIRED,
+-- AMOUNT_MISMATCH, edge WALLET_FROZEN, ...) in decline_log, so the per-till burst alert sees
+-- them too (CONTRACT section 6). Only shared redeem decline codes, only for an existing till.
+create function wallet_private.log_decline(p_till uuid, p_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if p_till is null or p_code is null or p_code not in (
+           'BAD_QR', 'BAD_SIGNATURE', 'EXPIRED', 'AMOUNT_MISMATCH', 'WALLET_FROZEN', 'WRONG_EVENT',
+           'ALREADY_REVERSED', 'TILL_NOT_AUTHORISED', 'EVENT_CLOSED', 'INSUFFICIENT_BALANCE',
+           'CODE_USED', 'ORDER_ALREADY_PAID', 'RATE_LIMITED') then
+        return wallet_private.err('BAD_REQUEST');
+    end if;
+    if not exists (select 1 from wallet.tills t where t.id = p_till) then
+        return wallet_private.err('NOT_FOUND');
+    end if;
+    perform wallet_private.redeem_decline(p_till, p_code);
+    return jsonb_build_object('ok', true);
 end;
 $$;
 
@@ -1385,6 +1512,15 @@ create function public.wallet_svc_key_for_verify(p_kid bigint)
 returns jsonb language sql security definer set search_path = ''
 as $$ select wallet_private.key_for_verify(p_kid); $$;
 
+create function public.wallet_svc_find_replay(
+    p_till uuid, p_user uuid, p_kid bigint, p_ctr bigint, p_order_id text, p_amount bigint)
+returns jsonb language sql stable security definer set search_path = ''
+as $$ select wallet_private.find_replay(p_till, p_user, p_kid, p_ctr, p_order_id, p_amount); $$;
+
+create function public.wallet_svc_log_decline(p_till uuid, p_code text)
+returns jsonb language sql security definer set search_path = ''
+as $$ select wallet_private.log_decline(p_till, p_code); $$;
+
 create function public.wallet_svc_flags_for(p_user uuid)
 returns jsonb language sql security definer set search_path = ''
 as $$ select wallet_private.flags_for(p_user); $$;
@@ -1421,6 +1557,8 @@ revoke all on function public.wallet_svc_close_event(uuid, int, boolean)        
 revoke all on function public.wallet_svc_settlement(uuid, int)                                        from public, anon, authenticated;
 revoke all on function public.wallet_svc_key_for_verify(bigint)                                       from public, anon, authenticated;
 revoke all on function public.wallet_svc_flags_for(uuid)                                              from public, anon, authenticated;
+revoke all on function public.wallet_svc_find_replay(uuid, uuid, bigint, bigint, text, bigint)                 from public, anon, authenticated;
+revoke all on function public.wallet_svc_log_decline(uuid, text)                                       from public, anon, authenticated;
 
 grant execute on function public.wallet_svc_register_key(uuid, bytea, text)                              to service_role;
 grant execute on function public.wallet_svc_get_wallet(uuid)                                             to service_role;
@@ -1440,6 +1578,8 @@ grant execute on function public.wallet_svc_close_event(uuid, int, boolean)     
 grant execute on function public.wallet_svc_settlement(uuid, int)                                        to service_role;
 grant execute on function public.wallet_svc_key_for_verify(bigint)                                       to service_role;
 grant execute on function public.wallet_svc_flags_for(uuid)                                              to service_role;
+grant execute on function public.wallet_svc_find_replay(uuid, uuid, bigint, bigint, text, bigint)                 to service_role;
+grant execute on function public.wallet_svc_log_decline(uuid, text)                                       to service_role;
 
 revoke all on function public.get_wallet_flags() from public, anon;
 grant execute on function public.get_wallet_flags() to authenticated, service_role;

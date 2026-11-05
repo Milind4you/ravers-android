@@ -81,6 +81,12 @@ data class WalletSnapshot(
     val purses: List<Purse> = emptyList(),
     val history: List<HistoryItem> = emptyList(),
     @SerialName("server_time_ms") val serverTimeMs: Long? = null,
+    /**
+     * The QR window from wallet.app_config (`qr_max_age_s` / `qr_max_future_s`), when the server
+     * includes it. get_wallet doesn't today, so the reconciler falls back to the app_config defaults.
+     */
+    @SerialName("qr_max_age_s") val qrMaxAgeS: Long? = null,
+    @SerialName("qr_max_future_s") val qrMaxFutureS: Long? = null,
 ) {
     val isFrozen: Boolean get() = status == "frozen"
     fun purse(eid: Long): Purse? = purses.firstOrNull { it.eid == eid }
@@ -102,7 +108,9 @@ data class Purse(
 
 /**
  * One wallet history row. `type` is `topup`, `payment`, `reversal` or `forfeit`; `id` is the
- * topup / payment / reversal / ledger txn id. The server does NOT expose (kid, ctr) here.
+ * topup / payment / reversal / ledger txn id. `payment` rows also carry the paying key's
+ * (`kid`, `ctr`) (CONTRACT section 6); they are null on other row types and on servers that
+ * predate section 6. Pending local payments are matched on (kid, ctr) when present.
  */
 @Serializable
 data class HistoryItem(
@@ -112,6 +120,8 @@ data class HistoryItem(
     val amount: Long,
     val at: String,
     @SerialName("vendor_name") val vendorName: String? = null,
+    val kid: Long? = null,
+    val ctr: Long? = null,
 )
 
 /** GET /wallet/events (open_events). */

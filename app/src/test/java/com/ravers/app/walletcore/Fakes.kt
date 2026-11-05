@@ -115,7 +115,7 @@ class FakeTransport : WireTransport {
     val requests = mutableListOf<WireRequest>()
     val replies = ArrayDeque<() -> WireResponse>()
 
-    fun reply(status: Int, body: String) = replies.addLast { WireResponse(status, body) }
+    fun reply(status: Int, body: String, dateMs: Long? = null) = replies.addLast { WireResponse(status, body, dateMs) }
     fun fail(e: java.io.IOException = java.io.IOException("offline")) = replies.addLast { throw e }
 
     override suspend fun send(request: WireRequest): WireResponse {
