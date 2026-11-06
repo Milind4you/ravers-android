@@ -102,8 +102,8 @@ import kotlinx.datetime.Instant
 @Composable
 internal fun walletVisible(): Boolean = BuildConfig.WALLET_ENABLED && LocalSession.current.flags.walletEnabled
 
-private val TOPUP_AMOUNTS = listOf(200L, 500L, 1_000L, 2_000L)
-private val PAY_QUICK_AMOUNTS = listOf(100L, 200L, 500L)
+private val TOPUP_AMOUNTS = listOf(100L, 500L, 1_000L, 2_000L)
+private val PAY_QUICK_AMOUNTS = listOf(100L, 500L, 1_000L, 2_000L)
 
 private fun parseInstant(iso: String): Instant? = runCatching { Instant.parse(iso) }.getOrNull()
 

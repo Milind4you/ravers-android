@@ -64,13 +64,13 @@ begin
         on conflict (id) do update set name = excluded.name, eid = excluded.eid, organizer_id = excluded.organizer_id;
 
         insert into wallet.menu_items (id, vendor_id, name, price, sort) values
-            (('d' || r.n || '000000-0000-4000-8000-000000000001')::uuid, v_bar,   'Water',     50, 1),
-            (('d' || r.n || '000000-0000-4000-8000-000000000002')::uuid, v_bar,   'Red Bull', 250, 2),
-            (('d' || r.n || '000000-0000-4000-8000-000000000003')::uuid, v_bar,   'Beer',     300, 3),
-            (('d' || r.n || '000000-0000-4000-8000-000000000004')::uuid, v_bar,   'Cocktail', 450, 4),
-            (('e' || r.n || '000000-0000-4000-8000-000000000001')::uuid, v_stall, 'Fries',    150, 1),
-            (('e' || r.n || '000000-0000-4000-8000-000000000002')::uuid, v_stall, 'Momos',    200, 2),
-            (('e' || r.n || '000000-0000-4000-8000-000000000003')::uuid, v_stall, 'Burger',   350, 3)
+            (('d' || r.n || '000000-0000-4000-8000-000000000001')::uuid, v_bar,   'Water',    100, 1),
+            (('d' || r.n || '000000-0000-4000-8000-000000000002')::uuid, v_bar,   'Red Bull', 500, 2),
+            (('d' || r.n || '000000-0000-4000-8000-000000000003')::uuid, v_bar,   'Beer',    1000, 3),
+            (('d' || r.n || '000000-0000-4000-8000-000000000004')::uuid, v_bar,   'Cocktail', 2000, 4),
+            (('e' || r.n || '000000-0000-4000-8000-000000000001')::uuid, v_stall, 'Fries',    100, 1),
+            (('e' || r.n || '000000-0000-4000-8000-000000000002')::uuid, v_stall, 'Momos',    500, 2),
+            (('e' || r.n || '000000-0000-4000-8000-000000000003')::uuid, v_stall, 'Burger',  1000, 3)
         on conflict (id) do update set name = excluded.name, price = excluded.price, sort = excluded.sort,
                                       vendor_id = excluded.vendor_id, active = true;
 
