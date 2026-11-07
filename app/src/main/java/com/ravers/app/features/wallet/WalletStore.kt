@@ -1,5 +1,7 @@
 package com.ravers.app.features.wallet
 
+import com.ravers.app.core.wallet.HistoryItem
+
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -516,6 +518,16 @@ class WalletStore(
     fun secondsLeft(qr: PaymentQr): Long? = clock.nowSeconds()?.let { (qr.expiresAt - it).coerceAtLeast(0) }
 
     /** The pay screen's Done: hides the QR (it stays pending until GET /wallet settles it). */
+    /**
+     * Asks the server (GET /wallet) whether the till has charged [qr]: returns its history row,
+     * matched exactly by (kid, ctr), or null when not yet charged or the phone is offline.
+     */
+    suspend fun findCharge(qr: PaymentQr): HistoryItem? {
+        val r = load()
+        if (r !is WalletResult.Approved) return null
+        return r.value.history.firstOrNull { it.type == "payment" && it.kid == qr.kid && it.ctr == qr.ctr }
+    }
+
     fun dismissQr() {
         activeQr = null
     }

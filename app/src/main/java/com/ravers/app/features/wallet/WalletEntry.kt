@@ -618,8 +618,24 @@ fun WalletPayEntry(eid: Long) {
 private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Unit) {
     val store = LocalSession.current.wallet
     val context = LocalContext.current
+    val haptics = rememberHaptics()
     var secondsLeft by remember(qr) { mutableLongStateOf(store.secondsLeft(qr) ?: PaymentQr.QR_DISPLAY_SECONDS) }
+    var charged by remember(qr) { mutableStateOf<HistoryItem?>(null) }
     BackHandler(onBack = onDone)
+
+    // While the code is up and the phone is online, watch for the till's charge (matched by kid/ctr)
+    // and swap the QR for a "Paid" confirmation. Offline, nothing is found and the QR stays up.
+    LaunchedEffect(qr) {
+        // Poll for the code's lifetime plus 30 s (a scan just before expiry can land a little later).
+        repeat(((PaymentQr.QR_DISPLAY_SECONDS + 30) / 2).toInt()) {
+            delay(2_000)
+            store.findCharge(qr)?.let { charged = it; haptics.confirm(); return@LaunchedEffect }
+        }
+    }
+    charged?.let { paid ->
+        PaymentDoneView(paid, eventName, balance = store.readiness(qr.eid).available, onDone = onDone)
+        return
+    }
 
     // Max brightness + keep the screen on while the code is up; restored on exit.
     DisposableEffect(Unit) {
@@ -674,6 +690,37 @@ private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Uni
         )
         Spacer(Modifier.weight(1f))
         RvButton("DONE", onDone, variant = RvButtonVariant.Secondary)
+    }
+}
+
+/** Shown on the payer's phone once the till's charge is confirmed. */
+@Composable
+private fun PaymentDoneView(paid: HistoryItem, eventName: String?, balance: Long, onDone: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding().navigationBarsPadding().padding(RvSpace.gutter)
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+    ) {
+        Spacer(Modifier.weight(1f))
+        Box(
+            Modifier.size(120.dp).clip(CircleShape).background(Rv.Success.copy(alpha = 0.14f))
+                .border(2.dp, Rv.Success.copy(alpha = 0.6f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(RvIcons.of("checkmark"), null, tint = Rv.Success, modifier = Modifier.size(56.dp))
+        }
+        Text(Fmt.rupees(paid.amount), style = RvType.displayXL, color = Rv.Text)
+        Text("PAID", style = RvType.displayS, color = Rv.Success)
+        Text(
+            listOfNotNull(paid.vendorName, eventName).joinToString(" · "),
+            style = RvType.mono,
+            color = Rv.TextMuted,
+            textAlign = TextAlign.Center,
+        )
+        Text("Balance left: ${Fmt.rupees(balance)}", style = RvType.mono, color = Rv.TextMuted)
+        Spacer(Modifier.weight(1f))
+        RvButton("DONE", onDone)
     }
 }
 
