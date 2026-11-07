@@ -514,6 +514,9 @@ fun WalletPayEntry(eid: Long) {
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
 
+    // Refresh on open: re-anchors the server clock whenever the phone is online, so a QR is never
+    // stamped from a stale anchor. Offline, the cached balance and anchor are used as before.
+    LaunchedEffect(eid) { store.load() }
     val purse = store.snapshot?.purse(eid)
     val readiness = store.readiness(eid)
     val amount = amountText.toLongOrNull() ?: 0L

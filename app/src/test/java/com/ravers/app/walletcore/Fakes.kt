@@ -41,9 +41,10 @@ class FakeKv(private val log: MutableList<String> = mutableListOf()) : WalletKv 
     }
 }
 
-class FakeClockSources(var elapsed: Long = 1_000_000L, var boot: Int? = 7) : ClockSources {
+class FakeClockSources(var elapsed: Long = 1_000_000L, var boot: Int? = 7, var wall: Long? = null) : ClockSources {
     override fun elapsedRealtimeMs(): Long = elapsed
     override fun bootCount(): Int? = boot
+    override fun wallClockMs(): Long? = wall
 }
 
 fun newP256(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()

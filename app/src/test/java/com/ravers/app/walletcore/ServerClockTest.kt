@@ -70,4 +70,26 @@ class ServerClockTest {
         assertEquals(serverMs + 2_000, ServerClock(kv, sources, prefix = "wallet.clock").nowMs())
         assertNull(ServerClock(kv, sources, prefix = "till.clock").nowMs())
     }
+
+    @Test fun snapshotRestoreFrozenMonotonicClockInvalidatesTheAnchor() {
+        // Emulator snapshot restore: elapsedRealtime resumes where it was, the wall clock moved 5 h.
+        val sources = FakeClockSources(elapsed = 1_000_000, boot = 7, wall = 1_793_000_000_000L)
+        val clock = ServerClock(FakeKv(), sources)
+        clock.sync(serverMs)
+        sources.elapsed += 30_000
+        sources.wall = sources.wall!! + 5 * 3_600_000L
+        assertNull(clock.nowSeconds())
+        clock.sync(serverMs + 5 * 3_600_000L)
+        assertEquals((serverMs + 5 * 3_600_000L) / 1000, clock.nowSeconds())
+    }
+
+    @Test fun wallClockSetWrongBeforeSyncStillWorks() {
+        // A phone 10 minutes off: only wall-clock *movement* is compared, never its value.
+        val sources = FakeClockSources(elapsed = 1_000_000, boot = 7, wall = 1_793_000_000_000L + 600_000)
+        val clock = ServerClock(FakeKv(), sources)
+        clock.sync(serverMs)
+        sources.elapsed += 60_000
+        sources.wall = sources.wall!! + 60_000
+        assertEquals((serverMs + 60_000) / 1000, clock.nowSeconds())
+    }
 }

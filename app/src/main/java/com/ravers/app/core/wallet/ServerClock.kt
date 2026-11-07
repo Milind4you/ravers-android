@@ -11,6 +11,9 @@ interface ClockSources {
 
     /** Settings.Global.BOOT_COUNT, or null when the device doesn't expose it. */
     fun bootCount(): Int?
+
+    /** Wall-clock epoch ms, used only to detect a frozen monotonic clock (emulator snapshot restore). */
+    fun wallClockMs(): Long? = null
 }
 
 /** Android adapter for [ClockSources]. */
@@ -21,6 +24,8 @@ class AndroidClockSources(context: Context) : ClockSources {
 
     override fun bootCount(): Int? =
         runCatching { Settings.Global.getInt(resolver, Settings.Global.BOOT_COUNT) }.getOrNull()
+
+    override fun wallClockMs(): Long = System.currentTimeMillis()
 }
 
 /**
@@ -58,6 +63,7 @@ class ServerClock(
             putLong("$prefix.server_ms", serverMs)
             putLong("$prefix.elapsed_ms", elapsed)
             putLong("$prefix.boot_count", boot?.toLong())
+            putLong("$prefix.wall_ms", sources.wallClockMs())
         }
     }
 
@@ -66,6 +72,7 @@ class ServerClock(
             putLong("$prefix.server_ms", null)
             putLong("$prefix.elapsed_ms", null)
             putLong("$prefix.boot_count", null)
+            putLong("$prefix.wall_ms", null)
         }
     }
 
@@ -77,6 +84,12 @@ class ServerClock(
         val elapsed = sources.elapsedRealtimeMs()
         val delta = elapsed - a.elapsedMs
         if (delta < 0) return null // elapsedRealtime went backwards: a reboot without a boot count
+        // elapsedRealtime normally keeps counting through sleep. If the wall clock moved on far more
+        // than it did (an emulator snapshot restore freezes it), the anchor is stale: resync first.
+        // The wall clock is only compared as a delta, so a phone set to a wrong time still works.
+        val wallAtSync = kv.getLong("$prefix.wall_ms")
+        val wallNow = sources.wallClockMs()
+        if (wallAtSync != null && wallNow != null && (wallNow - wallAtSync) - delta > STALE_ANCHOR_MS) return null
         return a.serverMs + delta
     }
 
@@ -84,4 +97,9 @@ class ServerClock(
     fun nowSeconds(): Long? = nowMs()?.let { Math.floorDiv(it, 1000L) }
 
     val isSynced: Boolean get() = nowMs() != null
+
+    companion object {
+        /** Wall-clock time passing this much faster than the monotonic clock means a frozen anchor. */
+        const val STALE_ANCHOR_MS = 10 * 60 * 1000L
+    }
 }
