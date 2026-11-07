@@ -249,7 +249,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                                 Text(
                                     "Pick a size to add this to your Vault or order it.",
                                     style = RvType.bodyS,
-                                    color = Rv.Red,
+                                    color = Rv.RedText,
                                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                                 )
                             }
@@ -318,7 +318,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                             selectedSize != null -> "Size $selectedSize"
                             else -> "Select a size"
                         },
-                        color = if (sizeMissing && selectedSize == null) Rv.Red else Rv.TextMuted,
+                        color = if (sizeMissing && selectedSize == null) Rv.RedText else Rv.TextMuted,
                         modifier = Modifier.weight(1f),
                     )
                     Price(product.price, compareAt = product.compareAtPrice)
@@ -369,7 +369,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
 private fun TitleBlock(product: Product) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
-            Eyebrow("// " + product.category, color = Rv.Red)
+            Eyebrow("// " + product.category, color = Rv.RedText)
             product.compareAtPrice?.takeIf { it > product.price }?.let {
                 Chip("${(100 - product.price * 100 / it)}% off", background = Rv.RedTint)
             }
@@ -397,7 +397,7 @@ private fun SpecTile(index: Int, spec: String, modifier: Modifier = Modifier) {
             .padding(RvSpace.m),
         verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
     ) {
-        Text(index.toString().padStart(2, '0'), style = RvType.monoS, color = Rv.Red)
+        Text(index.toString().padStart(2, '0'), style = RvType.monoS, color = Rv.RedText)
         Text(spec, style = RvType.bodyS, color = Rv.Text)
     }
 }

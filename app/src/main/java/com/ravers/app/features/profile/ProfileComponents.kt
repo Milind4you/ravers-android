@@ -239,7 +239,7 @@ internal fun LabeledField(
         }
         Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             when {
-                error != null -> Text(error, style = RvType.bodyS, color = Rv.Red)
+                error != null -> Text(error, style = RvType.bodyS, color = Rv.RedText)
                 hint != null -> Text(hint, style = RvType.bodyS, color = Rv.TextDim)
             }
         }

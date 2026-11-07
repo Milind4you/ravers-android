@@ -97,10 +97,12 @@ fun FluidTabBar(
                 onDrawBehind {
                     val top = BumpHeight.toPx()
                     val tabWidth = size.width / tabs.size
-                    val cx = tabWidth * (position.value + 0.5f)
                     // Jelly: the bump widens and flattens a little in proportion to its speed.
                     val stretch = (abs(position.velocity) * 0.06f).coerceAtMost(0.4f)
-                    val half = BumpHalfWidth.toPx() * (1f + stretch)
+                    val half = (BumpHalfWidth.toPx() * (1f + stretch)).coerceAtMost(size.width / 2f)
+                    // Clamp the centre so the bump (and its bloom) never runs off the
+                    // screen edge on the first / last tab or during spring overshoot.
+                    val cx = (tabWidth * (position.value + 0.5f)).coerceIn(half, size.width - half)
                     val lift = top * (1f - stretch * 0.45f)
 
                     fun bumpEdge(path: Path) {
@@ -179,7 +181,9 @@ private fun FluidTab(
         val d = (1f - abs(bumpPosition() - index)).coerceIn(0f, 1f)
         return d * d * (3f - 2f * d)
     }
-    val tint by animateColorAsState(if (selected) Rv.Red else Rv.TextDim, RvMotion.tween(RvMotion.FAST), label = "tabTint")
+    // Icon: Red (a glyph/fill); label: RedText (text contrast). Unselected: TextMuted, full alpha.
+    val tint by animateColorAsState(if (selected) Rv.Red else Rv.TextMuted, RvMotion.tween(RvMotion.FAST), label = "tabTint")
+    val labelTint by animateColorAsState(if (selected) Rv.RedText else Rv.TextMuted, RvMotion.tween(RvMotion.FAST), label = "tabLabelTint")
 
     Box(modifier, contentAlignment = Alignment.Center) {
         // Icon (and badge) — lifted and scaled on the graphics layer only.
@@ -194,7 +198,6 @@ private fun FluidTab(
                     val s = 1f + 0.14f * p
                     scaleX = s
                     scaleY = s
-                    alpha = if (selected) 1f else 0.6f + 0.4f * p
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -232,11 +235,10 @@ private fun FluidTab(
         Text(
             tab.label.uppercase(),
             style = RvType.monoS,
-            color = tint,
+            color = labelTint,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp)
-                .graphicsLayer { alpha = if (selected) 1f else 0.7f },
+                .padding(bottom = 10.dp),
         )
     }
 }

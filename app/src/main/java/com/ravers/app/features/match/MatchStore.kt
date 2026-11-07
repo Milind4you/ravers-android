@@ -97,6 +97,8 @@ class MatchStore(
     }
 
     val matches: List<RaverProfile> get() = records.map { it.raver }
+    /** Real (non-sample) matches. The one crew count shown on Partner and Profile. */
+    val crewCount: Int get() = records.count { !it.raver.isDemo }
     val hasCandidates: Boolean get() = candidates.isNotEmpty()
     val topCandidate: RaverProfile? get() = candidates.firstOrNull()
     val isBusy: Boolean get() = isLoading || isUpdating

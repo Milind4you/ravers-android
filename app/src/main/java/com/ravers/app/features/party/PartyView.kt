@@ -206,7 +206,7 @@ private fun LazyItemScope.FeedEntry(
         ) {
             if (captionRed) Box(Modifier.size(width = 3.dp, height = 12.dp).background(Rv.Red))
             if (captionRed) Spacer(Modifier.size(RvSpace.s))
-            Text(caption.uppercase(), style = RvType.eyebrow, color = if (captionRed) Rv.Red else Rv.TextMuted)
+            Text(caption.uppercase(), style = RvType.eyebrow, color = if (captionRed) Rv.RedText else Rv.TextMuted)
             Box(
                 Modifier
                     .weight(1f)

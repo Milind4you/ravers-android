@@ -83,6 +83,12 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.TicketCheckoutFlowView
 import com.ravers.app.features.vault.VaultTab
+import com.ravers.app.features.wallet.EventKicksCard
+import com.ravers.app.features.wallet.LoadKicksPromptCard
+import com.ravers.app.features.wallet.LoadKicksSheet
+import com.ravers.app.features.wallet.WalletFreshness
+import com.ravers.app.features.wallet.rememberCanPayLive
+import com.ravers.app.features.wallet.rememberEventKicks
 import kotlinx.datetime.Clock
 
 private val HeroHeight = 460.dp
@@ -115,6 +121,11 @@ fun EventDetailView(event: Event) {
     val salesClosed = remember(event) { event.date <= Clock.System.now() }
     val saved = bookmarks.isSaved(event.id)
     val collapseRange = with(LocalDensity.current) { (HeroHeight - 120.dp).toPx() }
+    // Wallet (KICKS): all null/false with the flag off, so the screen is unchanged.
+    WalletFreshness()
+    val kicks = rememberEventKicks(event.id)
+    val payLive = rememberCanPayLive(kicks, fallbackStart = event.date)
+    var showLoadKicks by rememberSaveable { mutableStateOf(false) }
 
     fun openPasses() {
         if (showVaultPasses != null) showVaultPasses() else nav.push(Route.Vault(VaultTab.Passes))
@@ -132,6 +143,17 @@ fun EventDetailView(event: Event) {
             ) {
                 Facts(event)
                 ticket?.let { HeldPassCard(it, onShowQr = { showQr = true }, onOpenVault = ::openPasses) }
+                kicks?.let { k ->
+                    val purse = k.purse
+                    when {
+                        purse != null -> EventKicksCard(
+                            purse = purse,
+                            onPay = { nav.push(Route.WalletPay(purse.eid)) },
+                            onLoad = { showLoadKicks = true },
+                        )
+                        k.isOpen -> LoadKicksPromptCard(onLoad = { showLoadKicks = true })
+                    }
+                }
                 if (event.lineup.isNotEmpty()) Lineup(event.lineup)
                 event.about?.let { About(event.aboutTitle, it) }
                 if (!hosted && event.passes.isNotEmpty()) TicketTiers(event.passes)
@@ -169,6 +191,17 @@ fun EventDetailView(event: Event) {
                 Box(Modifier.widthIn(max = ContentMaxWidth)) {
                     when {
                         hosted -> HostedNotice()
+                        ticket != null && ticket.isActive && payLive && kicks != null ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                                RvButton(
+                                    "VIEW PASS",
+                                    { showQr = true },
+                                    Modifier.weight(1f),
+                                    variant = RvButtonVariant.Secondary,
+                                    leadingSymbol = "qrcode",
+                                )
+                                RvButton("PAY", { nav.push(Route.WalletPay(kicks.eid)) }, Modifier.weight(1f))
+                            }
                         ticket != null && ticket.isActive ->
                             RvButton("VIEW PASS", { showQr = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
                         ticket != null ->
@@ -199,6 +232,8 @@ fun EventDetailView(event: Event) {
             },
         )
     }
+
+    kicks?.let { k -> LoadKicksSheet(initialEid = k.eid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false }) }
 
     if (showQr && ticket != null && ticket.isActive) {
         PassQrSheet(event, ticket, onDismiss = { showQr = false })

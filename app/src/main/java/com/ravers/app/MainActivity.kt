@@ -1,5 +1,6 @@
 package com.ravers.app
 
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.SystemBarStyle
@@ -12,6 +13,7 @@ import com.ravers.app.app.AppViewModel
 import com.ravers.app.app.RootView
 import com.ravers.app.core.theme.RaversTheme
 import com.ravers.app.features.auth.AuthViewModel
+import com.ravers.app.features.wallet.EXTRA_PAY_EID
 
 /**
  * A [FragmentActivity] (still an androidx.activity ComponentActivity underneath, so setContent,
@@ -34,8 +36,24 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // A recreated activity (rotation, process restore) has already handled its launch intent.
+        if (savedInstanceState == null) handlePayShortcut(intent)
         setContent {
             RaversTheme { RootView(vm) }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePayShortcut(intent)
+    }
+
+    /** A6: the "Pay · <EVENT>" app shortcut carries the wallet event id; RootView opens Pay once ready. */
+    private fun handlePayShortcut(intent: Intent?) {
+        if (!BuildConfig.WALLET_ENABLED || intent == null || !intent.hasExtra(EXTRA_PAY_EID)) return
+        val eid = intent.getLongExtra(EXTRA_PAY_EID, -1L)
+        intent.removeExtra(EXTRA_PAY_EID)
+        if (eid >= 0) vm.requestPay(eid)
     }
 }

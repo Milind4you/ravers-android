@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ravers.app.BuildConfig
 import com.ravers.app.core.config.FeatureFlags
+import com.ravers.app.core.wallet.WalletFlags
 import com.ravers.app.core.storage.LocalPrefs
 import com.ravers.app.core.wallet.SharedPrefsWalletKv
 import com.ravers.app.features.auth.AuthViewModel
@@ -20,6 +21,7 @@ import com.ravers.app.features.till.TillStore
 import com.ravers.app.features.vault.VaultStore
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wallet.WalletStore
+import com.ravers.app.features.wallet.removePayShortcut
 import com.ravers.app.features.wishlist.WishlistStore
 import com.ravers.app.services.FilePurchaseHistoryCache
 import kotlinx.coroutines.CoroutineScope
@@ -38,16 +40,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var session: AppSession? by mutableStateOf(null)
         private set
 
+    /**
+     * A pay request from the app-icon shortcut (A6) that arrived before a session existed. Handed
+     * to the next session, which RootView consumes once the wallet is visible.
+     */
+    private var pendingPayEid: Long? = null
+
+    /** Called by MainActivity for the `ravers.pay_eid` shortcut extra. */
+    fun requestPay(eid: Long) {
+        val current = session
+        if (current != null) current.pendingPayEid = eid else pendingPayEid = eid
+    }
+
     fun sessionFor(userID: String): AppSession {
         session?.let { if (it.userID == userID) return it }
         session?.close()
         return AppSession(userID, getApplication(), CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[kotlinx.coroutines.Job])))
-            .also { session = it }
+            .also {
+                it.pendingPayEid = pendingPayEid
+                pendingPayEid = null
+                session = it
+            }
     }
 
     fun endSession() {
-        session?.close()
+        val ended = session ?: return
+        ended.close()
         session = null
+        // The pay shortcut belongs to the signed-in user's wallet.
+        runCatching { removePayShortcut(getApplication()) }
     }
 
     override fun onCleared() {
@@ -63,6 +84,8 @@ enum class AppTab(val label: String, val symbol: String, val selectedSymbol: Str
     Profile("Profile", "person.circle", "person.crop.circle.fill"),
 }
 
+private const val WALLET_FLAGS_KEY = "wallet.flags.v1"
+
 class AppSession(val userID: String, context: Context, val scope: CoroutineScope) {
     private val appContext = context.applicationContext
     private val prefs = LocalPrefs(context, userID)
@@ -77,13 +100,20 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
 
     // Wallet (behind BuildConfig.WALLET_ENABLED + the server flag). Lazy: nothing is created,
     // read from disk or fetched unless a flag-gated screen asks for it.
-    val flags by lazy { FeatureFlags() }
+    val flags by lazy {
+        FeatureFlags(
+            initial = prefs.json(WALLET_FLAGS_KEY, WalletFlags.serializer()),
+            persist = { prefs.putJson(WALLET_FLAGS_KEY, WalletFlags.serializer(), it) },
+        )
+    }
     val wallet by lazy { WalletStore.create(appContext, userID) }
     val till by lazy { TillStore.create(appContext, userID) }
 
     var selectedTab by mutableStateOf(AppTab.Home)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
     var requestedVaultTab by mutableStateOf<VaultTab?>(null)
+    /** Wallet event to open Pay for (from the app-icon shortcut); RootView pushes Route.WalletPay and clears it. */
+    var pendingPayEid by mutableStateOf<Long?>(null)
     val navigators: Map<AppTab, Navigator> = AppTab.entries.associateWith { Navigator() }
 
     fun showVault(tab: VaultTab) {

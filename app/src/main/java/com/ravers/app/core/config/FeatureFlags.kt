@@ -34,8 +34,11 @@ object SupabaseWalletFlagsSource : WalletFlagsSource {
 class FeatureFlags(
     private val compileEnabled: Boolean = BuildConfig.WALLET_ENABLED,
     private val source: () -> WalletFlagsSource = { SupabaseWalletFlagsSource },
+    /** Last flags saved on this phone, so the wallet still shows on an offline cold start (in the club). */
+    initial: WalletFlags? = null,
+    private val persist: (WalletFlags?) -> Unit = {},
 ) {
-    var server by mutableStateOf(WalletFlags())
+    var server by mutableStateOf(if (compileEnabled) initial ?: WalletFlags() else WalletFlags())
         private set
     var hasLoaded by mutableStateOf(false)
         private set
@@ -65,6 +68,7 @@ class FeatureFlags(
             val flags = source().fetch()
             server = flags
             lastError = null
+            runCatching { persist(flags) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -79,5 +83,6 @@ class FeatureFlags(
     suspend fun reset() = gate.withLock {
         server = WalletFlags()
         hasLoaded = false
+        runCatching { persist(null) }
     }
 }

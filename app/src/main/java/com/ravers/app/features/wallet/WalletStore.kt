@@ -566,7 +566,7 @@ object WalletMessages {
         "WALLET_DISABLED" -> "The wallet isn't available yet."
         "WALLET_FROZEN" -> "Your wallet is blocked. Contact support."
         "EVENT_CLOSED" -> "This event is closed."
-        "TOPUP_INVALID" -> "That top-up couldn't be completed."
+        "TOPUP_INVALID" -> "That load couldn't be completed."
         "RATE_LIMITED" -> "Too many attempts, wait a moment."
         "NOT_FOUND" -> "Not found."
         "BAD_REQUEST" -> message ?: "Check the details and try again."
@@ -574,16 +574,16 @@ object WalletMessages {
     }
 
     fun forReason(reason: NotReadyReason): String = when (reason) {
-        NotReadyReason.NoWallet -> "Top up to create your wallet."
+        NotReadyReason.NoWallet -> "Load KICKS to open your crate."
         NotReadyReason.KeyNotRegistered -> "Set up paying on this phone first."
         NotReadyReason.KeyInvalidated -> KEY_INVALIDATED
         NotReadyReason.LockScreenRequired -> "Set a screen lock (PIN, pattern or password) to pay with this phone."
         NotReadyReason.ClockNotSynced -> CLOCK
         NotReadyReason.Frozen -> "Your wallet is blocked. Contact support."
         NotReadyReason.EventClosed -> "This event is closed."
-        NotReadyReason.NoBalance -> "No tokens for this event. Top up first."
+        NotReadyReason.NoBalance -> "No KICKS left for this event. Load some first."
         NotReadyReason.InvalidAmount -> "Enter an amount."
-        NotReadyReason.InsufficientBalance -> "Not enough tokens for this event."
+        NotReadyReason.InsufficientBalance -> "Not enough KICKS left for this event."
         NotReadyReason.StorageError -> "Couldn't save on this phone. Free some space and try again."
     }
 }

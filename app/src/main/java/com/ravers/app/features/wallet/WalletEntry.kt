@@ -19,18 +19,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,12 +45,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ravers.app.BuildConfig
@@ -58,6 +62,8 @@ import com.ravers.app.app.Route
 import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.FullScreenCover
+import com.ravers.app.core.components.Kicks
+import com.ravers.app.core.components.KicksAmount
 import com.ravers.app.core.components.QrImage
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvBanner
@@ -132,8 +138,8 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
         val snapshot = store.snapshot
         when {
             snapshot == null && store.isLoading -> {
-                Skeleton(Modifier.fillMaxWidth().height(132.dp))
-                Skeleton(Modifier.fillMaxWidth().height(132.dp))
+                PurseCardSkeleton()
+                PurseCardSkeleton()
             }
             snapshot == null && store.loadError != null ->
                 RvErrorState(store.loadError ?: "", onRetry = { session.scope.launch { store.refresh() } })
@@ -148,42 +154,32 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
 
                 val purses = snapshot?.purses.orEmpty().sortedWith(compareByDescending<Purse> { it.isOpen }.thenBy { it.endsAt })
                 if (purses.isEmpty()) {
+                    val frozen = snapshot?.isFrozen == true
                     RvEmptyState(
                         symbol = "creditcard",
-                        title = "No tokens yet",
-                        message = "Buy tokens for an event, then pay at bars and stalls with your phone, even without internet.",
+                        title = "No KICKS yet",
+                        message = "Load KICKS for an event, then pay at bars and stalls with your phone, even offline.",
+                        actionTitle = if (frozen) null else "LOAD KICKS",
+                        onAction = if (frozen) null else ({ topUpEid = null; showTopUp = true }),
                     )
                 } else {
-                    SectionHeader("Your event tokens")
+                    SectionHeader("Your KICKS")
                     purses.forEach { purse ->
-                        PurseCard(
+                        EventKicksCard(
                             purse = purse,
                             onPay = { nav.push(Route.WalletPay(purse.eid)) },
-                            onTopUp = { topUpEid = purse.eid; showTopUp = true },
+                            onLoad = { topUpEid = purse.eid; showTopUp = true },
                         )
                     }
                 }
 
-                RvButton(
-                    "TOP UP TOKENS",
-                    onClick = { topUpEid = null; showTopUp = true },
-                    enabled = snapshot?.isFrozen != true,
-                    leadingSymbol = "plus",
-                )
-
                 val history = snapshot?.history.orEmpty()
                 if (history.isNotEmpty()) {
-                    SectionHeader("History")
-                    RvCard(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = RvSpace.l, vertical = RvSpace.s)) {
-                        history.forEachIndexed { i, item ->
-                            if (i > 0) RvDivider()
-                            HistoryRow(item, purses.firstOrNull { it.eid == item.eid }?.name)
-                        }
-                    }
+                    HistorySection(history, purses)
                 }
                 if (store.pending.isNotEmpty()) {
                     Text(
-                        "Payments made offline show here once a till confirms them. Your balance already counts them.",
+                        "KICKS you spent show here once they sync. What's left already counts them.",
                         style = RvType.bodyS,
                         color = Rv.TextDim,
                     )
@@ -192,10 +188,20 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
         }
     }
 
-    FullScreenCover(isPresented = showTopUp, onDismiss = { showTopUp = false }) {
-        TopUpScreen(initialEid = topUpEid, onClose = { showTopUp = false })
-    }
+    LoadKicksSheet(initialEid = topUpEid, isPresented = showTopUp, onDismiss = { showTopUp = false })
     alert?.let { (title, message) -> RvAlert(title, message) { alert = null } }
+}
+
+/**
+ * The load-KICKS flow (event picker → amount → test gateway) as a full-screen cover, so any
+ * screen can open it. [initialEid] preselects an event. Renders nothing while the wallet is hidden.
+ */
+@Composable
+fun LoadKicksSheet(initialEid: Long?, isPresented: Boolean, onDismiss: () -> Unit) {
+    if (!walletVisible()) return
+    FullScreenCover(isPresented = isPresented, onDismiss = onDismiss) {
+        key(initialEid) { TopUpScreen(initialEid = initialEid, onClose = onDismiss) }
+    }
 }
 
 /** "Set up paying on this phone": creates and registers the hardware-backed payer key. */
@@ -281,38 +287,46 @@ private fun KeySetupCard(onError: (Pair<String, String>) -> Unit) {
     }
 }
 
+/**
+ * One event's KICKS: status, end time, what's left, PAY and LOAD. Reusable outside the Vault
+ * (e.g. on a pass or event detail). Renders nothing while the wallet is hidden.
+ */
 @Composable
-private fun PurseCard(purse: Purse, onPay: () -> Unit, onTopUp: () -> Unit) {
+fun EventKicksCard(purse: Purse, onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modifier) {
+    if (!walletVisible()) return
     val store = LocalSession.current.wallet
     val readiness = store.readiness(purse.eid)
     val ends = parseInstant(purse.endsAt)
-    RvCard(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f)) {
-                Eyebrow(if (purse.isOpen) ends?.let { "Ends ${Fmt.dateBadge(it)} · ${Fmt.time(it)}" } ?: "Open" else "Closed")
-                Spacer(Modifier.height(RvSpace.xs))
-                Text(purse.name.uppercase(), style = RvType.displayS, color = Rv.Text, maxLines = 2)
-            }
-            if (purse.isOpen) {
-                if (readiness.isReady) Chip("READY OFFLINE", background = Rv.Success.copy(alpha = 0.14f), color = Rv.Success)
-                else Chip("NOT READY", background = Rv.Warning.copy(alpha = 0.14f), color = Rv.Warning)
-            }
+    val left = if (purse.isOpen) readiness.available else purse.balance
+    RvCard(modifier = modifier.fillMaxWidth()) {
+        if (purse.isOpen) {
+            // Own row, so the chip never squeezes the date eyebrow.
+            if (readiness.isReady) Chip("READY OFFLINE", background = Rv.Success.copy(alpha = 0.14f), color = Rv.Success)
+            else Chip("NOT READY", background = Rv.Warning.copy(alpha = 0.14f), color = Rv.Warning)
+            Spacer(Modifier.height(RvSpace.s))
         }
+        Eyebrow(if (purse.isOpen) ends?.let { "Ends ${endsLabel(it)}" } ?: "Open" else "Ended")
+        Spacer(Modifier.height(RvSpace.xs))
+        Text(purse.name.uppercase(), style = RvType.displayS, color = Rv.Text, maxLines = 2)
         Spacer(Modifier.height(RvSpace.m))
-        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.semantics(mergeDescendants = true) {}) {
-            Text(
-                Fmt.rupees(if (purse.isOpen) readiness.available else purse.balance),
-                style = RvType.displayL,
+        Row(
+            Modifier.semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+        ) {
+            KicksAmount(
+                left,
+                modifier = Modifier.alignByBaseline(),
+                numberStyle = RvType.displayL,
+                unitStyle = RvType.monoS,
                 color = if (purse.isOpen) Rv.Text else Rv.TextDim,
             )
-            Spacer(Modifier.size(RvSpace.s))
-            Text("TOKENS", style = RvType.monoS, color = Rv.TextMuted, modifier = Modifier.padding(bottom = 6.dp))
+            Text("left", style = RvType.monoS, color = Rv.TextDim, modifier = Modifier.alignByBaseline())
         }
         if (readiness.pending > 0 && purse.isOpen) {
-            Text("${Fmt.rupees(readiness.pending)} paid offline, waiting for the till to confirm", style = RvType.bodyS, color = Rv.TextDim)
+            Text("${Kicks.label(readiness.pending)} spent, not synced yet", style = RvType.bodyS, color = Rv.TextDim)
         }
         if (!purse.isOpen && purse.forfeited > 0) {
-            Text("${Fmt.rupees(purse.forfeited)} expired when the event ended", style = RvType.bodyS, color = Rv.TextDim)
+            Text("${Kicks.label(purse.forfeited)} expired when the set ended", style = RvType.bodyS, color = Rv.TextDim)
         }
         if (purse.isOpen) {
             readiness.reason?.let { reason ->
@@ -321,10 +335,56 @@ private fun PurseCard(purse: Purse, onPay: () -> Unit, onTopUp: () -> Unit) {
                     Text(WalletMessages.forReason(reason), style = RvType.bodyS, color = Rv.Warning)
                 }
             }
+            Spacer(Modifier.height(RvSpace.xs))
+            Text(Kicks.EXPIRY_NOTE, style = RvType.bodyS, color = Rv.TextDim)
             Spacer(Modifier.height(RvSpace.m))
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                 RvButton("PAY", onPay, Modifier.weight(1f), enabled = readiness.isReady, leadingSymbol = "qrcode", height = 48.dp)
-                RvButton("TOP UP", onTopUp, Modifier.weight(1f), variant = RvButtonVariant.Secondary, enabled = !readiness.frozen, height = 48.dp)
+                RvButton("LOAD", onLoad, Modifier.weight(1f), variant = RvButtonVariant.Secondary, enabled = !readiness.frozen, height = 48.dp)
+            }
+        }
+    }
+}
+
+/** "14 NOV · 4 AM" (minutes only when they aren't :00). */
+private fun endsLabel(at: Instant): String {
+    val time = if (Fmt.pattern(at, "mm") == "00") Fmt.pattern(at, "h a") else Fmt.pattern(at, "h:mm a")
+    return "${Fmt.pattern(at, "d MMM")} · $time".uppercase()
+}
+
+/** Loading placeholder shaped like [EventKicksCard]: eyebrow, title, amount, two buttons. */
+@Composable
+private fun PurseCardSkeleton() {
+    RvCard(modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Loading" }) {
+        Skeleton(Modifier.width(120.dp).height(12.dp), RvRadius.shapeXS)
+        Spacer(Modifier.height(RvSpace.s))
+        Skeleton(Modifier.fillMaxWidth(0.7f).height(22.dp), RvRadius.shapeXS)
+        Spacer(Modifier.height(RvSpace.m))
+        Skeleton(Modifier.width(160.dp).height(36.dp), RvRadius.shapeXS)
+        Spacer(Modifier.height(RvSpace.m))
+        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            Skeleton(Modifier.weight(1f).height(48.dp), RvRadius.shapeM)
+            Skeleton(Modifier.weight(1f).height(48.dp), RvRadius.shapeM)
+        }
+    }
+}
+
+/** History grouped under day headers ("SAT · 7 NOV"); rows show only the time. */
+@Composable
+private fun HistorySection(history: List<HistoryItem>, purses: List<Purse>) {
+    val singlePurse = purses.size <= 1
+    // groupBy keeps the server's (newest-first) order within and across days.
+    val days = history.groupBy { item -> parseInstant(item.at)?.let { Fmt.pattern(it, "yyyy-MM-dd") } ?: "" }
+    SectionHeader("History")
+    days.forEach { (_, items) ->
+        val at = parseInstant(items.first().at)
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            if (at != null) Eyebrow(Fmt.pattern(at, "EEE · d MMM"), modifier = Modifier.semantics { heading() })
+            RvCard(contentPadding = PaddingValues(horizontal = RvSpace.l, vertical = RvSpace.s)) {
+                items.forEachIndexed { i, item ->
+                    if (i > 0) RvDivider()
+                    HistoryRow(item, if (singlePurse) null else purses.firstOrNull { it.eid == item.eid }?.name)
+                }
             }
         }
     }
@@ -332,23 +392,30 @@ private fun PurseCard(purse: Purse, onPay: () -> Unit, onTopUp: () -> Unit) {
 
 @Composable
 private fun HistoryRow(item: HistoryItem, eventName: String?) {
-    val (label, sign, color) = when (item.type) {
-        "topup" -> Triple("Top-up", "+", Rv.Success)
-        "payment" -> Triple(item.vendorName ?: "Payment", "−", Rv.Text)
-        "reversal" -> Triple("Refund${item.vendorName?.let { " · $it" } ?: ""}", "+", Rv.Success)
-        "forfeit" -> Triple("Expired at event end", "−", Rv.TextDim)
-        else -> Triple(item.type, "", Rv.Text)
-    }
+    val amount = kotlin.math.abs(item.amount)
     val at = parseInstant(item.at)
+    val time = at?.let { Fmt.time(it) }
+    val kicks = Kicks.label(amount)
+    // label, signed amount, colour, spoken summary
+    data class Look(val label: String, val signed: Long, val color: androidx.compose.ui.graphics.Color, val spoken: String)
+    val look = when (item.type) {
+        "topup" -> Look("Loaded", amount, Rv.Success, "Loaded $kicks")
+        "payment" -> Look(item.vendorName ?: "Payment", -amount, Rv.Text, "Paid $kicks" + (item.vendorName?.let { " at $it" } ?: ""))
+        "reversal" -> Look("Refund${item.vendorName?.let { " · $it" } ?: ""}", amount, Rv.Success, "Refunded $kicks" + (item.vendorName?.let { " from $it" } ?: ""))
+        "forfeit" -> Look("Expired", -amount, Rv.TextDim, "$kicks expired")
+        else -> Look(item.type, amount, Rv.Text, "${item.type} $kicks")
+    }
+    val spoken = listOfNotNull(look.spoken, eventName, time).joinToString(", ")
     Row(
-        Modifier.fillMaxWidth().padding(vertical = RvSpace.m).semantics(mergeDescendants = true) {},
+        Modifier.fillMaxWidth().padding(vertical = RvSpace.m).clearAndSetSemantics { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = RvType.titleS, color = Rv.Text, maxLines = 1)
-            Text(listOfNotNull(eventName, at?.let { Fmt.dateTime(it) }).joinToString(" · "), style = RvType.bodyS, color = Rv.TextDim, maxLines = 1)
+            Text(look.label, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(eventName, time).joinToString(" · "), style = RvType.bodyS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text("$sign${Fmt.rupees(item.amount)}", style = RvType.price, color = color)
+        Spacer(Modifier.width(RvSpace.m))
+        KicksAmount(look.signed, color = look.color, unitColor = if (look.color == Rv.Text) Rv.TextMuted else look.color, signed = true)
     }
 }
 
@@ -375,7 +442,7 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
         Column(Modifier.fillMaxSize()) {
-            RvTopBar(onBack = onClose, title = "Top up tokens")
+            RvTopBar(onBack = onClose, title = "Load KICKS")
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = RvSpace.gutter),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
@@ -383,7 +450,7 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                     SectionHeader("Event")
                     if (events.isEmpty()) {
-                        Text(if (store.isLoading) "Loading events…" else "No events are selling tokens right now.", style = RvType.body, color = Rv.TextMuted)
+                        Text(if (store.isLoading) "Loading events…" else "No events are selling KICKS right now.", style = RvType.body, color = Rv.TextMuted)
                     }
                     events.forEach { e ->
                         EventOption(e, selected = e.eid == eid) { eid = e.eid; agreed = false }
@@ -392,9 +459,9 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                     SectionHeader("Amount")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                        TOPUP_AMOUNTS.forEach { a -> SelectChip(Fmt.rupees(a), selected = amount == a) { amount = a } }
+                        TOPUP_AMOUNTS.forEach { a -> SelectChip(Kicks.label(a), selected = amount == a) { amount = a } }
                     }
-                    Text("1 token = ₹1", style = RvType.monoS, color = Rv.TextDim)
+                    Text(Kicks.RATE_NOTE, style = RvType.monoS, color = Rv.TextDim)
                 }
                 if (event != null) {
                     Row(
@@ -420,7 +487,7 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                             if (agreed) Icon(RvIcons.of("checkmark"), null, tint = Rv.OnRed, modifier = Modifier.size(14.dp))
                         }
                         Text(
-                            "Tokens can only be used at ${event.name}. Unused tokens expire when the event ends and are not refundable.",
+                            "KICKS work only at ${event.name}. Unused KICKS expire when the set ends and are not refundable.",
                             style = RvType.bodyS,
                             color = Rv.Text,
                             modifier = Modifier.weight(1f),
@@ -431,7 +498,7 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
             }
             Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
                 RvButton(
-                    "CONTINUE · ${Fmt.rupees(amount)}",
+                    "PAY ${Fmt.rupees(amount)} FOR ${Kicks.label(amount)}",
                     onClick = { phase = TestPaymentPhase.Review },
                     enabled = event != null && agreed,
                 )
@@ -463,7 +530,7 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
             )
         }
     }
-    error?.let { RvAlert("Top-up failed", it) { error = null } }
+    error?.let { RvAlert("Couldn't load KICKS", it) { error = null } }
 }
 
 @Composable
@@ -531,7 +598,7 @@ fun WalletPayEntry(eid: Long) {
                     is PaymentPreparation.NotReady -> error = WalletMessages.forReason(prep.reason)
                     is PaymentPreparation.Ready -> {
                         val req = prep.request
-                        when (val auth = activity.authenticateWallet(req.mode, req.signature, "Pay ${Fmt.rupees(amount)}", purse?.name ?: "RAVERS.IN tokens")) {
+                        when (val auth = activity.authenticateWallet(req.mode, req.signature, "Pay ${Kicks.label(amount)}", purse?.name ?: "RAVERS.IN ${Kicks.UNIT}")) {
                             is WalletAuthResult.Success -> when (val signed = store.finishPayment(req, auth.signature)) {
                                 is PaymentSigningResult.Signed -> amountText = ""
                                 is PaymentSigningResult.Failed -> error = signed.message
@@ -547,59 +614,74 @@ fun WalletPayEntry(eid: Long) {
         }
     }
 
+    val haptics = rememberHaptics()
+    val tooMuch = amount > readiness.available
+
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
-        RvTopBar(onBack = { nav.pop() }, title = "Pay with tokens")
+        RvTopBar(onBack = { nav.pop() }, title = "Pay with ${Kicks.UNIT}")
         Column(
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = RvSpace.gutter),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
+            verticalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                 Eyebrow(purse?.name ?: "Event")
-                Text(
-                    "${Fmt.rupees(readiness.available)} available",
-                    style = RvType.titleL,
-                    color = Rv.Text,
-                )
                 if (readiness.isReady) {
                     Text("Ready to pay offline", style = RvType.monoS, color = Rv.Success)
                 } else {
                     readiness.reason?.let { Text(WalletMessages.forReason(it), style = RvType.bodyS, color = Rv.Warning) }
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                SectionHeader("Amount on the till")
-                TextField(
-                    value = amountText,
-                    onValueChange = { v -> amountText = v.filter(Char::isDigit).take(5).trimStart('0') },
-                    textStyle = RvType.displayL.copy(color = Rv.Text),
-                    prefix = { Text("₹", style = RvType.displayL, color = Rv.TextMuted) },
-                    placeholder = { Text("0", style = RvType.displayL, color = Rv.TextDim) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Rv.Surface0,
-                        unfocusedContainerColor = Rv.Surface0,
-                        focusedIndicatorColor = Rv.Red,
-                        unfocusedIndicatorColor = Rv.Border,
-                        cursorColor = Rv.Red,
-                    ),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Amount in tokens" },
+            // Amount readout: what the till shows, with what's left underneath.
+            Column(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+            ) {
+                KicksAmount(
+                    amount,
+                    numberStyle = RvType.displayXL,
+                    unitStyle = RvType.monoS,
+                    color = when {
+                        amount == 0L -> Rv.TextDim
+                        tooMuch -> Rv.Warning
+                        else -> Rv.Text
+                    },
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    PAY_QUICK_AMOUNTS.forEach { a -> SelectChip(Fmt.rupees(a), selected = amount == a) { amountText = a.toString() } }
-                }
                 Text(
-                    "Enter exactly what the till shows. Your phone doesn't need internet: the till checks the code online.",
-                    style = RvType.bodyS,
-                    color = Rv.TextDim,
+                    if (tooMuch) "Only ${Kicks.label(readiness.available)} left" else "${Kicks.label(readiness.available)} left",
+                    style = RvType.mono,
+                    color = if (tooMuch) Rv.Warning else Rv.TextMuted,
                 )
             }
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.s, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+            ) {
+                PAY_QUICK_AMOUNTS.forEach { a -> SelectChip(Kicks.number(a), selected = amount == a) { amountText = a.toString() } }
+            }
+            AmountKeypad(
+                onDigit = { d ->
+                    val next = (amountText + d).trimStart('0')
+                    if (next.length <= PAY_MAX_DIGITS) { haptics.tick(); amountText = next }
+                },
+                onBackspace = { if (amountText.isNotEmpty()) { haptics.tick(); amountText = amountText.dropLast(1) } },
+                onClear = { if (amountText.isNotEmpty()) { haptics.tick(); amountText = "" } },
+            )
+            Text(
+                "Enter exactly what the till shows. Your phone doesn't need internet: the till checks the code online.",
+                style = RvType.bodyS,
+                color = Rv.TextDim,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(RvSpace.s))
         }
-        Box(Modifier.padding(RvSpace.gutter)) {
+        Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
             RvButton(
-                if (amount > 0) "PAY ${Fmt.rupees(amount)}" else "PAY",
+                if (amount > 0) "PAY ${Kicks.label(amount)}" else "PAY",
                 onClick = ::pay,
-                enabled = readiness.isReady && amount > 0 && amount <= readiness.available,
+                enabled = readiness.isReady && amount > 0 && !tooMuch,
                 loading = working,
                 leadingSymbol = "lock.fill",
             )
@@ -611,6 +693,43 @@ fun WalletPayEntry(eid: Long) {
         qr?.let { PaymentQrScreen(it, eventName = purse?.name, onDone = { store.dismissQr(); nav.pop() }) }
     }
     error?.let { RvAlert("Can't pay", it) { error = null } }
+}
+
+private const val PAY_MAX_DIGITS = 6
+
+/** In-screen 3×4 keypad (no system keyboard, so PAY is never covered). */
+@Composable
+private fun AmountKeypad(onDigit: (Char) -> Unit, onBackspace: () -> Unit, onClear: () -> Unit) {
+    val rows = listOf("123", "456", "789")
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                row.forEach { d -> KeypadKey(d.toString(), d.toString(), Modifier.weight(1f)) { onDigit(d) } }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            KeypadKey("C", "Clear", Modifier.weight(1f), onClick = onClear)
+            KeypadKey("0", "0", Modifier.weight(1f)) { onDigit('0') }
+            KeypadKey(null, "Delete", Modifier.weight(1f), onClick = onBackspace)
+        }
+    }
+}
+
+@Composable
+private fun KeypadKey(text: String?, spoken: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .height(64.dp)
+            .clip(RvRadius.shapeM)
+            .background(Rv.Surface)
+            .border(1.dp, Rv.Hairline, RvRadius.shapeM)
+            .clearAndSetSemantics { contentDescription = spoken; role = Role.Button }
+            .pressable(onClickLabel = spoken, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (text != null) Text(text, style = RvType.displayS, color = if (text == "C") Rv.TextMuted else Rv.Text)
+        else Icon(Icons.AutoMirrored.Filled.Backspace, null, tint = Rv.Text, modifier = Modifier.size(24.dp))
+    }
 }
 
 /** Full-screen QR at maximum brightness with the 120 s countdown. */
@@ -667,10 +786,10 @@ private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Uni
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         Spacer(Modifier.weight(0.4f))
-        Eyebrow(eventName ?: "RAVERS.IN tokens")
-        Text(Fmt.rupees(qr.amount), style = RvType.displayXL, color = Rv.Text)
+        Eyebrow(eventName ?: Kicks.WALLET)
+        KicksAmount(qr.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
         Box(contentAlignment = Alignment.Center) {
-            QrImage(qr.qr, size = 280.dp, contentDescription = "Payment code for ${Fmt.rupees(qr.amount)}")
+            QrImage(qr.qr, size = 280.dp, contentDescription = "Payment code for ${Kicks.label(qr.amount)}")
             if (expired) {
                 Box(
                     Modifier.size(280.dp + RvSpace.l * 2).clip(RvRadius.shapeM).background(Rv.Background.copy(alpha = 0.88f)),
@@ -710,7 +829,7 @@ private fun PaymentDoneView(paid: HistoryItem, eventName: String?, balance: Long
         ) {
             Icon(RvIcons.of("checkmark"), null, tint = Rv.Success, modifier = Modifier.size(56.dp))
         }
-        Text(Fmt.rupees(paid.amount), style = RvType.displayXL, color = Rv.Text)
+        KicksAmount(kotlin.math.abs(paid.amount), numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
         Text("PAID", style = RvType.displayS, color = Rv.Success)
         Text(
             listOfNotNull(paid.vendorName, eventName).joinToString(" · "),
@@ -718,7 +837,7 @@ private fun PaymentDoneView(paid: HistoryItem, eventName: String?, balance: Long
             color = Rv.TextMuted,
             textAlign = TextAlign.Center,
         )
-        Text("Balance left: ${Fmt.rupees(balance)}", style = RvType.mono, color = Rv.TextMuted)
+        Text("${Kicks.label(balance)} left", style = RvType.mono, color = Rv.TextMuted)
         Spacer(Modifier.weight(1f))
         RvButton("DONE", onDone)
     }

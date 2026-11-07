@@ -126,7 +126,7 @@ fun rememberIsUnlocked(date: Instant?): Boolean {
 
 /** Mono readout: "CHAT OPENS IN 2:59:41" (ticking in isolation) or "CHAT OPEN". */
 @Composable
-fun ChatUnlockLabel(date: Instant, modifier: Modifier = Modifier, color: Color = Rv.Red) {
+fun ChatUnlockLabel(date: Instant, modifier: Modifier = Modifier, color: Color = Rv.RedText) {
     val open = rememberIsUnlocked(date)
     Row(
         modifier.semantics(mergeDescendants = true) {},
@@ -170,7 +170,7 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
     }
     val textColor = if (mine && !failed) Rv.OnRed else Rv.Text
     val metaColor = when {
-        failed -> Rv.Red
+        failed -> Rv.RedText
         mine -> Rv.OnRed.copy(alpha = 0.78f)
         else -> Rv.TextDim
     }
@@ -190,7 +190,7 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
                 .padding(horizontal = RvSpace.m, vertical = RvSpace.s + RvSpace.xxs),
             verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
         ) {
-            if (showSender && !mine) Text(line.sender.uppercase(), style = RvType.monoS, color = Rv.Red, maxLines = 1)
+            if (showSender && !mine) Text(line.sender.uppercase(), style = RvType.monoS, color = Rv.RedText, maxLines = 1)
             if (failed) {
                 Text(line.text, style = RvType.body, color = textColor)
             } else {
@@ -229,7 +229,7 @@ fun SocialChatComposer(
             verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
         ) {
             if (tooLong) {
-                Text("${draft.length} / 2,000 · Messages can contain up to 2,000 characters.", style = RvType.bodyS, color = Rv.Red)
+                Text("${draft.length} / 2,000 · Messages can contain up to 2,000 characters.", style = RvType.bodyS, color = Rv.RedText)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.Bottom) {
                 Box(
@@ -350,7 +350,7 @@ fun ChatView(raver: RaverProfile) {
                     CircleIconButton("ellipsis", contentDescription = "Options for ${raver.name}", background = Color.Transparent) { menuOpen = true }
                     DropdownMenu(menuOpen, { menuOpen = false }, Modifier.background(Rv.Surface2)) {
                         DropdownMenuItem(
-                            text = { Text("Unmatch", style = RvType.label, color = Rv.Red) },
+                            text = { Text("Unmatch", style = RvType.label, color = Rv.RedText) },
                             leadingIcon = { Icon(Icons.Filled.PersonRemove, null, tint = Rv.Red) },
                             enabled = store.isMatched(raver),
                             onClick = {
@@ -359,7 +359,7 @@ fun ChatView(raver: RaverProfile) {
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Report & block", style = RvType.label, color = Rv.Red) },
+                            text = { Text("Report & block", style = RvType.label, color = Rv.RedText) },
                             leadingIcon = { Icon(RvIcons.of("hand.raised"), null, tint = Rv.Red) },
                             enabled = store.isMatched(raver),
                             onClick = {
@@ -563,7 +563,7 @@ private fun InboxRow(raver: RaverProfile, last: ChatLine?, unlocksAt: Instant, o
                     else -> last.text
                 },
                 style = RvType.bodyS,
-                color = if (last?.state == SendState.Failed) Rv.Red else Rv.TextMuted,
+                color = if (last?.state == SendState.Failed) Rv.RedText else Rv.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -630,7 +630,7 @@ fun EventChatView(event: Event) {
                 Text(
                     if (room != null) "EVENT GROUP · ${room.memberCount} TICKET HOLDERS" else "EVENT GROUP · TICKET HOLDERS ONLY",
                     style = RvType.monoS,
-                    color = if (room != null) Rv.Red else Rv.TextDim,
+                    color = if (room != null) Rv.RedText else Rv.TextDim,
                 )
             }
             store.connectionBlip?.let {

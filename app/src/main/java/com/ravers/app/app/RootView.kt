@@ -66,6 +66,10 @@ import com.ravers.app.features.party.PartyView
 import com.ravers.app.features.profile.ProfileView
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
+import com.ravers.app.features.wallet.LivePayBar
+import com.ravers.app.features.wallet.LivePayShortcut
+import com.ravers.app.features.wallet.rememberLivePurse
+import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.launch
 
 /**
@@ -122,8 +126,12 @@ private fun AuthenticatedAppView(session: AppSession) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             launch { session.vault.load() }
             launch { session.matches.load() }
-            // Wallet flags: only when the wallet is compiled in; otherwise no call is made.
-            if (BuildConfig.WALLET_ENABLED) launch { session.flags.refresh() }
+            // Wallet flags: only when the wallet is compiled in; otherwise no call is made. With the
+            // wallet on, refresh the cached snapshot once per start/resume for the LIVE pay bar (no polling).
+            if (BuildConfig.WALLET_ENABLED) launch {
+                session.flags.refresh()
+                if (session.flags.walletEnabled) session.wallet.refresh()
+            }
         }
     }
 
@@ -194,6 +202,7 @@ private fun MainTabView(session: AppSession) {
                 }
             }
         }
+        if (BuildConfig.WALLET_ENABLED) LiveWallet(session, selection)
         RvTabBar(
             selection = selection,
             vaultCount = vault.count,
@@ -203,6 +212,40 @@ private fun MainTabView(session: AppSession) {
                 session.selectedTab = tab
             },
         )
+    }
+}
+
+/**
+ * A1 + A6: the LIVE pay bar (a sibling between the tab content and the tab bar, so the content's
+ * weighted height shrinks by exactly the bar and nothing scrollable is covered), the app-icon pay
+ * shortcut, and the shortcut's pending pay request. Only called when the wallet is compiled in;
+ * with the server flag off the bar composes nothing (zero height) and the shortcut is removed.
+ */
+@Composable
+private fun LiveWallet(session: AppSession, selection: AppTab) {
+    val visible = walletVisible()
+    val live = rememberLivePurse()
+    val nav = session.navigators.getValue(selection)
+    val top = nav.entries.lastOrNull()?.route
+    // Hidden on Pay itself and during the till.
+    val hidden = top is Route.WalletPay || top == Route.Till
+    LivePayBar(live, hidden = hidden, onPay = { eid -> nav.push(Route.WalletPay(eid)) })
+    LivePayShortcut(live?.purse)
+
+    // Shortcut launch: open Pay once the session is up and the wallet is visible. Dropped if the
+    // flags load and the wallet turns out to be off for this user (a failed load keeps it waiting).
+    val pending = session.pendingPayEid
+    val flagsLoaded = session.flags.hasLoaded && session.flags.lastError == null
+    LaunchedEffect(pending, visible, flagsLoaded) {
+        val eid = pending ?: return@LaunchedEffect
+        when {
+            visible -> {
+                session.pendingPayEid = null
+                val current = session.navigators.getValue(session.selectedTab)
+                if ((current.entries.lastOrNull()?.route as? Route.WalletPay)?.eid != eid) current.push(Route.WalletPay(eid))
+            }
+            flagsLoaded -> session.pendingPayEid = null
+        }
     }
 }
 

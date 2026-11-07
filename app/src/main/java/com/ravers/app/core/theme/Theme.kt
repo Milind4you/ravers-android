@@ -70,6 +70,11 @@ object Rv {
 
     /** Primary accent — the signal red. */
     val Red = Color(0xFFF2051F)
+    /**
+     * Red for TEXT (and thin text-sized glyphs) on dark surfaces: ≈6:1 on [Background].
+     * [Red] is for fills, strokes and large marks only (≈4.1:1 fails at 11sp).
+     */
+    val RedText = Color(0xFFFF4757)
     /** Deep red used in gradients. */
     val RedDeep = Color(0xFFA6050D)
     /** Red tint for selected fills / glows. */
@@ -221,6 +226,11 @@ object RvType {
     val mono = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp)
     val monoS = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.06.em)
     val price = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 18.sp)
+
+    /** Large numeric readout: stats, big counts. */
+    val readoutL = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 32.sp)
+    /** Medium numeric readout: day numbers, compact counts. */
+    val readoutM = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 24.sp)
 }
 
 // Typography helpers (Font+Theme.swift), now backed by the brand fonts.

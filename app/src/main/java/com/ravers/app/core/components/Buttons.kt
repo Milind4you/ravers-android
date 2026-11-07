@@ -156,7 +156,7 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, overImage: Bo
 
 /** Inline text action ("Edit", "Resend code") with a 48dp-tall hit area. */
 @Composable
-fun TextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Rv.Red, enabled: Boolean = true) {
+fun TextAction(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, color: Color = Rv.RedText, enabled: Boolean = true) {
     Box(
         modifier
             .heightIn(min = RvSpace.touch)

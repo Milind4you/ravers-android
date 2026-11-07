@@ -75,7 +75,7 @@ fun TabHeader(
         verticalAlignment = Alignment.Bottom,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            eyebrow?.let { Eyebrow(it, color = Rv.Red) }
+            eyebrow?.let { Eyebrow(it, color = Rv.RedText) }
             AutoFitText(title.uppercase(), RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
         }
         Row(verticalAlignment = Alignment.CenterVertically, content = trailing)

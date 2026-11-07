@@ -1,5 +1,16 @@
 package com.ravers.app.features.checkout
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.Chip
@@ -281,6 +292,14 @@ fun CheckoutField(
 /**
  * Segmented control with an animated red-tinted indicator. Each segment is a full
  * 48dp target that announces its role and selected state.
+ *
+ * - Concentric radii: the track is [RvRadius.m] with [RvSpace.xs] inner padding, so the
+ *   indicator uses `RvRadius.m − RvSpace.xs`.
+ * - Labels are one line and ellipsize; [badges] (e.g. counts) render as a separate small mono
+ *   badge after the label instead of being concatenated into it.
+ * - With [scrollable] (default: 4 or more segments) segments take their intrinsic width and the
+ *   track scrolls horizontally, keeping the selected segment in view.
+ * The indicator is drawn in the draw phase, so moving it never re-lays out the row.
  */
 @Composable
 fun SegmentedPicker(
@@ -289,45 +308,130 @@ fun SegmentedPicker(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     role: Role = Role.Tab,
+    badges: List<String?> = emptyList(),
+    scrollable: Boolean = options.size >= 4,
     onSelect: (Int) -> Unit,
 ) {
-    val count = options.size.coerceAtLeast(1)
-    val position by animateFloatAsState(selected.toFloat(), RvMotion.spring(), label = "segment")
-    BoxWithConstraints(
+    val reduced = LocalReducedMotion.current
+    val trackShape = RoundedCornerShape(RvRadius.m)
+    val indicatorRadius = RvRadius.m - RvSpace.xs
+    // Measured segment bounds (px, relative to the row's content), keyed by index.
+    val lefts = remember(options.size) { mutableStateListOf(*Array(options.size) { 0f }) }
+    val widths = remember(options.size) { mutableStateListOf(*Array(options.size) { 0f }) }
+    val targetLeft = lefts.getOrNull(selected) ?: 0f
+    val targetWidth = widths.getOrNull(selected) ?: 0f
+    val indicatorLeft = remember { Animatable(0f) }
+    val indicatorWidth = remember { Animatable(0f) }
+    var placed by remember { mutableStateOf(false) }
+    LaunchedEffect(targetLeft, targetWidth) {
+        if (targetWidth <= 0f) return@LaunchedEffect
+        if (!placed || reduced) {
+            indicatorLeft.snapTo(targetLeft)
+            indicatorWidth.snapTo(targetWidth)
+            placed = true
+        } else {
+            launch { indicatorLeft.animateTo(targetLeft, RvMotion.springSpec(reduced)) }
+            indicatorWidth.animateTo(targetWidth, RvMotion.springSpec(reduced))
+        }
+    }
+    val scrollState = rememberScrollState()
+    if (scrollable) {
+        LaunchedEffect(selected, targetLeft, targetWidth) {
+            if (targetWidth <= 0f) return@LaunchedEffect
+            val viewport = scrollState.viewportSize.toFloat()
+            val current = scrollState.value.toFloat()
+            val dest = when {
+                targetLeft < current -> targetLeft
+                targetLeft + targetWidth > current + viewport -> targetLeft + targetWidth - viewport
+                else -> return@LaunchedEffect
+            }.toInt().coerceIn(0, scrollState.maxValue)
+            if (reduced) scrollState.scrollTo(dest) else scrollState.animateScrollTo(dest, RvMotion.tweenSpec(reduced))
+        }
+    }
+    val fill = Rv.RedTint
+    val stroke = Rv.Red.copy(alpha = 0.55f)
+    Box(
         modifier
             .fillMaxWidth()
-            .clip(RvRadius.shapeM)
+            .clip(trackShape)
             .background(Rv.Surface0)
-            .border(1.dp, Rv.Hairline, RvRadius.shapeM)
+            .border(1.dp, Rv.Hairline, trackShape)
             .alpha(if (enabled) 1f else 0.5f)
             .padding(RvSpace.xs),
     ) {
-        val segment = maxWidth / count
-        Box(
+        Row(
             Modifier
-                .width(segment)
-                .height(RvSpace.touch)
-                .graphicsLayer { translationX = position * segment.toPx() }
-                .clip(RvRadius.shapeS)
-                .background(Rv.RedTint)
-                .border(1.dp, Rv.Red.copy(alpha = 0.55f), RvRadius.shapeS),
-        )
-        Row(Modifier.fillMaxWidth()) {
+                .fillMaxWidth()
+                .then(if (scrollable) Modifier.horizontalScroll(scrollState) else Modifier)
+                .drawBehind {
+                    val w = indicatorWidth.value
+                    if (w <= 0f) return@drawBehind
+                    val r = CornerRadius(indicatorRadius.toPx())
+                    val topLeft = Offset(indicatorLeft.value, 0f)
+                    val box = Size(w, size.height)
+                    drawRoundRect(fill, topLeft, box, r)
+                    val sw = 1.dp.toPx()
+                    drawRoundRect(
+                        stroke,
+                        topLeft + Offset(sw / 2, sw / 2),
+                        Size(box.width - sw, box.height - sw),
+                        CornerRadius(r.x - sw / 2),
+                        style = Stroke(sw),
+                    )
+                },
+        ) {
             options.forEachIndexed { i, label ->
                 val isSelected = i == selected
                 val tint by animateColorAsState(if (isSelected) Rv.Text else Rv.TextDim, RvMotion.tween(RvMotion.FAST), label = "segmentTint")
-                Box(
+                val badge = badges.getOrNull(i)
+                Row(
                     Modifier
-                        .weight(1f)
+                        .then(if (scrollable) Modifier else Modifier.weight(1f))
                         .height(RvSpace.touch)
-                        .semantics { this.selected = isSelected }
-                        .pressable(enabled = enabled, role = role, pressedScale = 0.96f) { if (!isSelected) onSelect(i) },
-                    contentAlignment = Alignment.Center,
+                        .onPlaced { c ->
+                            val x = c.positionInParent().x
+                            val w = c.size.width.toFloat()
+                            if (i < lefts.size && (lefts[i] != x || widths[i] != w)) {
+                                lefts[i] = x
+                                widths[i] = w
+                            }
+                        }
+                        .semantics(mergeDescendants = true) {
+                            this.selected = isSelected
+                            if (badge != null) contentDescription = "$label, $badge"
+                        }
+                        .pressable(enabled = enabled, role = role, pressedScale = 0.96f) { if (!isSelected) onSelect(i) }
+                        .padding(horizontal = if (scrollable) RvSpace.l else RvSpace.xs),
+                    horizontalArrangement = Arrangement.spacedBy(RvSpace.xs, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(label.uppercase(), style = RvType.eyebrow, color = tint, maxLines = 1)
+                    Text(
+                        label.uppercase(),
+                        style = RvType.eyebrow,
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        softWrap = false,
+                        modifier = if (scrollable) Modifier else Modifier.weight(1f, fill = false),
+                    )
+                    if (badge != null) SegmentBadge(badge, isSelected)
                 }
             }
         }
+    }
+}
+
+/** The small mono count badge inside a segment. */
+@Composable
+private fun SegmentBadge(text: String, selected: Boolean) {
+    Box(
+        Modifier
+            .clip(RvRadius.pill)
+            .background(if (selected) Rv.Red else Rv.Surface2)
+            .padding(horizontal = RvSpace.xs + RvSpace.xxs, vertical = RvSpace.xxs),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = RvType.monoS, color = if (selected) Rv.OnRed else Rv.TextMuted, maxLines = 1, softWrap = false)
     }
 }
 

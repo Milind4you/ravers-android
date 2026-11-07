@@ -4,14 +4,10 @@ import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.LineupSlot
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.model.UserProfile
-import kotlinx.datetime.Clock
-import kotlinx.datetime.DateTimeUnit
-import kotlinx.datetime.LocalTime
+import kotlinx.datetime.Instant
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
-import kotlinx.datetime.atTime
-import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
-import kotlinx.datetime.toLocalDateTime
 
 /** Id prefix of the signed-in host's own rave, which is shown in the feed but not bookable yet. */
 const val HOSTED_RAVE_PREFIX = "hosted-rave-"
@@ -64,15 +60,34 @@ class PartyViewModel {
     }
 }
 
+/**
+ * Fixed schedule for the curated catalog, by event id, in the venue's zone (IST).
+ *
+ * These used to be "today + N days" computed on every launch, so the same event drifted:
+ * the feed showed today+8, a ticket kept the today+8 of the day it was booked (its `tickets.event`
+ * jsonb snapshot), and the wallet kept the today+8 of the day `wallet_sandbox.sql` ran
+ * (`wallet.events.starts_at`). Doors now match the seeded `wallet.events.starts_at`.
+ */
+private val CatalogZone = TimeZone.of("Asia/Kolkata")
+private val CatalogDoors: Map<String, Instant> = mapOf(
+    "evt-void-frequency" to LocalDateTime(2026, 11, 13, 21, 0).toInstant(CatalogZone),
+    "evt-bassment-004" to LocalDateTime(2026, 11, 14, 21, 0).toInstant(CatalogZone),
+    "evt-bassment-005" to LocalDateTime(2026, 11, 14, 21, 0).toInstant(CatalogZone),
+)
+
+/**
+ * The catalog's current date for a curated event, falling back to [Event.date] (e.g. a ticket's
+ * booking-time snapshot, which can be stale) for anything not in the catalog.
+ */
+val Event.scheduledDate: Instant get() = CatalogDoors[id] ?: date
+
 private fun curatedEvents(): List<Event> {
-    val zone = TimeZone.currentSystemDefault()
-    fun doors(day: Int) = Clock.System.now().toLocalDateTime(zone).date
-        .plus(day, DateTimeUnit.DAY).atTime(LocalTime(21, 0)).toInstant(zone)
+    fun doors(id: String) = CatalogDoors.getValue(id)
 
     return listOf(
         Event(
             "evt-void-frequency", "VOID FREQUENCY", "Warehouse 7, Peenya Industrial Area", "Bengaluru", null,
-            doors(8), listOf("Techno", "Industrial"), 799, "party-1",
+            doors("evt-void-frequency"), listOf("Techno", "Industrial"), 799, "party-1",
             listOf(Pass("p1", "Phase 1", "Entry", 799, 42), Pass("p2", "Phase 2", "Entry", 999, 120)),
             "21:00", "04:00",
             lineup = listOf(
@@ -86,13 +101,13 @@ private fun curatedEvents(): List<Event> {
         ),
         Event(
             "evt-bassment-004", "BASSMENT 004", "The Bunker, Lower Parel", "Mumbai", null,
-            doors(9), listOf("Drum & Bass", "Bass"), 899, "party-2",
+            doors("evt-bassment-004"), listOf("Drum & Bass", "Bass"), 899, "party-2",
             listOf(Pass("p1", "Phase 1", "Entry", 899, 18)),
             "21:00", "04:00",
         ),
         Event(
             "evt-bassment-005", "BASSMENT 005", "The Cellar, Okhla Phase III", "Delhi", null,
-            doors(9), listOf("House"), 899, "party-3",
+            doors("evt-bassment-005"), listOf("House"), 899, "party-3",
             listOf(Pass("p1", "Phase 1", "Entry", 899, 18)),
         ),
     )

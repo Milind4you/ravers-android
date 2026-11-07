@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ravers.app.BuildConfig
+import com.ravers.app.app.AppTab
 import com.ravers.app.app.LocalAppNavigator
 import com.ravers.app.app.LocalAuth
 import com.ravers.app.app.LocalMatches
@@ -77,6 +79,7 @@ import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.components.TabHeader
+import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.model.Ticket
 import com.ravers.app.core.theme.Rv
@@ -85,6 +88,7 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.party.scheduledDate
 import com.ravers.app.features.vault.VaultTab
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
@@ -107,10 +111,11 @@ fun ProfileView() {
     LaunchedEffect(Unit) { model.load(forceRefresh = true) }
 
     val now = Clock.System.now()
-    val upcoming = vault.tickets.filter { it.isActive && it.event.date > now }.sortedBy { it.event.date }
+    // Curated events read their date from the catalog, not the ticket's booking-time snapshot.
+    val upcoming = vault.tickets.filter { it.isActive && it.event.scheduledDate > now }.sortedBy { it.event.scheduledDate }
     val profile = model.profile
     val parties = vault.tickets.filter { it.grantsEventChat }.map { it.event.id }.distinct().size
-    val crew = matches.records.count { !it.raver.isDemo }
+    val crew = matches.crewCount
 
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -147,7 +152,12 @@ fun ProfileView() {
                         )
                     }
                     item(key = "stats") {
-                        StatReadouts(parties = parties, pieces = vault.count, crew = crew)
+                        if (parties == 0 && vault.count == 0 && crew == 0) {
+                            // With passes already booked, "No parties yet" would contradict Upcoming below.
+                            if (upcoming.isEmpty()) NoPartiesLine { appNav.selectTab(AppTab.Party) }
+                        } else {
+                            StatReadouts(parties = parties, pieces = vault.count, crew = crew)
+                        }
                     }
                     val email = profile.email.trim()
                     val phone = profile.phone.trim()
@@ -250,16 +260,28 @@ private fun IdentityHeader(name: String, handle: String, city: String, memberSin
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
             ProfileAvatar(name, photo, Modifier.semantics { contentDescription = if (photo != null) "Profile photo" else "Profile monogram" })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                val cleanHandle = handle.trim().trimStart('@')
+                val hasName = name.isNotBlank()
+                // No name yet: the @handle takes the headline; never a "not set" placeholder.
+                val headline = when {
+                    hasName -> name
+                    cleanHandle.isNotEmpty() -> "@$cleanHandle"
+                    else -> "Raver"
+                }
+                // A handle is an identifier, not a name: mono, original case, never broken across lines.
                 Text(
-                    name.ifBlank { "Name not set" }.uppercase(),
-                    style = RvType.displayM,
-                    color = if (name.isBlank()) Rv.TextDim else Rv.Text,
-                    maxLines = 2,
+                    if (hasName) headline.uppercase() else headline,
+                    style = if (hasName) RvType.displayM else RvType.readoutM,
+                    color = Rv.Text,
+                    maxLines = if (hasName) 2 else 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
                 )
-                if (handle.isNotBlank()) {
-                    Text("@${handle.trim().trimStart('@')}", style = RvType.mono, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (hasName && cleanHandle.isNotEmpty()) {
+                    Text("@$cleanHandle", style = RvType.mono, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (!hasName) {
+                    TextAction("Add your name", onEdit, Modifier.offset(x = -RvSpace.xs))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
                     if (city.isNotBlank()) {
@@ -297,8 +319,25 @@ private fun Readout(value: Int, label: String, modifier: Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
     ) {
-        Text(value.toString().padStart(2, '0'), style = RvType.price.copy(fontSize = 28.sp, lineHeight = 32.sp), color = Rv.Text)
+        Text(value.toString(), style = RvType.readoutL, color = Rv.Text)
         Eyebrow(label, color = Rv.TextDim)
+    }
+}
+
+/** Replaces the stats card while every count is zero: "00 / 00 / 00" reads as a placeholder. */
+@Composable
+private fun NoPartiesLine(onFindOne: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = RvSpace.gutter)
+            .heightIn(min = RvSpace.touch)
+            .pressable(onClickLabel = "Open Party", pressedScale = 0.985f, onClick = onFindOne)
+            .semantics(mergeDescendants = true) {},
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("No parties yet · ", style = RvType.bodyS, color = Rv.TextMuted)
+        Text("Find one →", style = RvType.label, color = Rv.RedText)
     }
 }
 
@@ -349,13 +388,13 @@ private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) 
                 .padding(vertical = RvSpace.s),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(Fmt.pattern(ticket.event.date, "d"), style = RvType.price.copy(fontSize = 20.sp, lineHeight = 22.sp), color = Rv.Text)
-            Text(Fmt.pattern(ticket.event.date, "MMM").uppercase(), style = RvType.monoS, color = Rv.Red)
+            Text(Fmt.pattern(ticket.event.scheduledDate, "d"), style = RvType.readoutM, color = Rv.Text)
+            Text(Fmt.pattern(ticket.event.scheduledDate, "MMM").uppercase(), style = RvType.monoS, color = Rv.RedText)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Text(ticket.event.name, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${Fmt.pattern(ticket.event.date, "EEE · HH:mm").uppercase()} · ${ticket.tier.name.uppercase()}" +
+                "${Fmt.pattern(ticket.event.scheduledDate, "EEE · HH:mm").uppercase()} · ${ticket.tier.name.uppercase()}" +
                     if (ticket.quantity > 1) " ×${ticket.quantity}" else "",
                 style = RvType.monoS,
                 color = Rv.TextMuted,
@@ -379,7 +418,7 @@ private fun TicketQRSheet(ticket: Ticket) {
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            Eyebrow("ENTRY PASS", color = Rv.Red)
+            Eyebrow("ENTRY PASS", color = Rv.RedText)
             Text(
                 ticket.event.name.uppercase(),
                 style = RvType.displayS,
@@ -388,7 +427,7 @@ private fun TicketQRSheet(ticket: Ticket) {
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                "${Fmt.dateBadge(ticket.event.date)} · ${Fmt.time(ticket.event.date)}",
+                "${Fmt.dateBadge(ticket.event.scheduledDate)} · ${Fmt.time(ticket.event.scheduledDate)}",
                 style = RvType.mono,
                 color = Rv.TextMuted,
             )
@@ -427,7 +466,7 @@ private fun HostRaveCard(isHosting: Boolean, enabled: Boolean, modifier: Modifie
             if (isHosting) {
                 Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(Rv.Red))
-                    Eyebrow("LIVE IN PARTY", color = Rv.Red)
+                    Eyebrow("LIVE IN PARTY", color = Rv.RedText)
                 }
             }
             Text("HOST A RAVE", style = RvType.displayS, color = Rv.Text)
@@ -456,7 +495,7 @@ private fun SettingsCard(model: ProfileViewModel, modifier: Modifier) {
             ToggleRow("Ghost mode", "Hide your profile from Partner discovery", model.ghostMode, ready) { set { model.ghostMode = it } }
             ToggleRow("Show my area", "Partners see your neighbourhood, never your address", model.showMyArea, ready) { set { model.showMyArea = it } }
             ToggleRow("Share attendance", "Crew can see which parties you hold passes for", model.shareAttendance, ready) { set { model.shareAttendance = it } }
-            if (model.ghostMode) Eyebrow("You are invisible on Partner right now", color = Rv.Red, modifier = Modifier.padding(top = RvSpace.xs))
+            if (model.ghostMode) Eyebrow("You are invisible on Partner right now", color = Rv.RedText, modifier = Modifier.padding(top = RvSpace.xs))
         }
         MenuDivider(inset = false)
         Disclosure(RvIcons.of("bell"), "Notifications", "Drops, party alerts and sync requests", notificationsOpen, { notificationsOpen = !notificationsOpen }) {

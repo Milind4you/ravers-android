@@ -57,4 +57,20 @@ class FeatureFlagsTest {
         assertNotNull(flags.lastError)
         assertTrue(flags.hasLoaded)
     }
+
+    @Test fun savedFlagsShowTheWalletOfflineAndClearOnSignOut() = runBlocking {
+        var saved: WalletFlags? = null
+        val first = FeatureFlags(compileEnabled = true, source = { WalletFlagsSource { on } }, persist = { saved = it })
+        first.refresh()
+        assertEquals(on, saved)
+        // Cold start with no network: the saved flags keep the wallet visible.
+        val offline = FeatureFlags(compileEnabled = true, source = { WalletFlagsSource { throw IllegalStateException("offline") } }, initial = saved)
+        assertTrue(offline.walletEnabled)
+        offline.refresh()
+        assertTrue(offline.walletEnabled)
+        first.reset()
+        assertEquals(null, saved)
+        // Compile flag off ignores anything saved.
+        assertFalse(FeatureFlags(compileEnabled = false, initial = on).walletEnabled)
+    }
 }

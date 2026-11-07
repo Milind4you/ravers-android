@@ -287,7 +287,7 @@ private fun HeroDrop(product: Product, onOpen: () -> Unit) {
             Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(RvSpace.l),
             verticalArrangement = Arrangement.spacedBy(RvSpace.s),
         ) {
-            Eyebrow(product.category, color = Rv.Red)
+            Eyebrow(product.category, color = Rv.RedText)
             Text(
                 product.name.uppercase(),
                 style = RvType.displayL,

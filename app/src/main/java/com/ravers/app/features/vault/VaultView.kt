@@ -89,15 +89,20 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
 import com.ravers.app.features.checkout.SegmentedPicker
+import com.ravers.app.features.wallet.EventKicks
+import com.ravers.app.features.wallet.LoadKicksSheet
+import com.ravers.app.features.wallet.PassKicksRow
+import com.ravers.app.features.wallet.WalletFreshness
 import com.ravers.app.features.wallet.WalletVaultSection
+import com.ravers.app.features.wallet.rememberEventKicks
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class VaultTab(val title: String) {
     Holding("HOLDING"), Passes("PASSES"), Orders("ORDERS"),
 
-    /** Event tokens. Hidden, and never selectable, unless the wallet flag is on ([visibleVaultTabs]). */
-    Wallet("WALLET"),
+    /** Event tokens (KICKS). Hidden, and never selectable, unless the wallet flag is on ([visibleVaultTabs]). */
+    Wallet("KICKS"),
 }
 
 /** The Vault segments to show: [VaultTab.Wallet] only when the wallet is enabled. */
@@ -136,8 +141,11 @@ fun VaultView(
     var pendingRemoval by remember { mutableStateOf<VaultItem?>(null) }
     var qrTicketID by rememberSaveable { mutableStateOf<String?>(null) }
     var userRefreshing by remember { mutableStateOf(false) }
+    var showLoadKicks by rememberSaveable { mutableStateOf(false) }
+    var loadKicksEid by rememberSaveable { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(Unit) { vault.load() }
+    if (walletEnabled && shownTab == VaultTab.Passes) WalletFreshness()
     LaunchedEffect(requestedTab) {
         requestedTab?.let {
             selectedTab = it
@@ -218,8 +226,9 @@ fun VaultView(
                         VaultTab.Orders to vault.orders.size,
                     )
                     SegmentedPicker(
-                        visibleTabs.map { tab -> counts[tab]?.takeIf { it > 0 }?.let { "${tab.title} $it" } ?: tab.title },
-                        visibleTabs.indexOf(shownTab),
+                        options = visibleTabs.map { it.title },
+                        selected = visibleTabs.indexOf(shownTab),
+                        badges = visibleTabs.map { tab -> counts[tab]?.takeIf { it > 0 }?.toString() },
                     ) { selectedTab = visibleTabs[it] }
                 }
                 when (shownTab) {
@@ -243,6 +252,8 @@ fun VaultView(
                         onRetry = ::reload,
                         onShowQr = { qrTicketID = it.id },
                         onOpenChat = { nav.push(Route.EventChat(it.event)) },
+                        onPayKicks = { nav.push(Route.WalletPay(it)) },
+                        onLoadKicks = { loadKicksEid = it; showLoadKicks = true },
                     )
                     VaultTab.Orders -> ordersSection(
                         orders = vault.orders,
@@ -256,6 +267,9 @@ fun VaultView(
         }
     }
 
+    if (walletEnabled) {
+        LoadKicksSheet(initialEid = loadKicksEid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
+    }
     RvAlert("Couldn't update Vault", errorMessage) { errorMessage = null }
     pendingRemoval?.let { item ->
         RvConfirmDialog(
@@ -448,6 +462,8 @@ private fun LazyListScope.passesSection(
     onRetry: () -> Unit,
     onShowQr: (Ticket) -> Unit,
     onOpenChat: (Ticket) -> Unit,
+    onPayKicks: (Long) -> Unit,
+    onLoadKicks: (Long) -> Unit,
 ) {
     when (state) {
         SectionState.Loading -> skeletonRows("passes", 200)
@@ -464,7 +480,17 @@ private fun LazyListScope.passesSection(
                 }
             }
             items(tickets, key = { "ticket-${it.id}" }, contentType = { "ticket" }) { ticket ->
-                PassStub(ticket, onShowQr = { onShowQr(ticket) }, onOpenChat = { onOpenChat(ticket) }, modifier = Modifier.animateItem())
+                // Null unless the wallet is visible and this pass's event has a purse or is an open wallet event.
+                val kicks = rememberEventKicks(ticket.event.id)
+                PassStub(
+                    ticket,
+                    onShowQr = { onShowQr(ticket) },
+                    onOpenChat = { onOpenChat(ticket) },
+                    kicks = kicks,
+                    onPayKicks = { kicks?.let { onPayKicks(it.eid) } },
+                    onLoadKicks = { kicks?.let { onLoadKicks(it.eid) } },
+                    modifier = Modifier.animateItem(),
+                )
             }
         }
     }
@@ -481,7 +507,15 @@ private val Ticket.entryNote: String?
     }
 
 @Composable
-private fun PassStub(ticket: Ticket, onShowQr: () -> Unit, onOpenChat: () -> Unit, modifier: Modifier = Modifier) {
+private fun PassStub(
+    ticket: Ticket,
+    onShowQr: () -> Unit,
+    onOpenChat: () -> Unit,
+    modifier: Modifier = Modifier,
+    kicks: EventKicks? = null,
+    onPayKicks: () -> Unit = {},
+    onLoadKicks: () -> Unit = {},
+) {
     val event = ticket.event
     TicketStub(
         modifier,
@@ -539,6 +573,10 @@ private fun PassStub(ticket: Ticket, onShowQr: () -> Unit, onOpenChat: () -> Uni
                 TextAction("OPEN EVENT GROUP →", onOpenChat, modifier = Modifier.padding(top = RvSpace.xxs))
             } else if (ticket.paymentStatus == "pending") {
                 Text("Event group opens after payment confirmation.", style = RvType.bodyS, color = Rv.TextDim, modifier = Modifier.padding(top = RvSpace.xxs))
+            }
+            kicks?.let {
+                RvDivider(Modifier.padding(vertical = RvSpace.m))
+                PassKicksRow(it, onPay = onPayKicks, onLoad = onLoadKicks)
             }
         },
     )

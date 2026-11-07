@@ -32,11 +32,14 @@ The picked direction keeps a few brutalist accents: mono readouts, red tick mark
 | `Overlay` | white 6% | ghost controls over imagery |
 | `Glass` | #0B0B0E @78% | frosted bars (and their no-blur fallback) |
 | `Hairline` / `Border` / `BorderStrong` | white 7% / 12% / 22% | dividers, outlines |
-| `Red` / `RedDeep` / `RedTint` | #F2051F / #A6050D / red 14% | action, gradient end, selected fills |
+| `Red` / `RedDeep` / `RedTint` | #F2051F / #A6050D / red 14% | **fills only**: action, gradient end, selected fills, strokes, dots, icons |
+| `RedText` | #FF4757 | **red text** (≈6:1 on Background): red eyebrows, `TextAction`, error and status copy, selected tab label |
 | `OnRed` | white | text on red |
 | `Text` / `TextMuted` / `TextDim` | #F5F2EA / #C4BDAC / #8E897D | primary, secondary, tertiary text (all ≥4.5:1 on Background) |
 | `Success` / `Warning` | #3DDC97 / #FFB020 | status only |
 | `Scrim` | black 62% | modal scrim |
+
+**Red rule:** `Rv.Red` is for fills, strokes and glyphs; it is about 4.1:1 on Background and fails at 11sp. Any red *text* uses `Rv.RedText`. Text *on* a red fill stays `OnRed`.
 
 **Gradients** (`RvGradient`):
 - `redCTA` for primary buttons.
@@ -56,6 +59,7 @@ The picked direction keeps a few brutalist accents: mono readouts, red tick mark
 | `eyebrow` | Space Mono Bold, tracked 0.16em | 11 | UPPERCASE section labels |
 | `mono` / `monoS` | Space Mono 400 / 700 | 13 / 11 | codes, timestamps, tags |
 | `price` | Space Mono Bold | 15 | prices (always via `Price`) |
+| `readoutL` / `readoutM` | Space Mono Bold | 28 / 20 | numeric readouts: profile stats, day numbers. Plain numbers, never zero-padded. |
 
 - The minimum text size is 11sp.
 - `RvFont.system(size, weight, mono)` still exists and maps onto the brand fonts: mono goes to Space Mono, ExtraBold/Black at 20sp or larger goes to Syne, and everything else goes to Hanken. New code uses `RvType`.
@@ -98,7 +102,7 @@ The picked direction keeps a few brutalist accents: mono readouts, red tick mark
 | `PrimaryButton(...)` | Legacy wrapper for `RvButton(Primary)`. |
 | `CircleIconButton(symbol, modifier, size, iconSize, tint, background, contentDescription?, enabled, onClick)` | 48dp hit area. The label defaults from `RvIcons.label(symbol)`; pass one for specific actions. |
 | `BackButton(onClick, overImage = false)` | The only back button style. |
-| `TextAction(text, onClick, color = Red)` | 48dp-tall inline text action. |
+| `TextAction(text, onClick, color = RedText)` | 48dp-tall inline text action. |
 
 ### Structure
 
@@ -170,7 +174,7 @@ The picked direction keeps a few brutalist accents: mono readouts, red tick mark
 
 ## Rules for screens
 
-1. **Colour:** no raw colours. Use `Rv.*`, with `Color.Black` and `Color.White` alphas only over photography.
+1. **Colour:** no raw colours. Use `Rv.*`, with `Color.Black` and `Color.White` alphas only over photography. Red text is `Rv.RedText`; `Rv.Red` is fills only.
 2. **Text:** no literal sp text styles. Use `RvType.*`, optionally `.copy(color=…)`.
 3. **Spacing:** use `RvSpace.*`. Screen edges use `RvSpace.gutter`.
 4. **Radii:** use `RvRadius.*` only.

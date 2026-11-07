@@ -130,7 +130,7 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
             TabHeader("Find your crew", eyebrow = "Rave sync") {
-                MatchesButton(store.records.size) { nav.push(Route.MatchesInbox) }
+                MatchesButton(store.crewCount) { nav.push(Route.MatchesInbox) }
             }
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter),
@@ -152,7 +152,7 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
                 if (store.showingSamples) {
                     Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
                         Icon(RvIcons.of("sparkles"), null, tint = Rv.Red, modifier = Modifier.size(13.dp))
-                        Eyebrow("Sample profiles", color = Rv.Red)
+                        Eyebrow("Sample profiles", color = Rv.RedText)
                     }
                     Text(
                         "Try swiping with sample ravers. Real profiles appear here when other members are discoverable.",
@@ -514,7 +514,7 @@ private fun DeckButton(symbol: String, caption: String, label: String, size: Dp,
         ) {
             Icon(RvIcons.of(symbol), null, tint = if (primary) Rv.OnRed else Rv.Text, modifier = Modifier.size(size * 0.4f))
         }
-        Text(caption, style = RvType.monoS, color = if (primary) Rv.Red else Rv.TextMuted)
+        Text(caption, style = RvType.monoS, color = if (primary) Rv.RedText else Rv.TextMuted)
     }
 }
 
@@ -588,7 +588,7 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 ) {
-                    Eyebrow("Signal locked", color = Rv.Red)
+                    Eyebrow("Signal locked", color = Rv.RedText)
                     Text("IT'S A MATCH", style = RvType.displayXL, color = Rv.Text, textAlign = TextAlign.Center)
                     Text(
                         "You and ${raver.name} both swiped right.",
@@ -646,7 +646,7 @@ fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}) 
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
                 RvImage("subscription-logo", Modifier.size(56.dp), contentScale = ContentScale.Fit)
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                    Eyebrow("Rave sync", color = Rv.Red)
+                    Eyebrow("Rave sync", color = Rv.RedText)
                     Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs + RvSpace.xxs), verticalAlignment = Alignment.CenterVertically) {
                         Icon(RvIcons.of("lock.fill"), null, tint = Rv.TextMuted, modifier = Modifier.size(12.dp))
                         Text("MEMBERS ONLY", style = RvType.monoS, color = Rv.TextMuted)
@@ -704,7 +704,7 @@ private fun UnlockOption(
 ) {
     RvCard(color = Rv.Glass) {
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Text(number, style = RvType.price, color = Rv.Red)
+            Text(number, style = RvType.price, color = Rv.RedText)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                 Text(title, style = RvType.titleM, color = Rv.Text)
                 Text(body, style = RvType.bodyS, color = Rv.TextMuted)
