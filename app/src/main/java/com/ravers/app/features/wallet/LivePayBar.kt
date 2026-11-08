@@ -53,8 +53,8 @@ import com.ravers.app.BuildConfig
 import com.ravers.app.MainActivity
 import com.ravers.app.R
 import com.ravers.app.app.LocalSession
-import com.ravers.app.core.components.Kicks
-import com.ravers.app.core.components.KicksAmount
+import com.ravers.app.core.components.RaveTokens
+import com.ravers.app.core.components.RaveTokenAmount
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
@@ -84,7 +84,7 @@ private const val HOUR_MS = 3_600_000L
 internal const val LIVE_LEAD_MS = 2 * HOUR_MS
 /** Without a known start, a purse is live once its end is this close. */
 internal const val LIVE_UNKNOWN_START_MS = 24 * HOUR_MS
-/** In this last stretch before endsAt the bar says when the KICKS expire. */
+/** In this last stretch before endsAt the bar says when the Rave Tokens expire. */
 internal const val EXPIRY_WARNING_MS = HOUR_MS
 
 /** Shortcut id and the MainActivity extra it carries. */
@@ -103,7 +103,7 @@ private fun liveWindow(purse: Purse, startsAtMs: (Purse) -> Long?): LongRange? {
 }
 
 /**
- * The purse the LIVE bar is for: open, holding KICKS (balance > 0), and inside its live window
+ * The purse the LIVE bar is for: open, holding Rave Tokens (balance > 0), and inside its live window
  * (both edges inclusive). Several live at once → the one that ends soonest.
  */
 fun livePurse(purses: List<Purse>, nowMs: Long, startsAtMs: (Purse) -> Long?): Purse? =
@@ -189,7 +189,7 @@ private fun LivePayBarContent(live: LivePurse, onPay: (Long) -> Unit) {
     val end = isoToMs(purse.endsAt)
     val now = live.nowMs
     val expiry = end?.takeIf { it - now in 0..EXPIRY_WARNING_MS }?.let { "EXPIRES ${expiryLabel(it)}" }
-    val description = "Pay with ${Kicks.UNIT} at ${purse.name}, ${Kicks.label(left)} left"
+    val description = "Pay with ${RaveTokens.NAME} at ${purse.name}, ${RaveTokens.label(left)} left"
 
     Box(Modifier.fillMaxWidth().padding(start = RvSpace.gutter, end = RvSpace.gutter, bottom = RvSpace.xs)) {
         Row(
@@ -215,7 +215,7 @@ private fun LivePayBarContent(live: LivePurse, onPay: (Long) -> Unit) {
                 }
                 Text(purse.name, style = RvType.titleS, color = Rv.OnRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            KicksAmount(left, color = Rv.OnRed, unitColor = Rv.OnRed)
+            RaveTokenAmount(left, color = Rv.OnRed, unitColor = Rv.OnRed)
             Text("PAY ›", style = RvType.button, color = Rv.OnRed, maxLines = 1)
         }
     }

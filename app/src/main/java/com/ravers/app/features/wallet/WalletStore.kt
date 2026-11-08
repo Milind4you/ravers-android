@@ -574,16 +574,16 @@ object WalletMessages {
     }
 
     fun forReason(reason: NotReadyReason): String = when (reason) {
-        NotReadyReason.NoWallet -> "Load KICKS to open your crate."
+        NotReadyReason.NoWallet -> "Load Rave Tokens to get started."
         NotReadyReason.KeyNotRegistered -> "Set up paying on this phone first."
         NotReadyReason.KeyInvalidated -> KEY_INVALIDATED
         NotReadyReason.LockScreenRequired -> "Set a screen lock (PIN, pattern or password) to pay with this phone."
         NotReadyReason.ClockNotSynced -> CLOCK
         NotReadyReason.Frozen -> "Your wallet is blocked. Contact support."
         NotReadyReason.EventClosed -> "This event is closed."
-        NotReadyReason.NoBalance -> "No KICKS left for this event. Load some first."
+        NotReadyReason.NoBalance -> "No Rave Tokens left for this event. Load some first."
         NotReadyReason.InvalidAmount -> "Enter an amount."
-        NotReadyReason.InsufficientBalance -> "Not enough KICKS left for this event."
+        NotReadyReason.InsufficientBalance -> "Not enough Rave Tokens left for this event."
         NotReadyReason.StorageError -> "Couldn't save on this phone. Free some space and try again."
     }
 }

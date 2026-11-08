@@ -57,7 +57,6 @@ import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.DateReadout
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.FullScreenCover
-import com.ravers.app.core.components.PartnerKeyTag
 import com.ravers.app.core.components.Price
 import com.ravers.app.core.components.QrImage
 import com.ravers.app.core.components.RvAlert
@@ -89,9 +88,10 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
 import com.ravers.app.features.checkout.SegmentedPicker
+import com.ravers.app.features.wallet.RaveTokenBalancePill
 import com.ravers.app.features.wallet.EventKicks
-import com.ravers.app.features.wallet.LoadKicksSheet
-import com.ravers.app.features.wallet.PassKicksRow
+import com.ravers.app.features.wallet.LoadTokensSheet
+import com.ravers.app.features.wallet.PassTokensRow
 import com.ravers.app.features.wallet.WalletFreshness
 import com.ravers.app.features.wallet.WalletVaultSection
 import com.ravers.app.features.wallet.rememberEventKicks
@@ -101,8 +101,8 @@ import kotlinx.coroutines.launch
 enum class VaultTab(val title: String) {
     Holding("HOLDING"), Passes("PASSES"), Orders("ORDERS"),
 
-    /** Event tokens (KICKS). Hidden, and never selectable, unless the wallet flag is on ([visibleVaultTabs]). */
-    Wallet("KICKS"),
+    /** Event tokens (Rave Tokens). Hidden, and never selectable, unless the wallet flag is on ([visibleVaultTabs]). */
+    Wallet("TOKENS"),
 }
 
 /** The Vault segments to show: [VaultTab.Wallet] only when the wallet is enabled. */
@@ -180,8 +180,12 @@ fun VaultView(
     }
 
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
+        // Header badge: the user's Rave Tokens (wallet flag only); tapping it opens the TOKENS segment.
         val badge: @Composable () -> Unit = {
-            PartnerKeyTag(if (vault.hasPartnerAccess) "PARTNER KEY · ACTIVE" else "PARTNER KEY · LOCKED")
+            if (walletEnabled) {
+                val tokens = LocalSession.current.wallet.snapshot?.purses.orEmpty().filter { it.isOpen }.sumOf { it.balance }
+                RaveTokenBalancePill(tokens) { selectedTab = VaultTab.Wallet }
+            }
         }
         if (pushed) {
             RvTopBar(onBack = { nav.pop() }, title = "Vault") { badge() }
@@ -268,7 +272,7 @@ fun VaultView(
     }
 
     if (walletEnabled) {
-        LoadKicksSheet(initialEid = loadKicksEid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
+        LoadTokensSheet(initialEid = loadKicksEid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
     }
     RvAlert("Couldn't update Vault", errorMessage) { errorMessage = null }
     pendingRemoval?.let { item ->
@@ -576,7 +580,7 @@ private fun PassStub(
             }
             kicks?.let {
                 RvDivider(Modifier.padding(vertical = RvSpace.m))
-                PassKicksRow(it, onPay = onPayKicks, onLoad = onLoadKicks)
+                PassTokensRow(it, onPay = onPayKicks, onLoad = onLoadKicks)
             }
         },
     )

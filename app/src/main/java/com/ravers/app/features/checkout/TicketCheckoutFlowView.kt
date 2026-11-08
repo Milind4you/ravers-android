@@ -65,8 +65,8 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
-import com.ravers.app.features.wallet.LoadKicksPromptCard
-import com.ravers.app.features.wallet.LoadKicksSheet
+import com.ravers.app.features.wallet.LoadTokensPromptCard
+import com.ravers.app.features.wallet.LoadTokensSheet
 import com.ravers.app.features.wallet.WalletFreshness
 import com.ravers.app.features.wallet.rememberEventKicks
 import kotlinx.coroutines.launch
@@ -266,17 +266,17 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
                     }
                 }
             }
-            // Wallet (KICKS): only for an open wallet event with the flag on; null otherwise.
+            // Wallet (Rave Tokens): only for an open wallet event with the flag on; null otherwise.
             WalletFreshness()
             val kicks = rememberEventKicks(saved.event.id)?.takeIf { it.isOpen }
             if (kicks != null) {
-                LoadKicksPromptCard(onLoad = { showLoadKicks = true }, message = "Load KICKS now — skip the bar queue")
+                LoadTokensPromptCard(onLoad = { showLoadKicks = true }, message = "Load Rave Tokens now — skip the bar queue")
             }
             Spacer(Modifier.weight(1f))
             RvButton("VIEW MY PASS", onCompleted)
         }
     }
     rememberEventKicks(saved.event.id)?.takeIf { it.isOpen }?.let { k ->
-        LoadKicksSheet(initialEid = k.eid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
+        LoadTokensSheet(initialEid = k.eid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
     }
 }

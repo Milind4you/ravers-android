@@ -11,7 +11,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class KicksSurfacesTest {
+class TokenSurfacesTest {
     private val open = OpenEvent(7, "evt-void-frequency", "VOID FREQUENCY", "2026-11-14T15:30:00Z", "2026-11-14T22:30:00Z")
     private fun purse(balance: Long, status: String = "open", forfeited: Long = 0) =
         Purse(7, "evt-void-frequency", "VOID FREQUENCY", "2026-11-14T22:30:00Z", balance, status, forfeited)
