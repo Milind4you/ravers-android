@@ -88,7 +88,12 @@ private fun curatedEvents(): List<Event> {
         Event(
             "evt-void-frequency", "VOID FREQUENCY", "Warehouse 7, Peenya Industrial Area", "Bengaluru", null,
             doors("evt-void-frequency"), listOf("Techno", "Industrial"), 799, "party-1",
-            listOf(Pass("p1", "Phase 1", "Entry", 799, 42), Pass("p2", "Phase 2", "Entry", 999, 120)),
+            listOf(
+                Pass("p1", "Main Floor · Phase 1", "Centre floor, all bars", 799, 42),
+                Pass("p2", "Main Floor · Phase 2", "Centre floor, all bars", 999, 120),
+                Pass("pit", "Front Pit", "First 8 m from the stage, barrier access", 1_299, 30),
+                Pass("deck", "VIP Deck", "Raised deck, private bar and seating", 2_499, 12),
+            ),
             "21:00", "04:00",
             lineup = listOf(
                 LineupSlot("21:00", "NULLPOINT"),
@@ -102,13 +107,21 @@ private fun curatedEvents(): List<Event> {
         Event(
             "evt-bassment-004", "BASSMENT 004", "The Bunker, Lower Parel", "Mumbai", null,
             doors("evt-bassment-004"), listOf("Drum & Bass", "Bass"), 899, "party-2",
-            listOf(Pass("p1", "Phase 1", "Entry", 899, 18)),
+            listOf(
+                Pass("p1", "Main Floor · Phase 1", "Centre floor, all bars", 899, 18),
+                Pass("pit", "Front Pit", "First 8 m from the stage, barrier access", 1_399, 24),
+                Pass("deck", "VIP Deck", "Raised deck, private bar and seating", 2_799, 10),
+            ),
             "21:00", "04:00",
         ),
         Event(
             "evt-bassment-005", "BASSMENT 005", "The Cellar, Okhla Phase III", "Delhi", null,
             doors("evt-bassment-005"), listOf("House"), 899, "party-3",
-            listOf(Pass("p1", "Phase 1", "Entry", 899, 18)),
+            listOf(
+                Pass("p1", "Main Floor · Phase 1", "Centre floor, all bars", 899, 18),
+                Pass("pit", "Front Pit", "First 8 m from the stage, barrier access", 1_399, 24),
+                Pass("deck", "VIP Deck", "Raised deck, private bar and seating", 2_799, 10),
+            ),
         ),
     )
 }

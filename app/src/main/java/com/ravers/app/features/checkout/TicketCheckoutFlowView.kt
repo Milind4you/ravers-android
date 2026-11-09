@@ -80,7 +80,13 @@ import java.util.UUID
  * The header says what the screen is rather than pretending to be step 2 of 2.
  */
 @Composable
-fun TicketCheckoutFlowView(event: Event, tiers: List<Pass>, onFinish: () -> Unit, onCompleted: () -> Unit) {
+fun TicketCheckoutFlowView(
+    event: Event,
+    tiers: List<Pass>,
+    initialTierId: String? = null,
+    onFinish: () -> Unit,
+    onCompleted: () -> Unit,
+) {
     var ticket by remember { mutableStateOf<Ticket?>(null) }
     val reduced = LocalReducedMotion.current
     val slide = RvMotion.tween<IntOffset>(RvMotion.SLOW)
@@ -99,19 +105,19 @@ fun TicketCheckoutFlowView(event: Event, tiers: List<Pass>, onFinish: () -> Unit
         modifier = Modifier.fillMaxSize().background(Rv.Background),
         label = "ticketStep",
     ) { saved ->
-        if (saved != null) BookingSavedView(saved, onCompleted) else BookingForm(event, tiers, onFinish) { ticket = it }
+        if (saved != null) BookingSavedView(saved, onCompleted) else BookingForm(event, tiers, initialTierId, onFinish) { ticket = it }
     }
 }
 
 @Composable
-private fun BookingForm(event: Event, tiers: List<Pass>, onFinish: () -> Unit, onBooked: (Ticket) -> Unit) {
+private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?, onFinish: () -> Unit, onBooked: (Ticket) -> Unit) {
     val vault = LocalVault.current
     val payments = LocalPayments.current
     val scope = rememberCoroutineScope()
     // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
     val writeScope = LocalSession.current.scope
     val haptics = rememberHaptics()
-    var selectedTierID by rememberSaveable { mutableStateOf(tiers.firstOrNull()?.id ?: "") }
+    var selectedTierID by rememberSaveable { mutableStateOf(initialTierId?.takeIf { id -> tiers.any { it.id == id } } ?: tiers.firstOrNull()?.id ?: "") }
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
     var paymentDraft by remember { mutableStateOf(PaymentMethodDraft()) }
     // Survives process death so a retry reuses the same request (the server dedupes on it).

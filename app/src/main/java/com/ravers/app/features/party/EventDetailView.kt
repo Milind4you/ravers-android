@@ -107,6 +107,7 @@ fun EventDetailView(event: Event) {
     val haze = rememberRvHaze()
     val scroll = rememberScrollState()
     var showBooking by rememberSaveable { mutableStateOf(false) }
+    var bookingTierId by rememberSaveable { mutableStateOf<String?>(null) }
     var showQr by rememberSaveable { mutableStateOf(false) }
 
     val hosted = event.isHostedRave
@@ -120,6 +121,10 @@ fun EventDetailView(event: Event) {
     }
     val salesClosed = remember(event) { event.date <= Clock.System.now() }
     val saved = bookmarks.isSaved(event.id)
+    val venuePlan = remember(event.id) { if (hosted) null else venuePlanFor(event.id) }
+    val heldZoneId = ticket?.let { t -> venuePlan?.zoneFor(t.tier)?.id }
+    var selectedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
+    val shownZoneId = selectedZoneId ?: heldZoneId
     val collapseRange = with(LocalDensity.current) { (HeroHeight - 120.dp).toPx() }
     // Wallet (Rave Tokens): all null/false with the flag off, so the screen is unchanged.
     WalletFreshness()
@@ -156,7 +161,20 @@ fun EventDetailView(event: Event) {
                 }
                 if (event.lineup.isNotEmpty()) Lineup(event.lineup)
                 event.about?.let { About(event.aboutTitle, it) }
-                if (!hosted && event.passes.isNotEmpty()) TicketTiers(event.passes)
+                venuePlan?.let { plan ->
+                    VenueSection(
+                        plan = plan,
+                        passes = event.passes,
+                        heldZoneId = heldZoneId,
+                        selectedZoneId = shownZoneId,
+                        onSelect = { haptics.tick(); selectedZoneId = it },
+                        onBook = if (ticket == null && !salesClosed) { pass ->
+                            bookingTierId = pass.id
+                            showBooking = true
+                        } else null,
+                    )
+                }
+                if (!hosted && event.passes.isNotEmpty()) TicketTiers(event.passes, venuePlan)
                 if (!hosted) EventChatEntry(ticket) { nav.push(Route.EventChat(event)) }
                 Spacer(Modifier.height(BarClearance))
             }
@@ -212,7 +230,7 @@ fun EventDetailView(event: Event) {
                             RvButton("SOLD OUT", {}, variant = RvButtonVariant.Secondary, enabled = false)
                         else -> RvButton(
                             "GET PASS · FROM ${Fmt.rupees(availableTiers.first().price)}",
-                            { showBooking = true },
+                            { bookingTierId = null; showBooking = true },
                             enabled = !vault.isBusy,
                             leadingSymbol = "ticket.fill",
                         )
@@ -225,6 +243,7 @@ fun EventDetailView(event: Event) {
     FullScreenCover(showBooking && !hosted, onDismiss = { showBooking = false }) {
         TicketCheckoutFlowView(
             event, availableTiers,
+            initialTierId = bookingTierId,
             onFinish = { showBooking = false },
             onCompleted = {
                 showBooking = false
@@ -461,7 +480,7 @@ private fun About(title: String, text: String) {
 }
 
 @Composable
-private fun TicketTiers(passes: List<Pass>) {
+private fun TicketTiers(passes: List<Pass>, plan: VenuePlan?) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         SectionHeader("Tickets")
         RvCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(0.dp)) {
@@ -477,6 +496,10 @@ private fun TicketTiers(passes: List<Pass>) {
                         .padding(RvSpace.l),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    plan?.let {
+                        Box(Modifier.size(width = 3.dp, height = 32.dp).background(it.zoneFor(pass).color))
+                        Spacer(Modifier.width(RvSpace.m))
+                    }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
                         Text(pass.name, style = RvType.titleS, color = Rv.Text)
                         pass.detail?.let { Text(it, style = RvType.bodyS, color = Rv.TextMuted) }
