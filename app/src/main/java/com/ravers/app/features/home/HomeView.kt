@@ -394,10 +394,7 @@ private fun HeroDrop(
             }
             DlTopScrim()
 
-            Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
-                topBar()
-                tabs()
-            }
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth()) { topBar() }
 
             Column(
                 Modifier
@@ -405,20 +402,6 @@ private fun HeroDrop(
                     .fillMaxWidth()
                     .padding(start = Dl.Margin, end = Dl.Margin, bottom = 36.dp),
             ) {
-                Row(
-                    Modifier.dlStagger(0, play),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(Dl.Uv))
-                    Text(
-                        if (product.isPartnerKey) "The flagship drop, Partner" else "The flagship drop",
-                        style = DlType.strong.copy(fontWeight = FontWeight.Medium),
-                        color = Dl.Bone2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
                 Text(
                     name,
                     style = DlType.xl,
@@ -427,7 +410,6 @@ private fun HeroDrop(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .offset(x = (-2).dp)
-                        .padding(top = 12.dp)
                         .semantics { heading() }
                         .dlStagger(1, play),
                 )
@@ -444,16 +426,11 @@ private fun HeroDrop(
             }
         }
 
-        Column(Modifier.fillMaxWidth().padding(horizontal = Dl.Margin).dlStagger(3, play)) {
-            DlSeam()
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 92.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PriceStack(product.price, compareAt = product.compareAtPrice, modifier = Modifier.weight(1f))
-                DlButton("Shop the drop", onOpen, Modifier.padding(start = Dl.S4))
-            }
-            DlSeam()
+        // Categories sit under the photo, where the price row used to be. The photo itself opens the drop.
+        Column(Modifier.fillMaxWidth().dlStagger(2, play)) {
+            DlSeam(Modifier.padding(horizontal = Dl.Margin))
+            Box(Modifier.padding(vertical = Dl.S2)) { tabs() }
+            DlSeam(Modifier.padding(horizontal = Dl.Margin))
         }
     }
 }
