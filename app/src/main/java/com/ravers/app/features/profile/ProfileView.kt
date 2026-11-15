@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -42,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ravers.app.services.DjApplicationService
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -117,7 +120,9 @@ fun ProfileView() {
     val parties = vault.tickets.filter { it.grantsEventChat }.map { it.event.id }.distinct().size
     val crew = matches.crewCount
 
-    Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
+    // statusBarsPadding here consumes the inset (as on Parties), so scrolled content stops below the
+    // status bar and TabHeader's own status bar padding resolves to zero.
+    Box(Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 560.dp).fillMaxSize(),
             contentPadding = PaddingValues(bottom = RvSpace.xxxl),
@@ -185,6 +190,12 @@ fun ProfileView() {
                     enabled = profile != null,
                     modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l),
                 ) { nav.push(Route.HostRave) }
+            }
+            item(key = "dj-apply") {
+                DjApplyCard(
+                    enabled = profile != null,
+                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l),
+                ) { nav.push(Route.DjApply) }
             }
             item(key = "settings") {
                 SettingsCard(model, Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l))
@@ -473,6 +484,45 @@ private fun HostRaveCard(isHosting: Boolean, enabled: Boolean, modifier: Modifie
             Text("HOST A RAVE", style = RvType.displayS, color = Rv.Text)
             Text(
                 if (isHosting) "Edit or unpublish your rave." else "Share a party with the RAVERS.IN community.",
+                style = RvType.bodyS,
+                color = Rv.TextMuted,
+            )
+        }
+        Icon(RvIcons.of("chevron.right"), null, tint = Rv.TextDim, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** "Apply as a DJ": showcase on RAVERS.IN and get considered for sets. Shows the application's status once sent. */
+@Composable
+private fun DjApplyCard(enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    LaunchedEffect(Unit) { runCatching { DjApplicationService.mine() } }
+    val app = DjApplicationService.current
+    val shape = RvRadius.shapeM
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(Rv.Surface)
+            .border(1.dp, Rv.Border, shape)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+            .pressable(enabled = enabled, pressedScale = 0.985f, onClick = onClick)
+            .padding(RvSpace.l),
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(56.dp).clip(RvRadius.shapeS).background(Rv.Surface2), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Headphones, null, tint = Rv.Text, modifier = Modifier.size(26.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+            if (app != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (app.status == "declined") Rv.TextDim else Rv.Red))
+                    Eyebrow(app.status.uppercase(), color = Rv.RedText)
+                }
+            }
+            Text(if (app == null) "APPLY AS A DJ" else "YOUR DJ APPLICATION", style = RvType.displayS, color = Rv.Text)
+            Text(
+                app?.let { djStatusLine(it.status) } ?: "Showcase your sound on RAVERS.IN and get booked for parties.",
                 style = RvType.bodyS,
                 color = Rv.TextMuted,
             )

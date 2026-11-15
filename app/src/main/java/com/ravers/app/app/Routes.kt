@@ -13,6 +13,7 @@ import com.ravers.app.features.profile.AccountSettingsView
 import com.ravers.app.features.profile.EditProfileView
 import com.ravers.app.features.profile.HelpSupportView
 import com.ravers.app.features.profile.HostRaveView
+import com.ravers.app.features.profile.DjApplyView
 import com.ravers.app.features.till.TillEntry
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
@@ -28,6 +29,7 @@ sealed interface Route {
     data object MatchesInbox : Route
     data object EditProfile : Route
     data object HostRave : Route
+    data object DjApply : Route
     data object HelpSupport : Route
     data object AccountSettings : Route
     /** Staff till (wallet flag + staff role only). */
@@ -52,6 +54,7 @@ fun RouteContent(route: Route) {
         Route.MatchesInbox -> MatchesInboxView()
         Route.EditProfile -> EditProfileView()
         Route.HostRave -> HostRaveView()
+        Route.DjApply -> DjApplyView()
         Route.HelpSupport -> HelpSupportView()
         Route.AccountSettings -> AccountSettingsView()
         Route.Till -> TillEntry()

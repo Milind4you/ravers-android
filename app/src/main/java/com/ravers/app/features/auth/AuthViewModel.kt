@@ -197,6 +197,7 @@ class AuthViewModel(
         scope.launch {
             // The SDK clears local credentials before attempting server revocation.
             runCatching { service.signOut() }
+            com.ravers.app.services.DjApplicationService.reset()
             userID = null
             showLoginSuccess = false
             _emailAddress = ""
