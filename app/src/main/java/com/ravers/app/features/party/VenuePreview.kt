@@ -42,6 +42,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -353,7 +356,9 @@ private fun StageView(plan: VenuePlan, zone: VenueZone) {
     val scope = rememberCoroutineScope()
     val look = remember(zone.id) { Animatable(0f) }
     val crowd = remember(plan) { crowdFor(plan) }
-    val time: State<Float> = if (reduced) {
+    // Only animate while some of the view is on screen: offscreen, the rig holds still and costs nothing.
+    var onScreen by remember { mutableStateOf(false) }
+    val time: State<Float> = if (reduced || !onScreen) {
         remember { mutableFloatStateOf(1.3f) }
     } else {
         rememberInfiniteTransition(label = "stage").animateFloat(
@@ -369,6 +374,7 @@ private fun StageView(plan: VenuePlan, zone: VenueZone) {
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.86f)
+                .onGloballyPositioned { onScreen = it.boundsInWindow().height > 1f }
                 .clip(shape)
                 .background(Color(0xFF07070A))
                 .border(1.5.dp, zone.color.copy(alpha = 0.85f), shape)

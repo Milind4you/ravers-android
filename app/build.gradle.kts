@@ -47,8 +47,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8 + resource shrinking: smaller APK, and Compose runs optimised (non-debuggable) code.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Shareable test builds are signed with the debug key (owner's choice, 16 Nov 2026).
+            // Swap in a release keystore before any Play Store upload.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {

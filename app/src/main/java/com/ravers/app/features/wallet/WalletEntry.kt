@@ -133,7 +133,8 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
     }
 
     Column(
-        modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.l),
+        // No side padding: the Vault list already insets its items by the gutter.
+        modifier.fillMaxWidth().padding(vertical = RvSpace.l),
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         val snapshot = store.snapshot

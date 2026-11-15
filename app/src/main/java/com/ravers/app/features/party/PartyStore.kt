@@ -70,9 +70,9 @@ class PartyViewModel {
  */
 private val CatalogZone = TimeZone.of("Asia/Kolkata")
 private val CatalogDoors: Map<String, Instant> = mapOf(
-    "evt-void-frequency" to LocalDateTime(2026, 11, 13, 21, 0).toInstant(CatalogZone),
-    "evt-bassment-004" to LocalDateTime(2026, 11, 14, 21, 0).toInstant(CatalogZone),
-    "evt-bassment-005" to LocalDateTime(2026, 11, 14, 21, 0).toInstant(CatalogZone),
+    "evt-void-frequency" to LocalDateTime(2026, 11, 28, 21, 0).toInstant(CatalogZone),
+    "evt-bassment-004" to LocalDateTime(2026, 11, 29, 21, 0).toInstant(CatalogZone),
+    "evt-bassment-005" to LocalDateTime(2026, 11, 29, 21, 0).toInstant(CatalogZone),
 )
 
 /**
