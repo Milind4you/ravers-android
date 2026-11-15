@@ -32,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ravers.app.core.components.FullScreenCover
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.heading
@@ -90,6 +91,10 @@ fun PartyView() {
     val events = model.eventsFor(genre)
 
     fun open(event: Event) = nav.push(Route.EventDetail(event))
+    // DJs on the lineups of what's shown (follows the genre filter); tap opens their profile.
+    val djs = remember(events) { djsFrom(events) }
+    var openDjId by rememberSaveable { mutableStateOf<String?>(null) }
+    val openDj = djs.firstOrNull { it.id == openDjId }
     fun toggleSaved(event: Event) {
         haptics.tick()
         bookmarks.toggle(event.id)
@@ -116,6 +121,12 @@ fun PartyView() {
                     items(model.genres, key = { it }) { g ->
                         SelectChip(g, selected = g == genre) { genre = g }
                     }
+                }
+            }
+
+            if (djs.isNotEmpty()) {
+                item(key = "djs", contentType = "djs") {
+                    DjRow(djs, onOpen = { openDjId = it.id }, modifier = Modifier.padding(bottom = RvSpace.s))
                 }
             }
 
@@ -174,6 +185,15 @@ fun PartyView() {
                     )
                 }
             }
+        }
+    }
+
+    FullScreenCover(openDj != null, onDismiss = { openDjId = null }) {
+        openDj?.let { dj ->
+            DjProfile(dj, onClose = { openDjId = null }, onOpenEvent = { event ->
+                openDjId = null
+                open(event)
+            })
         }
     }
 }

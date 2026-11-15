@@ -113,6 +113,10 @@ private fun curatedEvents(): List<Event> {
                 Pass("deck", "VIP Deck", "Raised deck, private bar and seating", 2_799, 10),
             ),
             "21:00", "04:00",
+            lineup = listOf(
+                LineupSlot("22:00", "Kaali Hertz"),
+                LineupSlot("00:30", "SUBTXT", isHeadline = true),
+            ),
         ),
         Event(
             "evt-bassment-005", "BASSMENT 005", "The Cellar, Okhla Phase III", "Delhi", null,
@@ -121,6 +125,11 @@ private fun curatedEvents(): List<Event> {
                 Pass("p1", "Main Floor · Phase 1", "Centre floor, all bars", 899, 18),
                 Pass("pit", "Front Pit", "First 8 m from the stage, barrier access", 1_399, 24),
                 Pass("deck", "VIP Deck", "Raised deck, private bar and seating", 2_799, 10),
+            ),
+            "21:00", "04:00",
+            lineup = listOf(
+                LineupSlot("21:30", "Mira Sol"),
+                LineupSlot("00:00", "Deep Kavya", isHeadline = true),
             ),
         ),
     )
