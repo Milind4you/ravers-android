@@ -79,6 +79,7 @@ object RvIcons {
         "creditcard" to Icons.Outlined.CreditCard,
         "indianrupeesign.circle" to Icons.Outlined.CurrencyRupee,
         "bag" to Icons.Outlined.ShoppingBag,
+        "key" to Icons.Outlined.Key,
         "bag.fill" to Icons.Filled.ShoppingBag,
         "cart" to Icons.Outlined.ShoppingCart,
         "shippingbox" to Icons.Outlined.LocalShipping,
@@ -143,5 +144,5 @@ object RvIcons {
     fun label(symbol: String): String = labels[symbol] ?: symbol.substringBefore('.').replaceFirstChar { it.uppercase() }
 
     /** Falls back to a neutral dot for symbols that have no mapping yet. */
-    fun of(symbol: String): ImageVector = map[symbol] ?: Icons.Filled.Circle
+    fun of(symbol: String): ImageVector = com.ravers.app.core.components.door.DlIcons.map[symbol] ?: map[symbol] ?: Icons.Filled.Circle
 }

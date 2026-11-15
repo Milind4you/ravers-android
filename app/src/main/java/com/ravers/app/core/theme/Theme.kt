@@ -33,6 +33,7 @@ import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
@@ -51,7 +52,7 @@ import com.ravers.app.R
 /** Colour tokens. Prefer these over raw `Color(...)` / `Color.White.copy(...)`. */
 object Rv {
     /** App background — near-black. */
-    val Background = Color(0xFF060607)
+    val Background = Color(0xFF000000)
     /** Sunken areas: input wells, segmented tracks. */
     val Surface0 = Color(0xFF0C0D10)
     /** Default card / sheet surface. */
@@ -191,46 +192,51 @@ private fun variable(res: Int, vararg weights: Int) = FontFamily(
 )
 
 object RvFonts {
-    /** Display: Syne (400–800). */
-    val Syne = variable(R.font.syne, 400, 500, 600, 700, 800)
-    /** Body / UI: Hanken Grotesk (100–900). */
-    val Hanken = variable(R.font.hanken_grotesk, 300, 400, 500, 600, 700, 800, 900)
-    /** Readouts: dates, prices, codes, eyebrows. */
-    val SpaceMono = FontFamily(
-        Font(R.font.space_mono_regular, FontWeight.Normal),
-        Font(R.font.space_mono_bold, FontWeight.Bold),
-    )
+    /** Display: Bricolage Grotesque (200–800). Name kept so existing styles follow. */
+    val Syne = variable(R.font.bricolage, 400, 500, 600, 700, 800)
+    /** Body / UI: Geist (100–900). */
+    val Hanken = variable(R.font.geist, 300, 400, 500, 600, 700, 800, 900)
+    /** Numbers: Geist with tabular figures (no monospace in Liquid Night). */
+    val SpaceMono = Hanken
+    /** Accent: Instrument Serif italic, for one accent word in a title. */
+    val Serif = FontFamily(Font(R.font.instrument_serif_italic, FontWeight.Normal, FontStyle.Italic))
 }
 
+private const val TNUM = "tnum"
+
 /**
- * The named type scale. Display styles are meant for UPPERCASE copy;
- * [eyebrow] and the mono styles are the "frequency readout" signature.
+ * The named type scale (Liquid Night). Sentence case everywhere: display styles are Bricolage
+ * Grotesque, text is Geist, numbers are Geist with tabular figures. The old "eyebrow"/mono roles
+ * keep their names but are now quiet Geist labels with no tracking.
  */
 object RvType {
-    val displayXL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 44.sp, lineHeight = 44.sp, letterSpacing = (-0.02).em)
-    val displayL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 34.sp, lineHeight = 36.sp, letterSpacing = (-0.015).em)
-    val displayM = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 26.sp, lineHeight = 28.sp, letterSpacing = (-0.01).em)
-    val displayS = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 24.sp)
+    val displayXL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 44.sp, lineHeight = 44.sp, letterSpacing = (-0.045).em)
+    val displayL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.ExtraBold, fontSize = 36.sp, lineHeight = 37.sp, letterSpacing = (-0.04).em)
+    val displayM = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 28.sp, letterSpacing = (-0.03).em)
+    val displayS = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 24.sp, letterSpacing = (-0.02).em)
 
-    val titleL = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 26.sp)
-    val titleM = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 22.sp)
+    val titleL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 26.sp, letterSpacing = (-0.025).em)
+    val titleM = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, lineHeight = 22.sp, letterSpacing = (-0.01).em)
     val titleS = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp)
 
     val body = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 22.sp)
     val bodyS = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp)
-    val label = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 16.sp)
-    val button = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = 0.02.em)
+    val label = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 16.sp)
+    val button = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 20.sp, letterSpacing = (-0.01).em)
 
-    /** Uppercase section eyebrow, e.g. "LINEUP", "CATEGORY". */
-    val eyebrow = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.16.em)
-    val mono = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp)
-    val monoS = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 11.sp, lineHeight = 14.sp, letterSpacing = 0.06.em)
-    val price = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 18.sp)
+    /** Quiet section label (was the tracked mono eyebrow). Pass sentence-case text. */
+    val eyebrow = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 16.sp)
+    val mono = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.Medium, fontSize = 13.sp, lineHeight = 18.sp, fontFeatureSettings = TNUM)
+    val monoS = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, lineHeight = 15.sp, fontFeatureSettings = TNUM)
+    val price = TextStyle(fontFamily = RvFonts.Hanken, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 18.sp, fontFeatureSettings = TNUM)
 
     /** Large numeric readout: stats, big counts. */
-    val readoutL = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 32.sp)
+    val readoutL = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.Bold, fontSize = 30.sp, lineHeight = 32.sp, letterSpacing = (-0.03).em, fontFeatureSettings = TNUM)
     /** Medium numeric readout: day numbers, compact counts. */
-    val readoutM = TextStyle(fontFamily = RvFonts.SpaceMono, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 24.sp)
+    val readoutM = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 24.sp, letterSpacing = (-0.02).em, fontFeatureSettings = TNUM)
+
+    /** Italic serif accent word inside a title: `buildAnnotatedString { append("Just "); withStyle(RvType.accent.toSpanStyle()) { append("dropped") } }`. */
+    val accent = TextStyle(fontFamily = RvFonts.Syne, fontWeight = FontWeight.Bold, letterSpacing = (-0.01).em)
 }
 
 // Typography helpers (Font+Theme.swift), now backed by the brand fonts.
@@ -240,7 +246,7 @@ object RvFont {
     fun body(size: TextUnit) = RvType.body.copy(fontSize = size, lineHeight = size * 1.45f)
 
     fun mono(size: TextUnit, weight: FontWeight = FontWeight.Bold) =
-        TextStyle(fontSize = size, fontWeight = weight, fontFamily = RvFonts.SpaceMono)
+        TextStyle(fontSize = size, fontWeight = if (weight >= FontWeight.Bold) FontWeight.SemiBold else FontWeight.Medium, fontFamily = RvFonts.Hanken, fontFeatureSettings = TNUM)
 
     /**
      * Equivalent of SwiftUI's `.system(size:weight:)`, mapped onto the brand:
@@ -254,7 +260,7 @@ object RvFont {
             else -> RvFonts.Hanken
         }
         val w = when {
-            mono -> if (weight >= FontWeight.SemiBold) FontWeight.Bold else FontWeight.Normal
+            mono -> if (weight >= FontWeight.SemiBold) FontWeight.SemiBold else FontWeight.Medium
             family == RvFonts.Syne -> FontWeight.ExtraBold
             else -> weight
         }
@@ -262,7 +268,8 @@ object RvFont {
             fontSize = size.sp,
             fontWeight = w,
             fontFamily = family,
-            letterSpacing = if (family == RvFonts.Syne) (-0.01).em else TextUnit.Unspecified,
+            letterSpacing = if (family == RvFonts.Syne) (-0.03).em else TextUnit.Unspecified,
+            fontFeatureSettings = if (mono) TNUM else null,
         )
     }
 }

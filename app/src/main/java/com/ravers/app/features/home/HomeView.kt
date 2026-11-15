@@ -1,13 +1,7 @@
 package com.ravers.app.features.home
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,47 +11,57 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridItemScope
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImagePainter
+import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import com.ravers.app.app.AppTab
 import com.ravers.app.app.LocalAppNavigator
 import com.ravers.app.app.LocalNavigator
@@ -65,33 +69,46 @@ import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.app.LocalWishlist
 import com.ravers.app.app.Route
-import com.ravers.app.core.components.Chip
-import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.AppImages
 import com.ravers.app.core.components.FullScreenCover
-import com.ravers.app.core.components.PartnerKeyTag
-import com.ravers.app.core.components.Price
-import com.ravers.app.core.components.ProductCard
-import com.ravers.app.core.components.RvEmptyState
-import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.SectionHeader
-import com.ravers.app.core.components.SelectChip
-import com.ravers.app.core.components.TabHeader
-import com.ravers.app.core.components.pressable
+import com.ravers.app.core.components.door.DlButton
+import com.ravers.app.core.components.door.DlGhostButton
+import com.ravers.app.core.components.door.DlGlyph
+import com.ravers.app.core.components.door.DlIconButton
+import com.ravers.app.core.components.door.DlSeam
+import com.ravers.app.core.components.door.DlSkeleton
+import com.ravers.app.core.components.door.DlTabs
+import com.ravers.app.core.components.door.DlTopScrim
+import com.ravers.app.core.components.door.develop
+import com.ravers.app.core.components.door.dlPress
+import com.ravers.app.core.components.door.dlStagger
+import com.ravers.app.core.components.door.fadeBottom
 import com.ravers.app.core.components.rvSharedElement
 import com.ravers.app.core.model.Product
-import com.ravers.app.core.theme.LocalReducedMotion
-import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvGradient
-import com.ravers.app.core.theme.RvRadius
-import com.ravers.app.core.theme.RvSpace
-import com.ravers.app.core.theme.RvType
+import com.ravers.app.core.theme.Dl
+import com.ravers.app.core.theme.DlType
+import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wishlist.WishlistView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** How long after the first visit opens that newly composed items still play their entrance. */
+private const val ENTRANCE_WINDOW_MS = 1600L
+
+/** Hero: the flagship photo, full bleed, fading into black. */
+private val HeroHeight = 600.dp
+
+/** Shelf tile width ("Just dropped"); catalog tiles split the row. */
+private val ShelfTileWidth = 165.dp
 
 /**
- * The store: an editorial hero drop, the "New drops" rail, a category filter and the
- * catalog grid. One lazy grid, so the whole page scrolls as one surface.
+ * The store (Doorlight, Shop / Shop-catalog / Shop-loading boards). The flagship photo is the top
+ * of the screen, full bleed and fading into black, with the wordmark, the Wishlist and Vault
+ * icons and the category tabs over its scrim. Its name is the screen's one display-XL element.
+ * Below: the price between seams with the pearl "Shop the drop", then "Just dropped" and "The
+ * catalog" as frameless photo tiles. Section titles further down sit at 20% until they scroll up
+ * into view (light follows focus). Photos breathe as skeletons until they load, then develop.
  */
 @Composable
 fun HomeView() {
@@ -101,113 +118,164 @@ fun HomeView() {
     val nav = LocalNavigator.current
     val appNav = LocalAppNavigator.current
     val session = LocalSession.current
+    // The root already keeps tab content clear of the tab bar.
+    val dockInset = 0.dp
+    val scope = rememberCoroutineScope()
     var showWishlist by rememberSaveable { mutableStateOf(false) }
     var category by rememberSaveable { mutableStateOf(HomeViewModel.ALL) }
     val products = model.filtered(category)
+    val listState = rememberLazyListState()
+
+    // The first-show stagger plays once per session; tab switches come back settled.
+    val first = rememberFirstTime("home:hero")
+    // Only items composed while the opening plays get an entrance (not ones scrolled to later).
+    var entering by remember { mutableStateOf(first) }
+    LaunchedEffect(Unit) {
+        if (entering) {
+            delay(ENTRANCE_WINDOW_MS)
+            entering = false
+        }
+    }
 
     // A product opened from the wishlist can jump to the Vault; don't leave the cover over it.
     LaunchedEffect(session.selectedTab) { if (session.selectedTab != AppTab.Home) showWishlist = false }
 
     fun open(product: Product) = nav.push(Route.ProductDetail(product, model.catalog.filter { it.id != product.id }))
 
-    Column(Modifier.fillMaxSize().background(Rv.Background)) {
-        TabHeader("RAVERS.IN", eyebrow = "// The store") {
-            BadgedIconButton(
-                symbol = if (wishlist.count > 0) "heart.fill" else "heart",
-                count = wishlist.count,
-                tint = if (wishlist.count > 0) Rv.Red else Rv.Text,
-                label = if (wishlist.count > 0) "Wishlist, ${wishlist.count} saved" else "Wishlist",
-            ) { showWishlist = true }
-            BadgedIconButton(
-                symbol = "bag",
-                count = vault.count,
-                label = if (vault.count > 0) "Vault, ${vault.count} items" else "Vault",
-            ) { appNav.showVault(VaultTab.Holding) }
-        }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 156.dp),
-            state = rememberLazyGridState(),
+    val tabTitles = model.categories.map { it.title.displayCase() }
+    val selectedTab = model.categories.indexOfFirst { it.id == category }.coerceAtLeast(0)
+    // Index of the "The catalog" header in the list, for the hero tabs to jump to.
+    val catalogIndex = 1 + (if (model.newDrops.isNotEmpty()) 2 else 0)
+
+    val topBar: @Composable () -> Unit = {
+        StoreTopBar(
+            wishlistCount = wishlist.count,
+            vaultCount = vault.count,
+            onWishlist = { showWishlist = true },
+            onVault = { appNav.showVault(VaultTab.Holding) },
+        )
+    }
+
+    Box(Modifier.fillMaxSize().background(Dl.Black)) {
+        LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxl),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+            contentPadding = PaddingValues(bottom = dockInset + Dl.S5),
         ) {
-            model.heroProduct?.let { hero ->
-                fullWidth("hero") { HeroDrop(hero) { open(hero) } }
-            }
-            if (model.newDrops.isNotEmpty()) {
-                fullWidth("drops") {
-                    Column(Modifier.padding(top = RvSpace.l), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                        SectionHeader("New drops")
-                        LazyRow(
-                            Modifier.bleed(RvSpace.gutter),
-                            contentPadding = PaddingValues(horizontal = RvSpace.gutter),
-                            horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-                        ) {
-                            items(model.newDrops, key = { it.id }) { drop ->
-                                ProductCard(
-                                    drop,
-                                    Modifier.width(164.dp),
-                                    onClick = { open(drop) },
-                                    isWishlisted = wishlist.contains(drop),
-                                    onToggleWishlist = { wishlist.toggle(drop) },
-                                )
+            val hero = model.heroProduct
+            if (hero != null) {
+                item(key = "hero", contentType = "hero") {
+                    HeroDrop(
+                        hero,
+                        play = entering,
+                        onOpen = { open(hero) },
+                        topBar = topBar,
+                        tabs = {
+                            CategoryTabs(tabTitles, selectedTab) { i ->
+                                category = model.categories[i].id
+                                // From the hero, a category is a shortcut into the catalog.
+                                scope.launch { listState.animateScrollToItem(catalogIndex) }
                             }
-                        }
-                    }
-                }
-            }
-            fullWidth("filter") {
-                Column(Modifier.padding(top = RvSpace.l), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        SectionHeader("Catalog", Modifier.weight(1f))
-                        Text(
-                            "${products.size.toString().padStart(2, '0')} ${if (products.size == 1) "PIECE" else "PIECES"}",
-                            style = RvType.monoS,
-                            color = Rv.TextDim,
-                            modifier = Modifier.semantics {
-                                liveRegion = LiveRegionMode.Polite
-                                contentDescription = "${products.size} ${if (products.size == 1) "piece" else "pieces"}"
-                            },
-                        )
-                    }
-                    LazyRow(
-                        Modifier.bleed(RvSpace.gutter),
-                        contentPadding = PaddingValues(horizontal = RvSpace.gutter),
-                        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-                    ) {
-                        items(model.categories, key = { it.id }) { option ->
-                            SelectChip(
-                                option.title,
-                                selected = category == option.id,
-                                modifier = Modifier.heightIn(min = RvSpace.touch),
-                            ) { category = option.id }
-                        }
-                    }
-                }
-            }
-            if (products.isEmpty()) {
-                fullWidth("empty") {
-                    RvEmptyState(
-                        "tshirt",
-                        "Nothing here yet",
-                        "This rack is empty for now. New pieces land with every drop.",
-                        actionTitle = "SHOW EVERYTHING",
-                        onAction = { category = HomeViewModel.ALL },
+                        },
                     )
                 }
             } else {
-                items(products, key = { it.id }, contentType = { "product" }) { product ->
-                    ProductCard(
-                        product,
-                        Modifier.animateItem(),
-                        onClick = { open(product) },
-                        isWishlisted = wishlist.contains(product),
-                        onToggleWishlist = { wishlist.toggle(product) },
+                item(key = "top", contentType = "top") {
+                    Column(Modifier.fillMaxWidth()) {
+                        topBar()
+                        CategoryTabs(tabTitles, selectedTab) { i -> category = model.categories[i].id }
+                    }
+                }
+            }
+
+            if (model.newDrops.isNotEmpty()) {
+                item(key = "drops-header", contentType = "header") {
+                    SectionTitle(
+                        "Just dropped",
+                        Modifier
+                            .padding(start = Dl.Margin, end = Dl.Margin, top = Dl.S5, bottom = Dl.S4)
+                            .exposeInList(listState, "drops-header"),
+                    )
+                }
+                item(key = "drops", contentType = "shelf") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = Dl.Margin),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(model.newDrops, key = { _, drop -> drop.id }, contentType = { _, _ -> "drop" }) { index, drop ->
+                            CatalogTile(
+                                drop,
+                                Modifier.width(ShelfTileWidth).dlStagger(index, play = entering),
+                                saved = wishlist.contains(drop),
+                                onOpen = { open(drop) },
+                                onToggleWishlist = { wishlist.toggle(drop) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "catalog-header", contentType = "header") {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = Dl.Margin, end = Dl.Margin, top = Dl.S6)
+                        .exposeInList(listState, "catalog-header"),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    SectionTitle("The catalog", Modifier.weight(1f))
+                    val count = "${products.size} ${if (products.size == 1) "piece" else "pieces"}"
+                    Text(
+                        count,
+                        style = DlType.label,
+                        color = Dl.Ash,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .clearAndSetSemantics {
+                                liveRegion = LiveRegionMode.Polite
+                                contentDescription = count
+                            },
                     )
                 }
             }
+            item(key = "chips", contentType = "chips") {
+                CategoryTabs(tabTitles, selectedTab, Modifier.padding(top = Dl.S1, bottom = Dl.S3)) { i -> category = model.categories[i].id }
+            }
+            if (products.isEmpty()) {
+                item(key = "empty-catalog") { EmptyRack(Modifier.padding(horizontal = Dl.Margin, vertical = Dl.S5)) { category = HomeViewModel.ALL } }
+            } else {
+                itemsIndexed(products.chunked(2), key = { _, pair -> "catalog-${pair.first().id}" }) { index, pair ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Dl.Margin)
+                            .padding(bottom = 14.dp)
+                            .dlStagger(index, play = entering),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        pair.forEach { product ->
+                            CatalogTile(
+                                product,
+                                Modifier.weight(1f),
+                                saved = wishlist.contains(product),
+                                onOpen = { open(product) },
+                                onToggleWishlist = { wishlist.toggle(product) },
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
         }
+        // Once the hero scrolls away, nothing may run under the status bar.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsTopHeight(WindowInsets.statusBars)
+                .graphicsLayer { alpha = if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) 1f else 0f }
+                .background(Dl.Black),
+        )
     }
 
     FullScreenCover(showWishlist, onDismiss = { showWishlist = false }) {
@@ -215,125 +283,332 @@ fun HomeView() {
     }
 }
 
-private fun androidx.compose.foundation.lazy.grid.LazyGridScope.fullWidth(key: String, content: @Composable LazyGridItemScope.() -> Unit) =
-    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = key, content = content)
-
-/** Lets a horizontal rail run edge to edge past the parent's [inset] gutter. */
-private fun Modifier.bleed(inset: Dp): Modifier = layout { measurable, constraints ->
-    val px = inset.roundToPx()
-    val placeable = measurable.measure(
-        constraints.copy(minWidth = constraints.minWidth + px * 2, maxWidth = constraints.maxWidth + px * 2),
-    )
-    layout(placeable.width - px * 2, placeable.height) { placeable.place(-px, 0) }
+/**
+ * Light follows focus, scrubbed 1:1 with the scroll: an item low in the viewport (what is next)
+ * sits at [Dl.DIM] and comes up to full exposure as it rises. Read in the draw phase only.
+ */
+private fun Modifier.exposeInList(state: LazyListState, key: Any): Modifier = graphicsLayer {
+    val info = state.layoutInfo
+    val item = info.visibleItemsInfo.firstOrNull { it.key == key }
+    alpha = if (item == null) 1f else {
+        val end = info.viewportEndOffset.toFloat().coerceAtLeast(1f)
+        val dim = end * 0.78f
+        val full = end * 0.6f
+        val y = item.offset.toFloat()
+        val t = ((dim - y) / (dim - full)).coerceIn(0f, 1f)
+        Dl.DIM + (1f - Dl.DIM) * t
+    }
 }
 
-/** Header icon with a red count badge; the badge is folded into the spoken [label]. */
+/** A section title in display M (the scrolling store's second voice, dimmed until in focus). */
 @Composable
-private fun BadgedIconButton(symbol: String, count: Int, label: String, tint: Color = Rv.Text, onClick: () -> Unit) {
-    Box {
-        CircleIconButton(symbol, tint = tint, contentDescription = label, onClick = onClick)
-        if (count > 0) {
-            Text(
-                if (count > 99) "99+" else "$count",
-                style = RvType.monoS,
-                color = Rv.OnRed,
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = (-2).dp, y = 2.dp)
-                    .sizeIn(minWidth = 18.dp, minHeight = 18.dp)
-                    .clip(RvRadius.pill)
-                    .background(Rv.Red)
-                    .border(1.5.dp, Rv.Background, RvRadius.pill)
-                    .padding(horizontal = RvSpace.xs)
-                    .clearAndSetSemantics {},
-            )
-        }
+private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = DlType.m,
+        color = Dl.Bone,
+        maxLines = 1,
+        modifier = modifier.semantics { heading() },
+    )
+}
+
+/** Category filter as text tabs, scrolling sideways from the margin. */
+@Composable
+private fun CategoryTabs(titles: List<String>, selected: Int, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = Dl.Margin),
+    ) {
+        DlTabs(titles, selected, onSelect)
     }
 }
 
 /**
- * The flagship drop: a big 4:5 photo with a slowly drifting red bleed, the name in
- * Syne and a mono price. The photo morphs into the product page's hero.
+ * The top bar: the "ravers.in" wordmark (".in" light in bone-2) and two icons, Wishlist and the
+ * Vault bag, each with its UV count badge.
  */
 @Composable
-private fun HeroDrop(product: Product, onOpen: () -> Unit) {
-    Box(
+private fun StoreTopBar(wishlistCount: Int, vaultCount: Int, onWishlist: () -> Unit, onVault: () -> Unit) {
+    Row(
         Modifier
             .fillMaxWidth()
-            .widthIn(max = 560.dp)
-            .aspectRatio(0.8f)
-            .clip(RvRadius.shapeL)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, RvRadius.shapeL)
-            .pressable(onClickLabel = "Open ${product.name}", pressedScale = 0.985f, onClick = onOpen),
+            .statusBarsPadding()
+            .height(Dl.TopBar)
+            .padding(start = Dl.Margin, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        RvImage(
-            product.imageName,
-            Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}", RvRadius.shapeM),
-            contentDescription = product.name,
+        Text(
+            buildAnnotatedString {
+                append("ravers")
+                withStyle(SpanStyle(fontWeight = FontWeight.Light, color = Dl.Bone2)) { append(".in") }
+            },
+            style = DlType.title.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.03).em),
+            color = Dl.Bone,
+            modifier = Modifier
+                .weight(1f)
+                .clearAndSetSemantics {
+                    heading()
+                    contentDescription = "RAVERS.IN"
+                },
         )
-        Box(Modifier.fillMaxSize().signalBleed())
-        Box(Modifier.fillMaxSize().background(RvGradient.imageScrim))
-        Row(
-            Modifier.fillMaxWidth().padding(RvSpace.m),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Chip("Flagship drop", background = Rv.Red, color = Rv.OnRed)
-            if (product.isPartnerKey) PartnerKeyTag()
+        DlIconButton(
+            symbol = if (wishlistCount > 0) "heart.fill" else "heart",
+            contentDescription = "Wishlist",
+            onClick = onWishlist,
+            badge = wishlistCount,
+        )
+        DlIconButton(symbol = "bag", contentDescription = "Vault", onClick = onVault, badge = vaultCount)
+    }
+}
+
+/**
+ * The flagship drop: a 600dp full-bleed photo fading into black (it morphs into the product page),
+ * the top bar and tabs over its scrim, the live line in UV and the name in display XL. Under the
+ * photo, the price between seams and the pearl "Shop the drop".
+ */
+@Composable
+private fun HeroDrop(
+    product: Product,
+    play: Boolean,
+    onOpen: () -> Unit,
+    topBar: @Composable () -> Unit,
+    tabs: @Composable () -> Unit,
+) {
+    val name = product.name.displayCase()
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(HeroHeight)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .fadeBottom()
+                    .dlPress(onClickLabel = "Open $name", pressedFill = Color.Transparent, onClick = onOpen),
+            ) {
+                DlPhoto(
+                    product.imageName,
+                    Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}"),
+                    contentDescription = "$name, the flagship drop",
+                    alignment = Alignment.TopCenter,
+                )
+            }
+            DlTopScrim()
+
+            Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
+                topBar()
+                tabs()
+            }
+
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = Dl.Margin, end = Dl.Margin, bottom = 36.dp),
+            ) {
+                Row(
+                    Modifier.dlStagger(0, play),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(Dl.Uv))
+                    Text(
+                        if (product.isPartnerKey) "The flagship drop, Partner" else "The flagship drop",
+                        style = DlType.strong.copy(fontWeight = FontWeight.Medium),
+                        color = Dl.Bone2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    name,
+                    style = DlType.xl,
+                    color = Dl.Bone,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .offset(x = (-2).dp)
+                        .padding(top = 12.dp)
+                        .semantics { heading() }
+                        .dlStagger(1, play),
+                )
+                product.description?.let {
+                    Text(
+                        it,
+                        style = DlType.body,
+                        color = Dl.Bone2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 12.dp).dlStagger(2, play),
+                    )
+                }
+            }
         }
-        Column(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(RvSpace.l),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.s),
-        ) {
-            Eyebrow(product.category, color = Rv.RedText)
-            Text(
-                product.name.uppercase(),
-                style = RvType.displayL,
-                color = Rv.Text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { heading() },
-            )
-            product.description?.let {
-                Text(it, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = Dl.Margin).dlStagger(3, play)) {
+            DlSeam()
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 92.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PriceStack(product.price, compareAt = product.compareAtPrice, modifier = Modifier.weight(1f))
+                DlButton("Shop the drop", onOpen, Modifier.padding(start = Dl.S4))
             }
-            Row(Modifier.padding(top = RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                Price(product.price, compareAt = product.compareAtPrice, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
-                Spacer(Modifier.weight(1f))
-                Eyebrow("Shop now →", color = Rv.Text)
-            }
+            DlSeam()
         }
     }
 }
 
 /**
- * A crimson bleed that drifts across the hero. The brush is built once per size in
- * [drawWithCache]; the animated offset is only read in the draw phase, so the hero
- * never recomposes or re-lays out per frame. Frozen under reduced motion.
+ * A frameless catalogue tile: the photo (no radius, no card), the name, the price (struck compare
+ * price in ash), "Partner" when it is a Partner Key piece, and a 48dp heart.
  */
 @Composable
-private fun Modifier.signalBleed(): Modifier {
-    val reduced = LocalReducedMotion.current
-    val drift = if (reduced) null else rememberInfiniteTransition(label = "heroBleed").animateFloat(
-        0f, 1f, infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Reverse), label = "drift",
-    )
-    return drawWithCache {
-        val width = size.width
-        val brush = Brush.linearGradient(
-            0f to Color.Transparent,
-            0.35f to Rv.RedDeep.copy(alpha = 0.16f),
-            0.5f to Rv.Red.copy(alpha = 0.09f),
-            0.65f to Rv.RedDeep.copy(alpha = 0.16f),
-            1f to Color.Transparent,
-            start = Offset.Zero,
-            end = Offset(width * 2f, size.height),
-        )
-        val band = Size(width * 2f, size.height)
-        onDrawBehind {
-            val t = drift?.value ?: 0.5f
-            translate(left = -width * t) { drawRect(brush, size = band) }
+private fun CatalogTile(
+    product: Product,
+    modifier: Modifier = Modifier,
+    saved: Boolean,
+    onOpen: () -> Unit,
+    onToggleWishlist: () -> Unit,
+) {
+    val name = product.name.displayCase()
+    Column(modifier) {
+        Column(Modifier.fillMaxWidth().dlPress(onClickLabel = "Open $name", onClick = onOpen)) {
+            DlPhoto(product.imageName, Modifier.fillMaxWidth().aspectRatio(165f / 170f), contentDescription = name)
+            Text(
+                name,
+                style = DlType.strong,
+                color = Dl.Bone,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f).padding(top = 2.dp)) {
+                TilePrice(product.price, product.compareAtPrice)
+                if (product.isPartnerKey) Text("Partner", style = DlType.label, color = Dl.Ash)
+            }
+            DlIconButton(
+                symbol = if (saved) "heart.fill" else "heart",
+                contentDescription = if (saved) "Remove ${product.name} from wishlist" else "Save ${product.name}",
+                onClick = onToggleWishlist,
+                modifier = Modifier.offset(x = 13.dp, y = (-6).dp),
+            )
         }
     }
 }
+
+/** "₹3,499  ₹4,000" in label size: price in bone-2, the struck compare price in ash. */
+@Composable
+private fun TilePrice(amount: Int, compareAt: Int?) {
+    val was = compareAt?.takeIf { it > amount }
+    Text(
+        buildAnnotatedString {
+            append(Fmt.rupees(amount))
+            if (was != null) {
+                append("  ")
+                withStyle(SpanStyle(color = Dl.Ash, textDecoration = TextDecoration.LineThrough)) { append(Fmt.rupees(was)) }
+            }
+        },
+        style = DlType.label,
+        color = Dl.Bone2,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics {
+            contentDescription = Fmt.rupees(amount) + (was?.let { ", was ${Fmt.rupees(it)}" } ?: "")
+        },
+    )
+}
+
+/** Empty filter: an ash glyph, one sentence, and "Show all". No card. */
+@Composable
+private fun EmptyRack(modifier: Modifier = Modifier, onShowAll: () -> Unit) {
+    Column(modifier.fillMaxWidth()) {
+        DlGlyph("tshirt", tint = Dl.Ash, size = 28.dp)
+        Text(
+            "Nothing in this category yet",
+            style = DlType.title,
+            color = Dl.Bone,
+            modifier = Modifier.padding(top = 14.dp).semantics { heading() },
+        )
+        Text("New pieces land with every drop.", style = DlType.body, color = Dl.Bone2, modifier = Modifier.padding(top = 6.dp))
+        DlGhostButton("Show all", onShowAll, Modifier.fillMaxWidth().padding(top = Dl.S5))
+    }
+}
+
+/**
+ * A rupee price in display S with the struck compare price under it in ash. Screen readers hear
+ * "₹3,499, was ₹4,000". Used by the hero and the product page.
+ */
+@Composable
+internal fun PriceStack(
+    amount: Int,
+    modifier: Modifier = Modifier,
+    compareAt: Int? = null,
+    style: TextStyle = DlType.s,
+    color: Color = Dl.Bone,
+) {
+    val target = Fmt.rupees(amount)
+    val was = compareAt?.takeIf { it > amount }
+    Column(
+        modifier.clearAndSetSemantics {
+            contentDescription = target + (was?.let { ", was ${Fmt.rupees(it)}" } ?: "")
+        },
+    ) {
+        Text(target, style = style, color = color, maxLines = 1)
+        was?.let {
+            Text(
+                Fmt.rupees(it),
+                style = DlType.label.copy(textDecoration = TextDecoration.LineThrough),
+                color = Dl.Ash,
+                maxLines = 1,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+/**
+ * A product photo: no frame, no radius. While it loads it breathes as a skeleton in its own shape;
+ * when it arrives it develops (420 ms). A failed load leaves the underexposed lift block (no red
+ * wash). Bundled asset names and remote URLs resolve as in RvImage.
+ */
+@Composable
+internal fun DlPhoto(
+    name: String?,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+    alignment: Alignment = Alignment.Center,
+) {
+    val model: Any? = name?.let { AppImages.resource(it) ?: it.takeIf { n -> AppImages.isRemote(n) } }
+    if (model == null) {
+        Box(modifier.background(Dl.Lift).semantics { if (contentDescription != null) this.contentDescription = contentDescription })
+        return
+    }
+    SubcomposeAsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        contentScale = ContentScale.Crop,
+        alignment = alignment,
+    ) {
+        when (painter.state) {
+            is AsyncImagePainter.State.Success -> SubcomposeAsyncImageContent(Modifier.develop(model))
+            is AsyncImagePainter.State.Error -> Box(Modifier.fillMaxSize().background(Dl.Lift))
+            else -> DlSkeleton(Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** "RAVERS TEE" → "Ravers tee"; mixed-case names are left alone. */
+private fun String.displayCase(): String {
+    val letters = filter { it.isLetter() }
+    if (letters.isEmpty() || letters.any { it.isLowerCase() }) return this
+    return lowercase().replaceFirstChar { it.titlecase() }
+}
+
+/** Keys that have already played their first-show motion this process. */
+private val playedOnce = mutableSetOf<String>()
+
+/** True only the first time [key] is shown in this app session (entrance motion plays once). */
+@Composable
+private fun rememberFirstTime(key: String): Boolean = remember(key) { playedOnce.add(key) }
