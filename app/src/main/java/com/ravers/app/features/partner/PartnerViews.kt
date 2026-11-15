@@ -129,7 +129,7 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
 
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
-            TabHeader("Find your crew", eyebrow = "Rave sync") {
+            TabHeader("Find your crew") {
                 MatchesButton(store.crewCount) { nav.push(Route.MatchesInbox) }
             }
             Column(
@@ -330,7 +330,8 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.xxl, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.Top,
+            // Bottom-aligned so the PASS and LIKE captions share a baseline under different-sized buttons.
+            verticalAlignment = Alignment.Bottom,
         ) {
             DeckButton(
                 symbol = "xmark", caption = "PASS", label = raver?.let { "Pass on ${it.name}" } ?: "Pass",

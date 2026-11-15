@@ -123,8 +123,8 @@ fun ProfileView() {
             contentPadding = PaddingValues(bottom = RvSpace.xxxl),
         ) {
             item(key = "header") {
-                TabHeader("Profile", eyebrow = "YOUR SIGNAL") {
-                    CircleIconButton("gearshape", contentDescription = "Accounts and settings") { nav.push(Route.AccountSettings) }
+                TabHeader("Profile") {
+                    CircleIconButton("gearshape", Modifier.offset(x = RvSpace.xs), contentDescription = "Accounts and settings") { nav.push(Route.AccountSettings) }
                 }
             }
             when {
@@ -183,7 +183,7 @@ fun ProfileView() {
                 HostRaveCard(
                     isHosting = profile?.isHostingRave == true,
                     enabled = profile != null,
-                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.xl),
+                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l),
                 ) { nav.push(Route.HostRave) }
             }
             item(key = "settings") {
@@ -283,8 +283,9 @@ private fun IdentityHeader(name: String, handle: String, city: String, memberSin
                 if (!hasName) {
                     TextAction("Add your name", onEdit, Modifier.offset(x = -RvSpace.xs))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                    if (city.isNotBlank()) {
+                // Only when there is a city, so an empty row doesn't add a gap.
+                if (city.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
                         Icon(RvIcons.of("mappin"), null, tint = Rv.Red, modifier = Modifier.size(14.dp))
                         Text(city, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

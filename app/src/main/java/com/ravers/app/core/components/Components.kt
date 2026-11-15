@@ -57,7 +57,7 @@ import com.ravers.app.core.util.Fmt
 // ───────────────────────── Text & structure ─────────────────────────
 
 /**
- * Tab-root header: a mono red eyebrow over a Syne display title.
+ * Tab-root header: the display title, with optional trailing controls on the right margin.
  * Every tab uses this so the five roots read as one product.
  */
 @Composable
@@ -71,7 +71,7 @@ fun TabHeader(
         modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = RvSpace.gutter, end = RvSpace.gutter - RvSpace.xs, top = RvSpace.m, bottom = RvSpace.s),
+            .padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.m, bottom = RvSpace.l),
         verticalAlignment = Alignment.Bottom,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {

@@ -104,7 +104,7 @@ fun PartyView() {
             contentPadding = PaddingValues(bottom = RvSpace.xxl),
         ) {
             item(key = "header", contentType = "header") {
-                TabHeader("Parties", eyebrow = model.locationLabel)
+                TabHeader("Parties")
             }
 
             stickyHeader(key = "genres", contentType = "genres") {

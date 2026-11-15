@@ -190,7 +190,7 @@ fun VaultView(
         if (pushed) {
             RvTopBar(onBack = { nav.pop() }, title = "Vault") { badge() }
         } else {
-            TabHeader("Vault", eyebrow = "// Everything you hold") { badge() }
+            TabHeader("Vault") { badge() }
         }
         val pullState = rememberPullToRefreshState()
         PullToRefreshBox(
