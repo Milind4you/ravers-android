@@ -502,16 +502,17 @@ private fun DjApplyCard(enabled: Boolean, modifier: Modifier, onClick: () -> Uni
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Border, shape)
+            // Same treatment as Host a rave, so the two creator cards read as a pair.
+            .background(Brush.horizontalGradient(listOf(Rv.Surface, Rv.RedTint)))
+            .border(1.dp, Rv.Red.copy(alpha = 0.32f), shape)
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .pressable(enabled = enabled, pressedScale = 0.985f, onClick = onClick)
             .padding(RvSpace.l),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(56.dp).clip(RvRadius.shapeS).background(Rv.Surface2), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Headphones, null, tint = Rv.Text, modifier = Modifier.size(26.dp))
+        Box(Modifier.size(56.dp).clip(RvRadius.shapeS).background(Rv.RedTint), contentAlignment = Alignment.Center) {
+            Icon(Icons.Filled.Headphones, null, tint = Rv.Red, modifier = Modifier.size(26.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
             if (app != null) {

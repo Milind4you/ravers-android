@@ -106,19 +106,13 @@ fun djsFrom(events: List<Event>): List<Dj> {
 
 // ───────────────────────── Circles row ─────────────────────────
 
-/** "Who's playing": DJ circles under the genre chips. Tapping one opens their profile. */
+/** DJ circles under the genre chips. Tapping one opens their profile. */
 @Composable
 fun DjRow(djs: List<Dj>, onOpen: (Dj) -> Unit, modifier: Modifier = Modifier) {
     if (djs.isEmpty()) return
     Column(modifier.fillMaxWidth()) {
-        Text(
-            "Who's playing",
-            style = RvType.titleS,
-            color = Rv.Text,
-            modifier = Modifier.padding(horizontal = RvSpace.gutter).semantics { heading() },
-        )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.m),
+            contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.s),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
             items(djs, key = { it.id }) { dj -> DjCircle(dj) { onOpen(dj) } }

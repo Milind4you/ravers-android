@@ -32,6 +32,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ravers.app.core.components.RvIcons
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
+import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import com.ravers.app.core.components.FullScreenCover
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -87,8 +96,13 @@ fun PartyView() {
         }
     }
 
-    val hosted = PartyViewModel.hostedRave(profile)?.takeIf { genre == PartyViewModel.ALL || genre in it.genres }
-    val events = model.eventsFor(genre)
+    // City filter (top right). null = every city.
+    var city by rememberSaveable { mutableStateOf<String?>(null) }
+    val cities = remember(model.events) { model.events.map { it.city }.distinct().sorted() }
+    val hosted = PartyViewModel.hostedRave(profile)
+        ?.takeIf { genre == PartyViewModel.ALL || genre in it.genres }
+        ?.takeIf { city == null || it.city.equals(city, ignoreCase = true) }
+    val events = model.eventsFor(genre).filter { city == null || it.city == city }
 
     fun open(event: Event) = nav.push(Route.EventDetail(event))
     // DJs on the lineups of what's shown (follows the genre filter); tap opens their profile.
@@ -109,7 +123,9 @@ fun PartyView() {
             contentPadding = PaddingValues(bottom = RvSpace.xxl),
         ) {
             item(key = "header", contentType = "header") {
-                TabHeader("Parties")
+                TabHeader("Parties") {
+                    CityPicker(city, cities) { city = it }
+                }
             }
 
             stickyHeader(key = "genres", contentType = "genres") {
@@ -154,10 +170,10 @@ fun PartyView() {
                 item(key = "empty-$genre", contentType = "empty") {
                     RvEmptyState(
                         symbol = "waveform",
-                        title = "No $genre nights yet",
+                        title = if (city != null && genre == PartyViewModel.ALL) "No nights in $city yet" else "No $genre nights yet",
                         message = "Nothing on the calendar for this sound right now. Check back soon or browse every party.",
                         actionTitle = "Show all",
-                        onAction = { genre = PartyViewModel.ALL },
+                        onAction = { genre = PartyViewModel.ALL; city = null },
                         modifier = Modifier.animateItem(
                             fadeInSpec = RvMotion.tween(),
                             placementSpec = null,
@@ -260,5 +276,50 @@ private fun Modifier.staggeredEntrance(index: Int, play: Boolean): Modifier = co
         val p = progress.value
         alpha = p
         translationY = (1f - p) * 28.dp.toPx()
+    }
+}
+
+/** Top-right city filter: a pill showing the current city that opens a menu of the listed cities. */
+@Composable
+private fun CityPicker(selected: String?, cities: List<String>, onSelect: (String?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .heightIn(min = RvSpace.touch)
+                .clip(CircleShape)
+                .background(Rv.Surface)
+                .border(1.dp, Rv.Border, CircleShape)
+                .semantics(mergeDescendants = true) { contentDescription = "City, ${selected ?: "All cities"}. Change city" }
+                .pressable(onClickLabel = "Change city") { open = true }
+                .padding(horizontal = RvSpace.m),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(RvIcons.of("mappin"), null, tint = Rv.Red, modifier = Modifier.size(16.dp))
+            Text(selected ?: "All cities", style = RvType.label, color = Rv.Text, maxLines = 1)
+            Icon(RvIcons.of("chevron.down"), null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.background(Rv.Surface),
+        ) {
+            (listOf<String?>(null) + cities).forEach { c ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            c ?: "All cities",
+                            style = RvType.titleS,
+                            color = if (c == selected) Rv.RedText else Rv.Text,
+                        )
+                    },
+                    trailingIcon = if (c == selected) {
+                        { Icon(RvIcons.of("checkmark"), null, tint = Rv.Red, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    onClick = { open = false; onSelect(c) },
+                )
+            }
+        }
     }
 }
