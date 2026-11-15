@@ -39,6 +39,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ravers.app.core.components.AppVideos
+import com.ravers.app.core.components.LoopVideo
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -385,12 +387,29 @@ private fun HeroDrop(
                     .fadeBottom()
                     .dlPress(onClickLabel = "Open $name", pressedFill = Color.Transparent, onClick = onOpen),
             ) {
-                DlPhoto(
-                    product.imageName,
-                    Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}"),
-                    contentDescription = "$name, the flagship drop",
-                    alignment = Alignment.TopCenter,
-                )
+                val video = AppVideos.resource(product.imageName)
+                if (video != null) {
+                    // Landscape clip on a black stage: a square under the top bar keeps it sharp and
+                    // lets its dark edges melt into the page instead of upscaling it to the full hero.
+                    LoopVideo(
+                        video,
+                        poster = product.imageName,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 64.dp)
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .rvSharedElement("product-image-${product.id}"),
+                        contentDescription = "$name, the flagship drop",
+                    )
+                } else {
+                    DlPhoto(
+                        product.imageName,
+                        Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}"),
+                        contentDescription = "$name, the flagship drop",
+                        alignment = Alignment.TopCenter,
+                    )
+                }
             }
             DlTopScrim()
 
@@ -579,7 +598,8 @@ internal fun DlPhoto(
 /** "RAVERS TEE" → "Ravers tee"; mixed-case names are left alone. */
 private fun String.displayCase(): String {
     val letters = filter { it.isLetter() }
-    if (letters.isEmpty() || letters.any { it.isLowerCase() }) return this
+    // Model codes such as "SIN-1" keep their capitals.
+    if (letters.isEmpty() || letters.any { it.isLowerCase() } || any { it.isDigit() }) return this
     return lowercase().replaceFirstChar { it.titlecase() }
 }
 

@@ -34,11 +34,9 @@ class HomeViewModel {
     fun load() {
         if (heroProduct != null && newDrops.isNotEmpty() && catalog.isNotEmpty()) return
         heroProduct = Product(
-            id = "ravers-tee", name = "RAVERS TEE", category = "T-SHIRTS", price = 2499, compareAtPrice = 2999,
-            isPartnerKey = false, imageName = "t-shirt",
-            description = "Heavyweight cotton, machined seams, gone by sunrise. The flagship drop.",
-            sizes = listOf("S", "M", "L", "XL"),
-            specs = listOf("240 GSM combed cotton", "Machined flatlock seams", "Screen-printed wordmark", "Pre-shrunk boxy fit"),
+            id = "sin-1", name = "SIN-1", category = "ACCESSORIES", price = 4999,
+            isPartnerKey = false, imageName = "sin1",
+            description = "Closes into a slim metal tube. Opens into the full piece.",
         )
         newDrops = listOf(
             Product("drop-a", "RAVERS Zip Hoodie", "HOODIES", 4499, 5499, true, "hoody"),

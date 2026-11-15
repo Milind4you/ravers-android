@@ -15,6 +15,12 @@ import androidx.compose.ui.graphics.painter.ColorPainter
 import com.ravers.app.R
 import com.ravers.app.core.theme.Rv
 
+/** Product clips by image name → res/raw videos (played by [LoopVideo]; the image stays the poster). */
+object AppVideos {
+    private val map = mapOf("sin1" to R.raw.sin1_loop)
+    fun resource(name: String?): Int? = name?.let { map[it] }
+}
+
 /** iOS asset-catalog names → Android drawables. */
 object AppImages {
     private val map = mapOf(
@@ -35,6 +41,7 @@ object AppImages {
         "red2-img" to R.drawable.img_red2_img,
         "subscription-logo" to R.drawable.img_subscription_logo,
         "t-shirt" to R.drawable.img_t_shirt,
+        "sin1" to R.drawable.img_sin1,
     )
 
     @DrawableRes
