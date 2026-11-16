@@ -15,7 +15,13 @@ class WalletCopyTest {
             assertFalse(msg, msg.contains("top up", ignoreCase = true))
             assertFalse(msg, msg.contains("₹"))
         }
-        assertEquals("Not enough Rave Tokens left for this event.", WalletMessages.forReason(NotReadyReason.InsufficientBalance))
+        assertEquals("Not enough Rave Tokens.", WalletMessages.forReason(NotReadyReason.InsufficientBalance))
+    }
+
+    @Test fun spendCodes() {
+        assertEquals("Not enough Rave Tokens.", WalletMessages.forCode("INSUFFICIENT_FUNDS"))
+        assertEquals("Not enough Rave Tokens.", WalletMessages.forCode("INSUFFICIENT_BALANCE"))
+        assertEquals("Prices changed. Refresh and try again.", WalletMessages.forCode("PRICE_MISMATCH"))
     }
 
     @Test fun topUpCodeSaysLoad() {

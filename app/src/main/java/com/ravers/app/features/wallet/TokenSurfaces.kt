@@ -86,7 +86,7 @@ private fun parseIso(iso: String): Instant? = runCatching { Instant.parse(iso) }
 fun rememberEventKicks(eventRef: String): EventKicks? {
     if (!walletVisible()) return null
     val store = LocalSession.current.wallet
-    val purses = store.snapshot?.purses.orEmpty()
+    val purses = emptyList<Purse>() // Task 6: snapshot no longer has per-event purses
     val events = store.events
     return remember(eventRef, purses, events) { kicksFor(eventRef, purses, events) }
 }

@@ -53,13 +53,12 @@ class SharedPrefsWalletKv(private val prefs: SharedPreferences) : WalletKv {
 
 /**
  * A payment QR this device signed that the server hasn't shown in GET /wallet history yet.
- * Shown as a pending −amount against the event balance.
+ * Shown as a pending −amount against the wallet balance.
  */
 @Serializable
 data class PendingPayment(
     val kid: Long,
     val ctr: Long,
-    val eid: Long,
     val amount: Long,
     /** The signed ts (server-corrected unix seconds). */
     val ts: Long,
@@ -159,8 +158,8 @@ class WalletLocalState(private val kv: WalletKv) {
         kv.edit(sync = true) { putString(K_PENDING, if (list.isEmpty()) null else WalletJson.encodeToString(pendingSerializer, list)) }
     }
 
-    /** Sum of pending amounts for one event. */
-    fun pendingTotal(eid: Long): Long = pending.filter { it.eid == eid }.fold(0L) { acc, p -> Math.addExact(acc, p.amount) }
+    /** Sum of pending amounts (the wallet is universal: no event). */
+    fun pendingTotal(): Long = pending.fold(0L) { acc, p -> Math.addExact(acc, p.amount) }
 
     /**
      * Drops pending entries that the server history now shows, or that can no longer be redeemed.
@@ -201,7 +200,7 @@ class WalletLocalState(private val kv: WalletKv) {
  *   entry with the same (kid, ctr). A payment from another of the wallet's keys, or another QR from
  *   this key, never clears this device's entry.
  * - **Fallback heuristic**, only for `payment` rows without (kid, ctr) (servers before section 6):
- *   eid and amount equal and `at` within `[ts - maxFuture, ts + maxAge + SLACK_S]`, the only
+ *   amount equal and `at` within `[ts - maxFuture, ts + maxAge + SLACK_S]`, the only
  *   window in which the till can accept that QR; each row matches at most one entry (oldest ctr
  *   first, earliest row first). It can only err towards removing a pending entry early.
  * - **Expiry:** an unmatched entry is dropped once server time is past `ts + maxAge + SLACK_S`: the
@@ -259,7 +258,7 @@ object PendingReconciler {
             val lo = p.ts - window.maxFutureS
             val hi = p.ts + window.maxAgeS + SLACK_S
             val match = legacy.firstOrNull { (h, at) ->
-                h.id !in used && h.eid == p.eid && h.amount == p.amount && at in lo..hi
+                h.id !in used && h.amount == p.amount && at in lo..hi
             }
             when {
                 match != null -> {

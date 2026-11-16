@@ -19,6 +19,7 @@ import com.ravers.app.core.wallet.PayerSigningSession
 import com.ravers.app.core.wallet.PendingPayment
 import com.ravers.app.core.wallet.PendingReconciler
 import com.ravers.app.core.wallet.QrPayload
+import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.ServerClock
 import com.ravers.app.core.wallet.SharedPrefsWalletKv
 import com.ravers.app.core.wallet.TopupCompleteResponse
@@ -27,6 +28,8 @@ import com.ravers.app.core.wallet.WalletKeyInvalidatedException
 import com.ravers.app.core.wallet.WalletLocalState
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.core.wallet.WalletSnapshot
+import com.ravers.app.services.CommerceService
+import com.ravers.app.services.TokenSpending
 import com.ravers.app.services.WalletService
 import com.ravers.app.services.WalletServicing
 import com.ravers.app.services.walletLog
@@ -68,7 +71,6 @@ enum class NotReadyReason {
     /** Never synced, or rebooted since: "Connect once to get ready". */
     ClockNotSynced,
     Frozen,
-    EventClosed,
     NoBalance,
     InvalidAmount,
     InsufficientBalance,
@@ -76,21 +78,19 @@ enum class NotReadyReason {
 }
 
 /**
- * "Ready to pay offline" for one event: key registered + clock synced + available balance > 0 +
- * wallet not frozen (and the event balance still open).
+ * "Ready to pay offline": key registered + clock synced + available balance > 0 + wallet not frozen.
+ * [balance] is the sum of the lots still unexpired by the server-anchored clock.
  */
 data class OfflineReadiness(
-    val eid: Long,
     val keyRegistered: Boolean,
     val clockSynced: Boolean,
     val balance: Long,
     val pending: Long,
     val frozen: Boolean,
-    val purseOpen: Boolean,
 ) {
-    /** Server balance minus QRs signed here that the server hasn't shown yet. */
+    /** Unexpired lot balance minus QRs signed here that the server hasn't shown yet. */
     val available: Long get() = (balance - pending).coerceAtLeast(0)
-    val isReady: Boolean get() = keyRegistered && clockSynced && available > 0 && !frozen && purseOpen
+    val isReady: Boolean get() = keyRegistered && clockSynced && available > 0 && !frozen
 
     /** The first blocking reason, or null when ready. */
     val reason: NotReadyReason?
@@ -98,7 +98,6 @@ data class OfflineReadiness(
             frozen -> NotReadyReason.Frozen
             !keyRegistered -> NotReadyReason.KeyNotRegistered
             !clockSynced -> NotReadyReason.ClockNotSynced
-            !purseOpen -> NotReadyReason.EventClosed
             available <= 0 -> NotReadyReason.NoBalance
             else -> null
         }
@@ -123,7 +122,6 @@ class KeyRegistrationPrompt internal constructor(
  * [WalletStore.finishPayment]. Each request signs at most once.
  */
 class PaymentAuthRequest internal constructor(
-    val eid: Long,
     val amount: Long,
     val mode: PayerAuthMode,
     val signature: Signature?,
@@ -142,6 +140,7 @@ sealed interface PaymentPreparation {
 /** A signed payment QR. [qr] is shown on screen only: never log or persist it. */
 class PaymentQr internal constructor(
     val qr: String,
+    /** Always 0: the till decides which event the payment belongs to. */
     val eid: Long,
     val amount: Long,
     val kid: Long,
@@ -178,6 +177,7 @@ class WalletStore(
     private val clock: ServerClock,
     private val wallClockMs: () -> Long = System::currentTimeMillis,
     private val io: CoroutineContext = Dispatchers.IO,
+    private val spender: TokenSpending = CommerceService(userID),
 ) {
     var snapshot by mutableStateOf(local.cachedWallet)
         private set
@@ -403,29 +403,28 @@ class WalletStore(
 
     // -- readiness ------------------------------------------------------------------------------
 
-    fun readiness(eid: Long): OfflineReadiness {
+    fun readiness(): OfflineReadiness {
         val w = snapshot
-        val purse = w?.purse(eid)
-        val pendingTotal = pending.filter { it.eid == eid }.fold(0L) { acc, p -> Math.addExact(acc, p.amount) }
+        val nowMs = clock.nowMs()
+        // Lots the server-anchored clock says have expired are no longer spendable; with no
+        // anchor the clock isn't synced and readiness is false anyway.
+        val spendable = if (w == null || nowMs == null) 0L else w.lots
+            .filter { lot -> PendingReconciler.parseEpochSeconds(lot.expiresAt)?.let { it * 1000 > nowMs } == true }
+            .fold(0L) { acc, lot -> Math.addExact(acc, lot.remaining) }
         return OfflineReadiness(
-            eid = eid,
             keyRegistered = keyState == WalletKeyState.Registered && local.kid != null,
             clockSynced = clock.isSynced,
-            balance = purse?.balance ?: 0L,
-            pending = pendingTotal,
+            balance = spendable,
+            pending = pending.fold(0L) { acc, p -> Math.addExact(acc, p.amount) },
             frozen = w?.isFrozen == true,
-            purseOpen = purse?.isOpen == true,
         )
     }
 
-    /** Events with an open balance, for the pay flow's event picker. */
-    val payableEids: List<Long> get() = snapshot?.purses?.filter { it.isOpen && it.balance > 0 }?.map { it.eid } ?: emptyList()
-
     // -- top-up ---------------------------------------------------------------------------------
 
-    suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse> {
+    suspend fun createTopup(amount: Long): WalletResult<TopupResponse> {
         if (amount <= 0) return WalletResult.Declined("BAD_REQUEST", "Enter an amount")
-        return service.createTopup(eid, amount)
+        return service.createTopup(amount)
     }
 
     /** Dummy gateway: completes the top-up and reloads the wallet. */
@@ -436,10 +435,10 @@ class WalletStore(
     }
 
     /** Create + complete in one go (the dummy gateway sheet's "Pay"). */
-    suspend fun topUp(eid: Long, amount: Long): WalletResult<TopupCompleteResponse> {
+    suspend fun topUp(amount: Long): WalletResult<TopupCompleteResponse> {
         isWorking = true
         try {
-            return when (val created = createTopup(eid, amount)) {
+            return when (val created = createTopup(amount)) {
                 is WalletResult.Approved -> completeTopup(created.value.topupId)
                 is WalletResult.Declined -> created
                 is WalletResult.Failure -> created
@@ -455,7 +454,7 @@ class WalletStore(
      * Step 1 of paying: checks readiness, starts a signing session and reserves the counter
      * (incremented and committed to disk before anything is signed).
      */
-    suspend fun preparePayment(eid: Long, amount: Long): PaymentPreparation {
+    suspend fun preparePayment(amount: Long): PaymentPreparation {
         if (amount <= 0) return PaymentPreparation.NotReady(NotReadyReason.InvalidAmount)
         if (keyState == WalletKeyState.Invalidated) return PaymentPreparation.NotReady(NotReadyReason.KeyInvalidated)
         if (keyState == WalletKeyState.LockScreenRequired) return PaymentPreparation.NotReady(NotReadyReason.LockScreenRequired)
@@ -463,7 +462,7 @@ class WalletStore(
         val wid = w.walletId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             ?: local.walletId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
             ?: return PaymentPreparation.NotReady(NotReadyReason.NoWallet)
-        val ready = readiness(eid)
+        val ready = readiness()
         ready.reason?.let { return PaymentPreparation.NotReady(it) }
         if (amount > ready.available) return PaymentPreparation.NotReady(NotReadyReason.InsufficientBalance)
         val kid = local.kid ?: return PaymentPreparation.NotReady(NotReadyReason.KeyNotRegistered)
@@ -479,7 +478,7 @@ class WalletStore(
         } catch (e: IllegalStateException) {
             return PaymentPreparation.NotReady(NotReadyReason.StorageError)
         }
-        return PaymentPreparation.Ready(PaymentAuthRequest(eid, amount, session.mode, session.signature, wid, kid, ctr))
+        return PaymentPreparation.Ready(PaymentAuthRequest(amount, session.mode, session.signature, wid, kid, ctr))
     }
 
     /**
@@ -493,7 +492,7 @@ class WalletStore(
         }
         val ts = clock.nowSeconds()
             ?: return PaymentSigningResult.Failed(NotReadyReason.ClockNotSynced, WalletMessages.CLOCK)
-        val payload = QrPayload(eid = request.eid, wid = request.walletId, kid = request.kid, ctr = request.ctr, amt = request.amount, ts = ts)
+        val payload = QrPayload(eid = PAYER_QR_EID, wid = request.walletId, kid = request.kid, ctr = request.ctr, amt = request.amount, ts = ts)
         val sig = try {
             withContext(io) { keys.signRaw(signature, payload.signedBytes()) }
         } catch (e: CancellationException) {
@@ -505,11 +504,11 @@ class WalletStore(
             return PaymentSigningResult.Failed(null, WalletMessages.AUTH_REQUIRED)
         }
         val qr = payload.toQr(sig)
-        val entry = PendingPayment(kid = request.kid, ctr = request.ctr, eid = request.eid, amount = request.amount, ts = ts)
+        val entry = PendingPayment(kid = request.kid, ctr = request.ctr, amount = request.amount, ts = ts)
         withContext(io) { local.addPending(entry) }
         pending = local.pending
-        walletLog("payment qr signed kid=${request.kid} ctr=${request.ctr} eid=${request.eid}")
-        return PaymentSigningResult.Signed(PaymentQr(qr, request.eid, request.amount, request.kid, request.ctr, ts)).also {
+        walletLog("payment qr signed kid=${request.kid} ctr=${request.ctr}")
+        return PaymentSigningResult.Signed(PaymentQr(qr, PAYER_QR_EID, request.amount, request.kid, request.ctr, ts)).also {
             activeQr = it.qr
         }
     }
@@ -534,7 +533,38 @@ class WalletStore(
 
     private fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
+    // -- pay with tokens (orders and tickets) -----------------------------------------------------
+
+    /** Pays an order with Rave Tokens. A `{ok:false, code}` reply is [WalletResult.Declined]. */
+    suspend fun payOrderWithTokens(orderId: String): WalletResult<SpendResult> =
+        spend { spender.spendTokensForOrder(orderId) }
+
+    /** Pays a ticket with Rave Tokens. A `{ok:false, code}` reply is [WalletResult.Declined]. */
+    suspend fun payTicketWithTokens(ticketId: String): WalletResult<SpendResult> =
+        spend { spender.spendTokensForTicket(ticketId) }
+
+    private suspend fun spend(call: suspend () -> WalletResult<SpendResult>): WalletResult<SpendResult> {
+        isWorking = true
+        try {
+            val result = call()
+            if (result is WalletResult.Approved) {
+                val r = result.value
+                if (!r.ok) {
+                    val code = r.code ?: "BAD_REQUEST"
+                    return WalletResult.Declined(code, WalletMessages.forCode(code))
+                }
+                load() // the server balance changed
+            }
+            return result
+        } finally {
+            isWorking = false
+        }
+    }
+
     companion object {
+        /** The payer QR always signs eid 0: the till decides which event the payment belongs to. */
+        const val PAYER_QR_EID = 0L
+
         fun create(context: Context, userID: String): WalletStore {
             val kv = SharedPrefsWalletKv.forUser(context, userID)
             return WalletStore(
@@ -569,6 +599,9 @@ object WalletMessages {
         "TOPUP_INVALID" -> "That load couldn't be completed."
         "RATE_LIMITED" -> "Too many attempts, wait a moment."
         "NOT_FOUND" -> "Not found."
+        "PRICE_MISMATCH" -> "Prices changed. Refresh and try again."
+        "INSUFFICIENT_FUNDS", "INSUFFICIENT_BALANCE" -> "Not enough Rave Tokens."
+        "FROZEN" -> "Your wallet is blocked. Contact support."
         "BAD_REQUEST" -> message ?: "Check the details and try again."
         else -> message ?: "Something went wrong ($code)."
     }
@@ -580,10 +613,9 @@ object WalletMessages {
         NotReadyReason.LockScreenRequired -> "Set a screen lock (PIN, pattern or password) to pay with this phone."
         NotReadyReason.ClockNotSynced -> CLOCK
         NotReadyReason.Frozen -> "Your wallet is blocked. Contact support."
-        NotReadyReason.EventClosed -> "This event is closed."
         NotReadyReason.NoBalance -> "No Rave Tokens left for this event. Load some first."
         NotReadyReason.InvalidAmount -> "Enter an amount."
-        NotReadyReason.InsufficientBalance -> "Not enough Rave Tokens left for this event."
+        NotReadyReason.InsufficientBalance -> "Not enough Rave Tokens."
         NotReadyReason.StorageError -> "Couldn't save on this phone. Free some space and try again."
     }
 }

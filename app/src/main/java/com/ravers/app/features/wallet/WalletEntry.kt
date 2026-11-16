@@ -154,7 +154,7 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
 
                 KeySetupCard(onError = { alert = it })
 
-                val purses = snapshot?.purses.orEmpty().sortedWith(compareByDescending<Purse> { it.isOpen }.thenBy { it.endsAt })
+                val purses = emptyList<Purse>() // Task 6: snapshot no longer has per-event purses
                 if (purses.isEmpty()) {
                     val frozen = snapshot?.isFrozen == true
                     RvEmptyState(
@@ -298,7 +298,7 @@ private fun KeySetupCard(onError: (Pair<String, String>) -> Unit) {
 fun EventTokensCard(purse: Purse, onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modifier) {
     if (!walletVisible()) return
     val store = LocalSession.current.wallet
-    val readiness = store.readiness(purse.eid)
+    val readiness = store.readiness()
     val ends = parseInstant(purse.endsAt)
     val left = if (purse.isOpen) readiness.available else purse.balance
     RvCard(modifier = modifier.fillMaxWidth()) {
@@ -512,11 +512,11 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                 amount = amount.toInt(),
                 phase = p,
                 onPay = {
-                    val target = eid ?: return@TestPaymentGateway
                     phase = TestPaymentPhase.Processing
                     session.scope.launch {
                         delay(TEST_PAYMENT_PROCESSING_MS)
-                        when (val r = store.topUp(target, amount)) {
+                        // Task 6: the event picker goes away; top-ups are no longer per event.
+                        when (val r = store.topUp(amount)) {
                             is WalletResult.Approved -> {
                                 phase = TestPaymentPhase.Approved
                                 haptics.confirm()
@@ -588,8 +588,8 @@ fun WalletPayEntry(eid: Long) {
     // Refresh on open: re-anchors the server clock whenever the phone is online, so a QR is never
     // stamped from a stale anchor. Offline, the cached balance and anchor are used as before.
     LaunchedEffect(eid) { store.load() }
-    val purse = store.snapshot?.purse(eid)
-    val readiness = store.readiness(eid)
+    val purse: Purse? = null // Task 6: no per-event purse; eid is ignored
+    val readiness = store.readiness()
     val amount = amountText.toLongOrNull() ?: 0L
 
     fun pay() {
@@ -598,7 +598,7 @@ fun WalletPayEntry(eid: Long) {
         working = true
         scope.launch {
             try {
-                when (val prep = store.preparePayment(eid, amount)) {
+                when (val prep = store.preparePayment(amount)) {
                     is PaymentPreparation.NotReady -> error = WalletMessages.forReason(prep.reason)
                     is PaymentPreparation.Ready -> {
                         val req = prep.request
@@ -693,7 +693,8 @@ fun WalletPayEntry(eid: Long) {
     }
 
     val qr = store.activeQr
-    FullScreenCover(isPresented = qr != null && qr.eid == eid, onDismiss = { store.dismissQr() }) {
+    // Task 6: the QR is signed with eid 0, so it no longer matches the route's eid.
+    FullScreenCover(isPresented = qr != null, onDismiss = { store.dismissQr() }) {
         qr?.let { PaymentQrScreen(it, eventName = purse?.name, onDone = { store.dismissQr(); nav.pop() }) }
     }
     error?.let { RvAlert("Can't pay", it) { error = null } }
@@ -756,7 +757,7 @@ private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Uni
         }
     }
     charged?.let { paid ->
-        PaymentDoneView(paid, eventName, balance = store.readiness(qr.eid).available, onDone = onDone)
+        PaymentDoneView(paid, eventName, balance = store.readiness().available, onDone = onDone)
         return
     }
 

@@ -150,7 +150,7 @@ interface WalletServicing {
     suspend fun registerKey(request: KeyRegisterRequest): WalletResult<KeyRegisterResponse>
     suspend fun wallet(): WalletResult<WalletSnapshot>
     suspend fun events(): WalletResult<OpenEventsResponse>
-    suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse>
+    suspend fun createTopup(amount: Long): WalletResult<TopupResponse>
     suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse>
 }
 
@@ -175,8 +175,8 @@ class WalletService(
         client.call("GET", "/wallet/events", OpenEventsResponse.serializer())
 
     /** POST /wallet/topups */
-    override suspend fun createTopup(eid: Long, amount: Long): WalletResult<TopupResponse> =
-        client.call("POST", "/wallet/topups", TopupResponse.serializer(), body = FunctionsClient.encode(TopupRequest.serializer(), TopupRequest(eid, amount)))
+    override suspend fun createTopup(amount: Long): WalletResult<TopupResponse> =
+        client.call("POST", "/wallet/topups", TopupResponse.serializer(), body = FunctionsClient.encode(TopupRequest.serializer(), TopupRequest(amount)))
 
     /** POST /wallet/topups/{id}/complete (dummy gateway only) */
     override suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse> {

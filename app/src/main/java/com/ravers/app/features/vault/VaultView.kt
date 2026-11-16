@@ -183,7 +183,7 @@ fun VaultView(
         // Header badge: the user's Rave Tokens (wallet flag only); tapping it opens the TOKENS segment.
         val badge: @Composable () -> Unit = {
             if (walletEnabled) {
-                val tokens = LocalSession.current.wallet.snapshot?.purses.orEmpty().filter { it.isOpen }.sumOf { it.balance }
+                val tokens = LocalSession.current.wallet.snapshot?.balance ?: 0L
                 RaveTokenBalancePill(tokens) { selectedTab = VaultTab.Wallet }
             }
         }

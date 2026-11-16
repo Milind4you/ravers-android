@@ -45,7 +45,7 @@ class QrVectorsTest {
         val invalid = TestSupport.invalid.map { it.jsonObject.str("name") }.toSet()
         for (n in listOf(
             "uint_23", "uint_24", "uint_255", "uint_256", "uint_65535", "uint_65536", "uint_2pow32",
-            "uint_max_safe_int", "wid_leading_zero_bytes", "sig_r_leading_zero_byte", "sig_s_leading_zero_byte",
+            "uint_max_safe_int", "eid_0", "wid_leading_zero_bytes", "sig_r_leading_zero_byte", "sig_s_leading_zero_byte",
             "jvm_signed_sha256withecdsa", "jvm_signed_r_short_der", "jvm_signed_s_short_der",
             "webcrypto_signed", "webcrypto_signed_r_leading_zero", "webcrypto_signed_s_leading_zero",
         )) assertTrue("missing valid vector $n", n in valid)

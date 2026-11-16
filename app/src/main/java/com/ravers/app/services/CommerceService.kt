@@ -10,6 +10,10 @@ import com.ravers.app.core.model.Ticket
 import com.ravers.app.core.model.VaultItem
 import com.ravers.app.core.model.sameUuid
 import com.ravers.app.core.supabase.SupabaseProvider
+import com.ravers.app.core.wallet.FailureKind
+import com.ravers.app.core.wallet.SpendResult
+import com.ravers.app.core.wallet.WalletJson
+import com.ravers.app.core.wallet.WalletResult
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.exceptions.HttpRequestException
@@ -36,6 +40,17 @@ interface CommerceServicing {
     suspend fun bookTicket(id: String, event: Event, tier: Pass, paymentMethodID: String?): Ticket
 }
 
+/**
+ * Pays an existing order or ticket with Rave Tokens through the token-checkout RPCs
+ * `spend_tokens_for_order` / `spend_tokens_for_ticket` (called as the signed-in user).
+ * `{ok:false, code}` replies come back as an [WalletResult.Approved] [SpendResult] with `ok = false`;
+ * transport problems are [WalletResult.Failure].
+ */
+interface TokenSpending {
+    suspend fun spendTokensForOrder(orderId: String): WalletResult<SpendResult>
+    suspend fun spendTokensForTicket(ticketId: String): WalletResult<SpendResult>
+}
+
 class CommerceException(message: String) : Exception(message) {
     companion object {
         fun notAuthenticated() = CommerceException("Sign in again before updating your Vault or placing a booking.")
@@ -49,7 +64,7 @@ class CommerceException(message: String) : Exception(message) {
  * Stores purchase requests; only a trusted payment backend can mark them paid.
  * Card numbers, expiry dates and UPI addresses are never sent to these tables.
  */
-class CommerceService(private val expectedUserID: String? = null) : CommerceServicing {
+class CommerceService(private val expectedUserID: String? = null) : CommerceServicing, TokenSpending {
 
     private suspend fun authenticatedClient(): Pair<SupabaseClient, String> {
         val client = SupabaseProvider.client()
@@ -172,6 +187,29 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
         ticket
     }
 
+    override suspend fun spendTokensForOrder(orderId: String): WalletResult<SpendResult> =
+        spend("spend_tokens_for_order", SpendOrderRequest(orderId))
+
+    override suspend fun spendTokensForTicket(ticketId: String): WalletResult<SpendResult> =
+        spend("spend_tokens_for_ticket", SpendTicketRequest(ticketId))
+
+    private suspend inline fun <reified P : Any> spend(function: String, params: P): WalletResult<SpendResult> = try {
+        val (client, _) = authenticatedClient()
+        val body = client.postgrest.rpc(function, params).data
+        WalletResult.Approved(WalletJson.decodeFromString(SpendResult.serializer(), body))
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: CommerceException) {
+        WalletResult.Failure(FailureKind.Auth, "not signed in")
+    } catch (e: HttpRequestException) {
+        WalletResult.Failure(FailureKind.Network, e.javaClass.simpleName)
+    } catch (e: IOException) {
+        WalletResult.Failure(FailureKind.Network, e.javaClass.simpleName)
+    } catch (e: Exception) {
+        if (BuildConfig.DEBUG) Log.w(TAG, e.message ?: e.toString())
+        WalletResult.Failure(FailureKind.Server, e.javaClass.simpleName)
+    }
+
     private inline fun <T> guarded(block: () -> T): T = try {
         block()
     } catch (e: Exception) {
@@ -251,3 +289,9 @@ private data class TicketPreferenceRequest(
     @SerialName("p_tier") val tier: Pass,
     @SerialName("p_method") val methodID: String,
 )
+
+@Serializable
+private data class SpendOrderRequest(@SerialName("p_order") val order: String)
+
+@Serializable
+private data class SpendTicketRequest(@SerialName("p_ticket") val ticket: String)

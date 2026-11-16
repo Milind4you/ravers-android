@@ -18,6 +18,7 @@ import com.ravers.app.core.wallet.TopupResponse
 import com.ravers.app.core.wallet.WalletFlags
 import com.ravers.app.core.wallet.WalletJson
 import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletSnapshot
 import com.ravers.app.services.FunctionsClient
 import com.ravers.app.services.TillService
@@ -58,31 +59,46 @@ class ModelParsingTest {
         assertEquals("""{"public_key":"BAAA","platform":"android","ts":1793000000,"pop_sig":"c2ln"}""", body)
     }
 
-    @Test fun wallet() {
+    @Test fun `parses universal wallet`() {
         val w = ok(
-            """{"ok": true, "wallet_id": "0b9d1f5e-8a7c-4f3e-9d2b-1a2b3c4d5e6f", "status": "active",
-               "purses": [{"eid": 2, "event_ref": "evt-bassment-004", "name": "Bassment 004", "ends_at": "2026-11-08T23:30:00+00:00",
-                           "balance": 1550, "status": "open", "forfeited": 0},
-                          {"eid": 1, "event_ref": "evt-void-frequency", "name": "Void Frequency", "ends_at": "2026-10-01T23:00:00+00:00",
-                           "balance": 0, "status": "closed", "forfeited": 200}],
+            """{"ok": true, "wallet_id": "0b9d1f5e-8a7c-4f3e-9d2b-1a2b3c4d5e6f", "status": "active", "balance": 1550,
+               "next_expiry": {"amount": 550, "expires_at": "2026-11-20T00:00:00+00:00"},
+               "lots": [{"id": "a1", "amount": 1000, "remaining": 550, "expires_at": "2026-11-20T00:00:00+00:00"},
+                        {"id": "b2", "amount": 1000, "remaining": 1000, "expires_at": "2027-02-01T00:00:00+00:00"}],
                "history": [{"type": "payment", "id": "5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "eid": 2, "amount": 450,
-                            "at": "2026-11-05T21:14:03.512894+00:00", "vendor_name": "Main Bar"},
-                           {"type": "reversal", "id": "aa6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "eid": 2, "amount": 450,
-                            "at": "2026-11-05T21:20:00+00:00", "vendor_name": "Main Bar"},
-                           {"type": "topup", "id": "9c8b7a6f-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "eid": 2, "amount": 2000,
+                            "at": "2026-11-05T21:14:03.512894+00:00", "vendor_name": "Main Bar", "kid": 3, "ctr": 9},
+                           {"type": "topup", "id": "9c8b7a6f-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "eid": null, "amount": 2000,
                             "at": "2026-11-05T20:00:00+00:00"},
-                           {"type": "forfeit", "id": "3c8b7a6f-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "eid": 1, "amount": 200,
-                            "at": "2026-10-02T01:00:00+00:00"}],
+                           {"type": "expired", "id": "3c8b7a6f-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "eid": null, "amount": 200,
+                            "at": "2026-10-02T01:00:00+00:00"},
+                           {"type": "order", "id": "o1", "eid": null, "amount": 300, "at": "2026-11-06T10:00:00+00:00", "label": "Hoodie"}],
                "server_time_ms": 1793000000123}""",
             WalletSnapshot.serializer(),
         )
-        assertEquals(1550L, w.purse(2)?.balance)
-        assertFalse(w.purse(1)!!.isOpen)
+        assertEquals(1550L, w.balance)
+        assertEquals(2, w.lots.size)
+        assertEquals(550L, w.lots[0].remaining)
+        assertEquals("2027-02-01T00:00:00+00:00", w.lots[1].expiresAt)
+        assertEquals(550L, w.nextExpiry?.amount)
+        assertEquals("2026-11-20T00:00:00+00:00", w.nextExpiry?.expiresAt)
         assertEquals(4, w.history.size)
-        assertNull(w.history[2].vendorName)
+        assertEquals(2L, w.history[0].eid)
+        assertEquals("expired", w.history[2].type)
+        assertNull(w.history[2].eid)
+        assertNull(w.history[1].vendorName)
+        assertEquals("Hoodie", w.history[3].label)
         assertFalse(w.isFrozen)
-        val none = ok("""{"ok":true,"wallet_id":null,"status":"active","purses":[],"history":[],"server_time_ms":1}""", WalletSnapshot.serializer())
+        val none = ok("""{"ok":true,"wallet_id":null,"status":"active","balance":0,"next_expiry":null,"lots":[],"history":[],"server_time_ms":1}""", WalletSnapshot.serializer())
         assertNull(none.walletId)
+        assertNull(none.nextExpiry)
+        assertEquals(0L, none.balance)
+    }
+
+    @Test fun spendResultIgnoresUnknownKeys() {
+        val r = ok("""{"ok":true,"balance":700,"paid_at":"2026-11-06T10:00:00+00:00","replay":false}""", SpendResult.serializer())
+        assertEquals(700L, r.balance)
+        val bad = WalletJson.decodeFromString(SpendResult.serializer(), """{"ok":false,"code":"PRICE_MISMATCH"}""")
+        assertEquals("PRICE_MISMATCH", bad.code)
     }
 
     @Test fun eventsAndTopups() {

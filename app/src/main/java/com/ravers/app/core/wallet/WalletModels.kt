@@ -82,14 +82,19 @@ data class KeyRegisterResponse(
     @SerialName("server_time_ms") val serverTimeMs: Long? = null,
 )
 
-/** GET /wallet (get_wallet). With no wallet yet: wallet_id null, empty purses and history. */
+/**
+ * GET /wallet (get_wallet): one universal balance made of expiring [lots]. With no wallet yet:
+ * wallet_id null, balance 0, no lots and empty history.
+ */
 @Serializable
 data class WalletSnapshot(
     val ok: Boolean = true,
     @SerialName("wallet_id") val walletId: String? = null,
     /** `active` or `frozen`. */
     val status: String = "active",
-    val purses: List<Purse> = emptyList(),
+    val balance: Long = 0,
+    val lots: List<TokenLot> = emptyList(),
+    @SerialName("next_expiry") val nextExpiry: NextExpiry? = null,
     val history: List<HistoryItem> = emptyList(),
     @SerialName("server_time_ms") val serverTimeMs: Long? = null,
     /**
@@ -100,9 +105,28 @@ data class WalletSnapshot(
     @SerialName("qr_max_future_s") val qrMaxFutureS: Long? = null,
 ) {
     val isFrozen: Boolean get() = status == "frozen"
-    fun purse(eid: Long): Purse? = purses.firstOrNull { it.eid == eid }
 }
 
+/** One batch of tokens: `remaining` of `amount` is still spendable until `expires_at`. */
+@Serializable
+data class TokenLot(
+    val id: String,
+    val amount: Long,
+    val remaining: Long,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+/** The soonest-expiring tokens: `amount` of them expire at `expires_at`. */
+@Serializable
+data class NextExpiry(
+    val amount: Long,
+    @SerialName("expires_at") val expiresAt: String,
+)
+
+/**
+ * Legacy per-event balance. No longer part of [WalletSnapshot] (the wallet is universal); kept only
+ * so the per-event UI compiles until Task 6 replaces it.
+ */
 @Serializable
 data class Purse(
     val eid: Long,
@@ -118,8 +142,9 @@ data class Purse(
 }
 
 /**
- * One wallet history row. `type` is `topup`, `payment`, `reversal` or `forfeit`; `id` is the
- * topup / payment / reversal / ledger txn id. `payment` rows also carry the paying key's
+ * One wallet history row. `type` is `topup`, `payment`, `reversal`, `expired`, `order` or `ticket`;
+ * `id` is the topup / payment / reversal / ledger txn id. `eid` is null for rows with no event
+ * (top-ups, expiries, orders, tickets); `label` names an order or ticket row. `payment` rows also carry the paying key's
  * (`kid`, `ctr`) (CONTRACT section 6); they are null on other row types and on servers that
  * predate section 6. Pending local payments are matched on (kid, ctr) when present.
  */
@@ -127,10 +152,11 @@ data class Purse(
 data class HistoryItem(
     val type: String,
     val id: String,
-    val eid: Long,
+    val eid: Long? = null,
     val amount: Long,
     val at: String,
     @SerialName("vendor_name") val vendorName: String? = null,
+    val label: String? = null,
     val kid: Long? = null,
     val ctr: Long? = null,
 )
@@ -153,7 +179,7 @@ data class OpenEvent(
 
 /** POST /wallet/topups. */
 @Serializable
-data class TopupRequest(val eid: Long, val amount: Long)
+data class TopupRequest(val amount: Long)
 
 @Serializable
 data class TopupResponse(
@@ -352,6 +378,18 @@ data class CloseEventResponse(
     @SerialName("purses_closed") val pursesClosed: Long,
     @SerialName("forfeited_total") val forfeitedTotal: Long,
     @SerialName("already_closed") val alreadyClosed: Boolean = false,
+)
+
+/**
+ * Reply of the token-checkout RPCs `spend_tokens_for_order` / `spend_tokens_for_ticket`:
+ * `{ok:true, balance, paid_at, replay}` or `{ok:false, code}` (NOT_FOUND | PRICE_MISMATCH |
+ * INSUFFICIENT_FUNDS | FROZEN | BAD_REQUEST). Unknown keys (`paid_at`, `replay`) are ignored.
+ */
+@Serializable
+data class SpendResult(
+    val ok: Boolean,
+    val balance: Long? = null,
+    val code: String? = null,
 )
 
 // ---------------------------------------------------------------------------------------------

@@ -135,7 +135,7 @@ private fun expiryLabel(endMs: Long): String {
 fun rememberLivePurse(): LivePurse? {
     if (!walletVisible()) return null
     val store = LocalSession.current.wallet
-    val purses = store.snapshot?.purses.orEmpty()
+    val purses = emptyList<Purse>() // Task 6: snapshot no longer has per-event purses
     val events = store.events
     val catalog = remember { PartyViewModel().events }
     val startsAt: (Purse) -> Long? = remember(events, catalog) {
@@ -185,7 +185,7 @@ fun LivePayBar(live: LivePurse?, hidden: Boolean, onPay: (eid: Long) -> Unit) {
 private fun LivePayBarContent(live: LivePurse, onPay: (Long) -> Unit) {
     val purse = live.purse
     val store = LocalSession.current.wallet
-    val left = store.readiness(purse.eid).available
+    val left = store.readiness().available
     val end = isoToMs(purse.endsAt)
     val now = live.nowMs
     val expiry = end?.takeIf { it - now in 0..EXPIRY_WARNING_MS }?.let { "EXPIRES ${expiryLabel(it)}" }

@@ -56,12 +56,22 @@ class WalletLocalStateTest {
 
     @Test fun pendingAddIsKeyedOnKidCtr() {
         val state = WalletLocalState(FakeKv())
-        state.addPending(PendingPayment(kid = 1, ctr = 10, eid = 3, amount = 100, ts = 1000))
-        state.addPending(PendingPayment(kid = 1, ctr = 10, eid = 3, amount = 100, ts = 1000))
-        state.addPending(PendingPayment(kid = 1, ctr = 11, eid = 3, amount = 250, ts = 1010))
+        state.addPending(PendingPayment(kid = 1, ctr = 10, amount = 100, ts = 1000))
+        state.addPending(PendingPayment(kid = 1, ctr = 10, amount = 100, ts = 1000))
+        state.addPending(PendingPayment(kid = 1, ctr = 11, amount = 250, ts = 1010))
         assertEquals(2, state.pending.size)
-        assertEquals(350, state.pendingTotal(3))
-        assertEquals(0, state.pendingTotal(4))
+        assertEquals(350, state.pendingTotal())
+    }
+
+    @Test fun `pendingTotal has no event`() {
+        val state = WalletLocalState(FakeKv())
+        assertEquals(0, state.pendingTotal())
+        state.addPending(PendingPayment(kid = 1, ctr = 1, amount = 100, ts = 1000))
+        state.addPending(PendingPayment(kid = 1, ctr = 2, amount = 40, ts = 1001))
+        assertEquals(140, state.pendingTotal())
+        // Old on-disk entries that still carry an eid decode fine.
+        val kv = FakeKv().apply { values["pending"] = """[{"kid":1,"ctr":9,"eid":2,"amount":5,"ts":1}]""" }
+        assertEquals(5, WalletLocalState(kv).pendingTotal())
     }
 }
 
@@ -76,17 +86,16 @@ class PendingReconcilerTest {
         assertEquals(1_793_000_000L, PendingReconciler.parseEpochSeconds("2026-10-26T13:03:20+05:30"))
     }
 
-    @Test fun matchesByEventAmountAndRedeemWindow() {
+    @Test fun matchesByAmountAndRedeemWindow() {
         val pending = listOf(
-            PendingPayment(1, 5, eid = 2, amount = 450, ts = ts),
-            PendingPayment(1, 6, eid = 2, amount = 450, ts = ts + 10),
-            PendingPayment(1, 7, eid = 2, amount = 100, ts = ts + 20),
+            PendingPayment(1, 5, amount = 450, ts = ts),
+            PendingPayment(1, 6, amount = 450, ts = ts + 10),
+            PendingPayment(1, 7, amount = 100, ts = ts + 20),
         )
         val history = listOf(
             payment("p-old", 2, 450, ts - 3_600), // an older payment of the same amount: outside the window
             payment("p1", 2, 450, ts + 30),
             HistoryItem("topup", "t1", 2, 450, iso(ts + 40)),
-            payment("p-other-event", 3, 100, ts + 25),
         )
         val (keep, removed) = PendingReconciler.reconcile(pending, history, serverNowSeconds = ts + 60)
         assertEquals(listOf(5L), removed.map { it.ctr }) // p1 matches one entry only
@@ -94,7 +103,7 @@ class PendingReconcilerTest {
     }
 
     @Test fun dropsEntriesThatCanNoLongerBeRedeemed() {
-        val pending = listOf(PendingPayment(1, 5, eid = 2, amount = 450, ts = ts))
+        val pending = listOf(PendingPayment(1, 5, amount = 450, ts = ts))
         val stillValid = PendingReconciler.reconcile(pending, emptyList(), ts + PendingReconciler.QR_MAX_AGE_S)
         assertEquals(1, stillValid.first.size)
         val expired = PendingReconciler.reconcile(pending, emptyList(), ts + PendingReconciler.QR_MAX_AGE_S + PendingReconciler.SLACK_S + 1)
@@ -108,7 +117,7 @@ class PendingReconcilerTest {
 
     /** Review finding: another key's payment of the same amount in the same window must not clear ours. */
     @Test fun aPaymentFromAnotherKeyNeverClearsOurPendingEntry() {
-        val ours = PendingPayment(kid = 42, ctr = 7, eid = 2, amount = 100, ts = ts)
+        val ours = PendingPayment(kid = 42, ctr = 7, amount = 100, ts = ts)
         val history = listOf(keyed("p-other-phone", 2, 100, ts + 10, kid = 77, ctr = 5))
         val (keep, removed) = PendingReconciler.reconcile(listOf(ours), history, serverNowSeconds = ts + 20)
         assertEquals(listOf(ours), keep)
@@ -119,8 +128,8 @@ class PendingReconcilerTest {
     }
 
     @Test fun exactKidCtrMatchClearsRegardlessOfAmountAndTime() {
-        val a = PendingPayment(kid = 42, ctr = 7, eid = 2, amount = 100, ts = ts)
-        val b = PendingPayment(kid = 42, ctr = 8, eid = 2, amount = 100, ts = ts + 5)
+        val a = PendingPayment(kid = 42, ctr = 7, amount = 100, ts = ts)
+        val b = PendingPayment(kid = 42, ctr = 8, amount = 100, ts = ts + 5)
         val history = listOf(
             keyed("p-b", 2, 100, ts + 900, kid = 42, ctr = 8), // a replay accepted late still matches exactly
             keyed("p-other", 2, 100, ts + 6, kid = 77, ctr = 1),
@@ -131,7 +140,7 @@ class PendingReconcilerTest {
     }
 
     @Test fun heuristicOnlyUsesRowsWithoutKidCtr() {
-        val p = PendingPayment(kid = 42, ctr = 7, eid = 2, amount = 100, ts = ts)
+        val p = PendingPayment(kid = 42, ctr = 7, amount = 100, ts = ts)
         // A keyed row for someone else is never borrowed by the fallback; a legacy row still matches.
         val withLegacy = PendingReconciler.reconcile(
             listOf(p),
@@ -147,14 +156,14 @@ class PendingReconcilerTest {
         assertEquals(120L, wide.maxFutureS)
         assertEquals(PendingReconciler.Window.DEFAULT, PendingReconciler.Window.from(30, 5))
         assertEquals(PendingReconciler.Window.DEFAULT, PendingReconciler.Window.from(null, -1))
-        val p = PendingPayment(kid = 1, ctr = 1, eid = 2, amount = 100, ts = ts)
+        val p = PendingPayment(kid = 1, ctr = 1, amount = 100, ts = ts)
         val at = ts + PendingReconciler.QR_MAX_AGE_S + PendingReconciler.SLACK_S + 1
         assertEquals(1, PendingReconciler.reconcile(listOf(p), emptyList(), at).second.size)
         assertEquals(1, PendingReconciler.reconcile(listOf(p), emptyList(), at, wide).first.size)
     }
 
     @Test fun historyRowsParseKidAndCtr() {
-        val json = """{"ok":true,"wallet_id":"w","status":"active","purses":[],"history":[
+        val json = """{"ok":true,"wallet_id":"w","status":"active","balance":0,"lots":[],"history":[
             {"type":"payment","id":"p1","eid":2,"amount":450,"at":"2026-11-05T21:00:00+00:00","vendor_name":"Bar","kid":42,"ctr":1793000000001},
             {"type":"topup","id":"t1","eid":2,"amount":500,"at":"2026-11-05T20:00:00+00:00"}],"server_time_ms":1}"""
         val w = com.ravers.app.core.wallet.WalletJson.decodeFromString(WalletSnapshot.serializer(), json)
@@ -166,7 +175,7 @@ class PendingReconcilerTest {
 
     @Test fun stateReconcileRemovesSettledEntries() {
         val state = WalletLocalState(FakeKv())
-        state.addPending(PendingPayment(9, 1, eid = 2, amount = 300, ts = ts))
+        state.addPending(PendingPayment(9, 1, amount = 300, ts = ts))
         val removed = state.reconcile(listOf(payment("p", 2, 300, ts + 5)), ts + 10)
         assertEquals(1, removed.size)
         assertTrue(state.pending.isEmpty())
