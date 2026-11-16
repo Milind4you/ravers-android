@@ -70,7 +70,10 @@ import java.security.MessageDigest
  * changes. Reachable only from the Profile row, which shows only to admins with the wallet visible.
  */
 
-/** Server cap per payment (wallet.app_config max_payment). */
+/**
+ * Server cap per payment (wallet.app_config max_payment). GET /wallet does not carry it, so the app uses the
+ * config default; the server enforces the real value (AMOUNT_MISMATCH).
+ */
 const val RECEIVE_MAX_PAYMENT = 5_000L
 
 /** The Profile "Receive Tokens" row: admins only, and only while the wallet is visible. */
@@ -122,10 +125,22 @@ fun AdminReceiveView() {
     var amountText by rememberSaveable { mutableStateOf("") }
     var step by rememberSaveable { mutableStateOf(ReceiveStep.Amount) }
     var result by remember { mutableStateOf<ReceiveResult?>(null) }
+    // The last scanned code (memory only, never saved or logged), for RETRY after an unconfirmed reply.
+    var lastQr by remember { mutableStateOf<String?>(null) }
     val amount = amountText.toLongOrNull() ?: 0L
     val problem = receiveAmountProblem(amountText, RECEIVE_MAX_PAYMENT)
 
     LaunchedEffect(store) { store.loadReceipts() }
+
+    suspend fun finishReceive(r: ReceiveResult): ReceiveResult {
+        when (r) {
+            is ReceiveResult.Approved -> { haptics.confirm(); amountText = ""; lastQr = null }
+            is ReceiveResult.Declined -> { haptics.reject(); lastQr = null }
+            is ReceiveResult.Unknown -> haptics.reject()
+        }
+        store.loadReceipts()
+        return r
+    }
     BackHandler(enabled = step == ReceiveStep.Scan) { step = ReceiveStep.Amount }
 
     when (step) {
@@ -185,17 +200,10 @@ fun AdminReceiveView() {
             QrScanner(
                 active = true,
                 onCode = { code ->
+                    lastQr = code
                     step = ReceiveStep.Working
                     session.scope.launch {
-                        val r = store.receive(code, amount)
-                        if (r is ReceiveResult.Approved) {
-                            haptics.confirm()
-                            amountText = ""
-                            store.loadReceipts()
-                        } else {
-                            haptics.reject()
-                        }
-                        result = r
+                        result = finishReceive(store.receive(code, amount))
                         step = ReceiveStep.Done
                     }
                 },
@@ -219,8 +227,17 @@ fun AdminReceiveView() {
 
         ReceiveStep.Done -> ReceiveResultView(
             result,
-            onScanAgain = { result = null; step = if (amountText.isEmpty()) ReceiveStep.Amount else ReceiveStep.Scan },
-            onDone = { result = null; step = ReceiveStep.Amount },
+            receipts = store.receipts,
+            onRetry = {
+                val qr = lastQr ?: return@ReceiveResultView
+                step = ReceiveStep.Working
+                session.scope.launch {
+                    result = finishReceive(store.receive(qr, amount))
+                    step = ReceiveStep.Done
+                }
+            },
+            onScanAgain = { result = null; lastQr = null; step = if (amountText.isEmpty()) ReceiveStep.Amount else ReceiveStep.Scan },
+            onDone = { result = null; lastQr = null; step = ReceiveStep.Amount },
         )
     }
 }
@@ -228,10 +245,21 @@ fun AdminReceiveView() {
 private const val RECEIVE_MAX_DIGITS = 6
 
 @Composable
-private fun ReceiveResultView(result: ReceiveResult?, onScanAgain: () -> Unit, onDone: () -> Unit) {
+private fun ReceiveResultView(
+    result: ReceiveResult?,
+    receipts: List<AdminReceipt>,
+    onRetry: () -> Unit,
+    onScanAgain: () -> Unit,
+    onDone: () -> Unit,
+) {
     BackHandler(onBack = onDone)
     val approved = result as? ReceiveResult.Approved
-    val tint = if (approved != null) Rv.Success else Rv.Red
+    val unknown = result as? ReceiveResult.Unknown
+    val tint = when {
+        approved != null -> Rv.Success
+        unknown != null -> Rv.Warning
+        else -> Rv.Red
+    }
     Column(
         Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding().navigationBarsPadding().padding(RvSpace.gutter)
             .semantics { liveRegion = LiveRegionMode.Assertive },
@@ -243,18 +271,36 @@ private fun ReceiveResultView(result: ReceiveResult?, onScanAgain: () -> Unit, o
             Modifier.size(120.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)).border(2.dp, tint.copy(alpha = 0.6f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(RvIcons.of(if (approved != null) "checkmark" else "xmark"), null, tint = tint, modifier = Modifier.size(56.dp))
+            Icon(
+                RvIcons.of(if (approved != null) "checkmark" else if (unknown != null) "exclamationmark.triangle" else "xmark"),
+                null,
+                tint = tint,
+                modifier = Modifier.size(56.dp),
+            )
         }
-        if (approved != null) {
-            RaveTokenAmount(approved.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
-            Text(if (approved.replay) "ALREADY RECEIVED ✓" else "RECEIVED", style = RvType.displayS, color = Rv.Success)
-            Text("Paid to RAVERS.IN", style = RvType.mono, color = Rv.TextMuted)
-        } else {
-            Text((result as? ReceiveResult.Declined)?.message ?: "", style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
-            Text("Nothing was taken", style = RvType.mono, color = Rv.TextMuted)
+        when {
+            approved != null -> {
+                RaveTokenAmount(approved.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
+                Text(if (approved.replay) "ALREADY RECEIVED ✓" else "RECEIVED", style = RvType.displayS, color = Rv.Success)
+                Text("Paid to RAVERS.IN", style = RvType.mono, color = Rv.TextMuted)
+            }
+            unknown != null -> {
+                // The receipt may have committed: never "nothing was taken", never a new code first.
+                Text("NOT CONFIRMED", style = RvType.displayS, color = Rv.Warning)
+                Text(unknown.message, style = RvType.mono, color = Rv.TextMuted, textAlign = TextAlign.Center)
+                if (receipts.isNotEmpty()) RecentReceipts(receipts.take(3))
+            }
+            else -> {
+                Text((result as? ReceiveResult.Declined)?.message ?: "", style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
+                Text("Nothing was taken", style = RvType.mono, color = Rv.TextMuted)
+            }
         }
         Spacer(Modifier.weight(1f))
-        if (approved == null) RvButton("SCAN AGAIN", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+        if (unknown != null) {
+            RvButton("RETRY", onRetry, leadingSymbol = "arrow.clockwise")
+        } else if (approved == null) {
+            RvButton("SCAN AGAIN", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+        }
         RvButton("DONE", onDone, variant = if (approved != null) RvButtonVariant.Primary else RvButtonVariant.Ghost)
     }
 }

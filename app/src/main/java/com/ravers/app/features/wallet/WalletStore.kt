@@ -166,6 +166,11 @@ class PaymentQr internal constructor(
 sealed interface ReceiveResult {
     data class Approved(val amount: Long, val replay: Boolean = false) : ReceiveResult
     data class Declined(val message: String) : ReceiveResult
+    /**
+     * No reply (offline, timeout, 5xx): the receipt may have committed. Never "nothing was taken": the
+     * admin retries the same code (same order id, so a committed receipt replays) or checks Received.
+     */
+    data class Unknown(val message: String) : ReceiveResult
 }
 
 sealed interface PaymentSigningResult {
@@ -644,7 +649,14 @@ class WalletStore(
                     if (result.code == "NOT_ADMIN") isAdmin = false
                     ReceiveResult.Declined(WalletMessages.forReceiveCode(result.code, result.message))
                 }
-                is WalletResult.Failure -> ReceiveResult.Declined(WalletMessages.forFailure(result.kind))
+                is WalletResult.Failure -> when (result.kind) {
+                    // The request never got past auth: nothing can have been taken.
+                    FailureKind.Auth -> ReceiveResult.Declined(WalletMessages.forFailure(result.kind))
+                    FailureKind.Network, FailureKind.Server -> {
+                        walletLog("admin receive unconfirmed kind=${result.kind}")
+                        ReceiveResult.Unknown(WalletMessages.RECEIVE_UNCONFIRMED)
+                    }
+                }
             }
         } finally {
             isWorking = false
@@ -689,6 +701,8 @@ object WalletMessages {
     const val AUTH_REQUIRED = "Confirm it's you to continue."
     const val KEY_IN_USE = "Paying on this phone is set up for another account. Use it for this account instead?"
     const val NETWORK = "No connection. Check your internet and try again."
+    const val RECEIVE_UNCONFIRMED =
+        "Not confirmed. It may have gone through: retry with the same code, or check Received before asking for a new one."
 
     fun forFailure(kind: FailureKind): String = when (kind) {
         FailureKind.Network -> NETWORK

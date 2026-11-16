@@ -593,6 +593,16 @@ Deno.test({
       r = await receive("tok-admin", qr, 300, "rcv-int-1");
       assertMatch(r.body, { ok: true, status: "APPROVED", replay: true, receipt_id: receiptId });
       assertEquals(await balance(R), 700);
+      // a late retry (10 minutes on, QR window long past): the original approval, still one debit
+      const late: Deps = { ...deps, now: () => Date.now() + 600_000 };
+      r = await wallet("tok-admin", "POST", "/wallet/admin/receive", { qr, amount: 300, order_id: "rcv-int-1" }, late);
+      assertMatch(r.body, { ok: true, status: "APPROVED", replay: true, receipt_id: receiptId });
+      expectDeclined(
+        await wallet("tok-admin", "POST", "/wallet/admin/receive", { qr, amount: 300, order_id: "rcv-int-other" }, late),
+        "CODE_USED",
+        "late, other order",
+      );
+      assertEquals(await balance(R), 700);
       // the same QR at a till: CODE_USED
       expectDeclined(await redeemOf(T2, qr, 300, "rcv-int-till"), "CODE_USED", "admin-charged QR at a till");
       // a till-charged QR at the admin: CODE_USED

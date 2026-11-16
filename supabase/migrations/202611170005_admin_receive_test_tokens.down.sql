@@ -2,7 +2,8 @@
 -- functions and tables, restores ensure_wallet (202611050002), get_wallet, expire_lots, redeem,
 -- reverse_payment, settlement (202611170002) and charge_tokens (202611170003) as they were, and the
 -- ledger / lot_spends checks. Refuses while admin receipts or test tokens exist (their lots, lot_spends and
--- ledger txns cannot fit the old checks). wallet.admins rows are kept; the role change log is dropped.
+-- ledger txns cannot fit the old checks) or role changes are logged (the audit trail is not thrown away).
+-- wallet.admins rows are kept.
 
 do $$
 begin
@@ -13,12 +14,21 @@ begin
        or exists (select 1 from wallet.ledger_entries e where e.account_type in ('platform_revenue', 'test_funding')) then
         raise exception 'cannot reverse: admin receipts or test tokens exist';
     end if;
+    if exists (select 1 from wallet.admin_role_log) then
+        raise exception 'cannot reverse: admin role changes are logged';
+    end if;
 end $$;
 
 drop function if exists public.wallet_role();
 drop function if exists public.wallet_assign_admin(uuid, boolean);
 drop function if exists public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint);
 drop function if exists public.wallet_svc_admin_receipts(uuid);
+drop function if exists public.wallet_svc_admin_find_replay(uuid, bigint, bigint, text, bigint);
+drop trigger if exists wallet_test_tokens_on_signup on auth.users;
+drop trigger if exists wallet_test_tokens_on_convert on auth.users;
+drop function if exists wallet_private.grant_test_tokens_on_signup();
+drop function if exists wallet_private.admin_find_replay(uuid, bigint, bigint, text, bigint);
+drop function if exists wallet_private.role_caller_problem(uuid);
 drop function if exists wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint);
 drop function if exists wallet_private.admin_receipts(uuid);
 drop function if exists wallet_private.assign_admin(uuid, uuid, boolean);

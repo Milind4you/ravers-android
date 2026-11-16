@@ -365,6 +365,7 @@ function adminSetup(handlers: Record<string, (a: Record<string, unknown>) => unk
     key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "active", wallet_status: "active" }),
     admin_receive: (a) => ({ ok: true, status: "APPROVED", receipt_id: RECEIPT, amount: a.p_amount, balance: 700, replay: false }),
     admin_receipts: () => ({ ok: true, receipts: [{ id: RECEIPT, amount: 300, order_id: "rcv-1", accepted_at: "2026-11-16T12:00:00+00:00" }] }),
+    admin_find_replay: () => ({ ok: true, found: false }),
     ...handlers,
   });
 }
@@ -485,4 +486,31 @@ Deno.test("wallet/admin/receipts: lists the admin's own receipts", async () => {
   assertEquals(db.called("admin_receipts")[0].args, { p_admin: USER });
   assertEquals((await call("POST", "/wallet/admin/receipts", { body: {} })).status, 405);
   assertEquals((await call("GET", "/wallet/admin/receive")).status, 405);
+});
+
+Deno.test("wallet/admin/receive: a late retry of a committed receipt gets its original outcome, not EXPIRED / WALLET_FROZEN", async () => {
+  const replay = () => ({ ok: true, found: true, status: "APPROVED", receipt_id: RECEIPT, amount: 300, balance: 700, replay: true });
+  const revoked = () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "revoked", wallet_status: "active" });
+  for (const [name, body, h] of [
+    ["after the window", () => receiveBody({ ts: NOW_S - 600 }), {}],
+    ["key revoked since", () => receiveBody(), { key_for_verify: revoked }],
+  ] as const) {
+    const { call, db } = adminSetup({ admin_find_replay: replay, ...h });
+    const r = await call("POST", "/wallet/admin/receive", { body: await body() });
+    assertEquals(r.status, 200, name);
+    assertMatch(r.body, { ok: true, status: "APPROVED", receipt_id: RECEIPT, amount: 300, replay: true, message: "Already paid ✓" }, name);
+    assertEquals(db.called("admin_find_replay")[0].args, { p_admin: USER, p_kid: KID, p_ctr: 5, p_order_id: "rcv-1", p_amount: 300 }, name);
+    assertEquals(db.called("admin_receive").length, 0, `${name}: nothing charged`);
+  }
+  // the code was charged otherwise -> CODE_USED; nothing found -> the original decline
+  let s = adminSetup({ admin_find_replay: () => ({ ok: true, found: true, status: "CODE_USED" }) });
+  assertMatch((await s.call("POST", "/wallet/admin/receive", { body: await receiveBody({ ts: NOW_S - 600 }) })).body, { status: "DECLINED", code: "CODE_USED" });
+  s = adminSetup();
+  assertMatch((await s.call("POST", "/wallet/admin/receive", { body: await receiveBody({ ts: NOW_S - 600 }) })).body, { status: "DECLINED", code: "EXPIRED" });
+  // the lookup uses the signed amount: a signed 300 sent as 299 is AMOUNT_MISMATCH even after the window
+  s = adminSetup({ admin_find_replay: replay });
+  assertMatch((await s.call("POST", "/wallet/admin/receive", { body: await receiveBody({ ts: NOW_S - 600 }, { amount: 299 }) })).body, { status: "DECLINED", code: "AMOUNT_MISMATCH" });
+  // a lookup failure falls back to the plain decline
+  s = adminSetup({ admin_find_replay: () => ({ ok: false, code: "SOMETHING" }) });
+  assertMatch((await s.call("POST", "/wallet/admin/receive", { body: await receiveBody({ ts: NOW_S - 600 }) })).body, { status: "DECLINED", code: "EXPIRED" });
 });

@@ -131,12 +131,30 @@ class AdminReceiveTest {
         assertEquals(ReceiveResult.Declined("This code was already used"), s.receive("RVR1:qr", 300))
         service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "DECLINED", code = "WALLET_FROZEN"))
         assertEquals(ReceiveResult.Declined("This wallet is blocked."), s.receive("RVR1:qr", 300))
-        service.receiveReply = WalletResult.Failure(FailureKind.Network)
-        assertEquals(ReceiveResult.Declined(WalletMessages.NETWORK), s.receive("RVR1:qr", 300))
         // the server says this account is not an admin (revoked meanwhile): the row goes away
         service.receiveReply = WalletResult.Declined("NOT_ADMIN", "Only RAVERS.IN admins can receive tokens.", 403)
         assertEquals(ReceiveResult.Declined("Only RAVERS.IN admins can receive tokens."), s.receive("RVR1:qr", 300))
         assertFalse(s.isAdmin)
+    }
+
+    @Test fun aLostReplyIsOutcomeUnknownNeverNothingTaken() = runBlocking {
+        val s = store()
+        s.load()
+        // offline / timeout and 5xx: the receipt may have committed
+        for (failure in listOf(FailureKind.Network, FailureKind.Server)) {
+            service.receiveReply = WalletResult.Failure(failure)
+            val r = s.receive("RVR1:qr", 300)
+            assertEquals(failure.name, ReceiveResult.Unknown(WalletMessages.RECEIVE_UNCONFIRMED), r)
+        }
+        assertTrue(WalletMessages.RECEIVE_UNCONFIRMED.contains("Received"))
+        assertFalse(WalletMessages.RECEIVE_UNCONFIRMED.contains("Nothing was taken"))
+        // a retry sends the same QR with the same order id, so a committed receipt replays
+        service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", receiptId = "r-1", amount = 300, replay = true))
+        assertEquals(ReceiveResult.Approved(300, replay = true), s.receive("RVR1:qr", 300))
+        assertEquals(1, service.received.map { it.third }.distinct().size)
+        // a rejected session never reached the server
+        service.receiveReply = WalletResult.Failure(FailureKind.Auth)
+        assertEquals(ReceiveResult.Declined(WalletMessages.forFailure(FailureKind.Auth)), s.receive("RVR1:qr", 300))
     }
 
     @Test fun receiveRefusesABadAmountWithoutACall() = runBlocking {

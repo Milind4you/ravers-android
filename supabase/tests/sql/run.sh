@@ -241,6 +241,15 @@ for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 2
     fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
+# 202611170005's down keeps the role audit trail: it refuses while admin_role_log has rows (rolled back).
+out="$("${PSQL[@]}" -1 -c "insert into wallet.admin_role_log (actor, target, action)
+        values ('0000000f-0000-4000-8000-000000000001', '0000000f-0000-4000-8000-000000000001', 'grant')" \
+        -f "$MIG/202611170005_admin_receive_test_tokens.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: admin role changes are logged'; then
+    pass "rev: 202611170005 down refuses while role changes are logged (rolled back)"
+else
+    fail "rev: 202611170005 down refuses while role changes are logged (rolled back)" "$out"
+fi
 run_step "rev: legacy balance now a lot, no drift" sql -c "
     do \$\$ begin
       if (public.wallet_svc_get_wallet('$LEGACY_USER')->>'balance')::bigint is distinct from 700 then raise exception 'balance not 700'; end if;

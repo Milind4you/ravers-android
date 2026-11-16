@@ -133,16 +133,63 @@ begin
     end;
     perform tst.eq((select count(*) from wallet.admins) > 1, true, 'other admins restored by the rollback');
 
-    -- public wrappers use auth.uid()
+    -- public wrappers use auth.uid(); u and t are not in the beta list, so the wallet is off for them
     perform tst.eq(pg_temp.as_user(owner_u, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb, 'wallet_role admin');
+    perform tst.code(pg_temp.as_user(u, format('select public.wallet_assign_admin(%L, true)', t)), 'WALLET_DISABLED',
+                     'wallet_assign_admin with the wallet off');
+    perform tst.cfg('wallet_enabled', 'true');
     perform tst.eq(pg_temp.as_user(u, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb, 'wallet_role user');
     perform tst.code(pg_temp.as_user(u, format('select public.wallet_assign_admin(%L, true)', t)), 'NOT_ADMIN',
                      'wallet_assign_admin by a user');
     perform tst.ok(pg_temp.as_user(owner_u, format('select public.wallet_assign_admin(%L, true)', t)), 'wallet_assign_admin by admin');
     perform tst.eq(pg_temp.as_user(t, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb, 'wallet_role after grant');
+    perform tst.cfg('wallet_enabled', 'false');
+    perform tst.eq(pg_temp.as_user(t, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb, 'wallet_role: wallet off for t');
     perform tst.ok(pg_temp.as_user(owner_u, format('select public.wallet_assign_admin(%L, false)', t)), 'wallet_assign_admin revoke');
     perform tst.eq((select actor from wallet.admin_role_log where target = t order by id desc limit 1), owner_u,
                    'log actor is auth.uid()');
+end;
+$$;
+
+-- ---------------------------------------------------------------- (a2) role RPCs: wallet flag, anonymous callers, eligible targets
+do $$
+declare
+    owner_u uuid := '0000000f-0000-4000-8000-000000000001';
+    anon_c  uuid := '00000015-0000-4000-8000-000000000041';
+    unconf  uuid := '00000015-0000-4000-8000-000000000042';
+    off_adm uuid := tst.mk_user('00000015-0000-4000-8000-000000000043', 'offadmin15@test');
+    tgt     uuid := tst.mk_user('00000015-0000-4000-8000-000000000044', 'target15b@test');
+    n0      bigint;
+begin
+    insert into auth.users (id, email, is_anonymous) values (anon_c, null, true);
+    insert into auth.users (id, email, email_confirmed_at) values (unconf, 'unconfirmed15@test', null);
+    insert into wallet.admins (user_id) values (off_adm);   -- an admin outside the beta list
+    n0 := (select count(*) from wallet.admin_role_log);
+
+    -- wallet flag off for the caller: role 'user', assign declined
+    perform tst.eq(pg_temp.as_user(off_adm, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb,
+                   'wallet_role is user while the wallet is off for the caller');
+    perform tst.code(pg_temp.as_user(off_adm, format('select public.wallet_assign_admin(%L, true)', tgt)), 'WALLET_DISABLED',
+                     'assign declined while the wallet is off for the caller');
+    perform tst.eq(wallet_private.is_admin(tgt), false, 'flag off: nothing granted');
+
+    -- anonymous callers: never admin, never assign (even when listed as an admin)
+    insert into wallet.admins (user_id) values (anon_c);
+    perform tst.cfg('wallet_enabled', 'true');
+    perform tst.eq(pg_temp.as_user(anon_c, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb, 'anonymous caller is a user');
+    perform tst.code(pg_temp.as_user(anon_c, format('select public.wallet_assign_admin(%L, true)', tgt)), 'NOT_ADMIN',
+                     'anonymous caller cannot assign');
+    perform tst.eq(pg_temp.as_user(off_adm, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb,
+                   'wallet on for everyone: the admin reads admin');
+    perform tst.cfg('wallet_enabled', 'false');
+    delete from wallet.admins where user_id = anon_c;
+
+    -- anonymous or unconfirmed targets are refused
+    perform tst.code(wallet_private.assign_admin(owner_u, anon_c, true), 'NOT_ELIGIBLE', 'anonymous target');
+    perform tst.code(wallet_private.assign_admin(owner_u, unconf, true), 'NOT_ELIGIBLE', 'unconfirmed target');
+    perform tst.eq(wallet_private.is_admin(unconf), false, 'unconfirmed target not granted');
+    perform tst.eq((select count(*) from wallet.admin_role_log), n0, 'refusals not logged');
+    delete from wallet.admins where user_id = off_adm;
 end;
 $$;
 
@@ -230,6 +277,20 @@ begin
     perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o2', ts), 'CODE_USED', 'used code, other order');
     perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 200, 'adm-o1', ts), 'CODE_USED', 'used code, other amount');
     perform tst.code(public.wallet_svc_admin_receive(adm2, v_kid, 1, wid, 0, 300, 'adm-o1', ts), 'CODE_USED', 'used code, other admin');
+    -- late retry lookup (edge, after the QR window): the original approval for the same admin, order and amount
+    j := public.wallet_svc_admin_find_replay(adm, v_kid, 1, 'adm-o1', 300);
+    perform tst.eq(j->>'status' || ':' || (j->>'receipt_id') || ':' || (j->>'replay'), 'APPROVED:' || rid || ':true',
+                   'find_replay: original approval');
+    perform tst.eq(public.wallet_svc_admin_find_replay(adm, v_kid, 1, 'adm-o9', 300)->>'status', 'CODE_USED', 'find_replay: other order');
+    perform tst.eq(public.wallet_svc_admin_find_replay(adm, v_kid, 1, 'adm-o1', 200)->>'status', 'CODE_USED', 'find_replay: other amount');
+    perform tst.eq(public.wallet_svc_admin_find_replay(adm2, v_kid, 1, 'adm-o1', 300)->>'status', 'CODE_USED', 'find_replay: other admin');
+    perform tst.eq((public.wallet_svc_admin_find_replay(adm, v_kid, 99, 'adm-o1', 300)->>'found')::boolean, false, 'find_replay: unknown code');
+    perform tst.code(public.wallet_svc_admin_find_replay(rando, v_kid, 1, 'adm-o1', 300), 'NOT_ADMIN', 'find_replay: non-admin');
+    -- a frozen wallet still replays a committed receipt (SQL checks the replay before wallet state)
+    update wallet.wallets set status = 'frozen' where id = wid;
+    perform tst.approved(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts), true, 'replay while frozen');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o9', ts), 'WALLET_FROZEN', 'frozen, not a replay');
+    update wallet.wallets set status = 'active' where id = wid;
     -- a code used at an admin receive is CODE_USED at a till
     perform tst.code(public.wallet_svc_redeem(till, staff, v_kid, 1, wid, 0, 300, 'till-o1', ts), 'CODE_USED',
                      'admin-used code at a till');
@@ -331,6 +392,41 @@ begin
     perform tst.eq(wallet_private.grant_test_tokens_all(), 0, 'backfill twice -> no second grant');
     perform tst.eq(tst.balance(old_u), 10700::bigint, 'second backfill changes nothing');
 
+    perform tst.cfg('test_tokens_enabled', 'false');
+end;
+$$;
+
+-- ---------------------------------------------------------------- (f2) grants at account creation (auth.users triggers)
+do $$
+declare
+    new_u  uuid := '00000015-0000-4000-8000-000000000051';
+    off_u  uuid := '00000015-0000-4000-8000-000000000052';
+    anon_u uuid := '00000015-0000-4000-8000-000000000053';
+    bad_u  uuid := '00000015-0000-4000-8000-000000000054';
+begin
+    -- switch off: a new account gets nothing (no wallet either)
+    insert into auth.users (id, email, email_confirmed_at) values (off_u, 'trigoff15@test', now());
+    perform tst.eq((select count(*) from wallet.wallets where user_id = off_u), 0::bigint, 'off: no wallet at sign-up');
+
+    perform tst.cfg('test_tokens_enabled', 'true');
+    -- switch on: 10,000 with no other action (even before the e-mail is confirmed)
+    insert into auth.users (id, email) values (new_u, 'trignew15@test');
+    perform tst.eq(tst.balance(new_u), 10000::bigint, 'on: new account has 10,000 at sign-up');
+    perform tst.eq((select count(*) from wallet.test_grants g join wallet.wallets w on w.id = g.wallet_id where w.user_id = new_u),
+                   1::bigint, 'on: one grant');
+    -- anonymous: nothing until the account becomes a real one
+    insert into auth.users (id, email, is_anonymous) values (anon_u, null, true);
+    perform tst.eq((select count(*) from wallet.wallets where user_id = anon_u), 0::bigint, 'anonymous: no wallet');
+    update auth.users set email = 'converted15@test', is_anonymous = false where id = anon_u;
+    perform tst.eq(tst.balance(anon_u), 10000::bigint, 'converted anonymous account gets its grant');
+    update auth.users set email = 'converted15b@test' where id = anon_u;
+    perform tst.eq(tst.balance(anon_u), 10000::bigint, 'later updates grant nothing more');
+    -- a failing grant never blocks sign-up
+    perform tst.cfg('test_token_grant', '"not a number"');
+    insert into auth.users (id, email) values (bad_u, 'trigbad15@test');
+    perform tst.eq((select count(*) from auth.users where id = bad_u), 1::bigint, 'sign-up succeeds when the grant fails');
+    perform tst.eq((select count(*) from wallet.wallets where user_id = bad_u), 0::bigint, 'failed grant left nothing behind');
+    perform tst.cfg('test_token_grant', '10000');
     perform tst.cfg('test_tokens_enabled', 'false');
 end;
 $$;

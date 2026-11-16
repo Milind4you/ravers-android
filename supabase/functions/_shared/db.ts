@@ -75,6 +75,13 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
     ["p_order_id", "text"],
     ["p_signed_ts", "bigint"],
   ],
+  admin_find_replay: [
+    ["p_admin", "uuid"],
+    ["p_kid", "bigint"],
+    ["p_ctr", "bigint"],
+    ["p_order_id", "text"],
+    ["p_amount", "bigint"],
+  ],
   admin_receipts: [["p_admin", "uuid"]],
 };
 

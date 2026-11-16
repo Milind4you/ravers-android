@@ -3,7 +3,9 @@
 --
 -- Roles: an ADMIN is a user with a wallet.admins row. Only an admin can grant or revoke admin
 -- (assign_admin, logged in wallet.admin_role_log); the last admin cannot remove themself. The app asks
--- public.wallet_role() ('admin' | 'user'); every admin call re-checks on the server.
+-- public.wallet_role() ('admin' | 'user'); every admin call re-checks on the server. The public role RPCs
+-- answer only signed-in, non-anonymous callers with the wallet on (flags_for); admin is granted only to
+-- confirmed, non-anonymous accounts.
 --
 -- Receive Tokens: admin_receive charges a payer's normal Pay QR (v1, eid 0; the edge has verified the
 -- signature, QR window and amt == amount) for RAVERS.IN: lots FIFO (consume_lots, kind 'admin_receipt'),
@@ -13,8 +15,9 @@
 --
 -- Test tokens: with app_config test_tokens_enabled = true (false here; non-production projects only),
 -- every wallet gets test_token_grant (10,000) tokens once, as one is_test lot funded from test_funding
--- (recorded in wallet.test_grants): new wallets in ensure_wallet, existing users through
--- grant_test_tokens_all(). Spends draw test and real lots in the same FIFO order; the part of a spend drawn
+-- (recorded in wallet.test_grants): new accounts at sign-up (AFTER INSERT trigger on auth.users, and when an
+-- anonymous account becomes a real one; a failing grant never blocks sign-up), new wallets in
+-- ensure_wallet, existing users through grant_test_tokens_all(). Spends draw test and real lots in the same FIFO order; the part of a spend drawn
 -- from test lots is moved from the revenue / payable account to test_funding in the same transaction
 -- (test_reclass), a reversal moves it back, and an expiring test lot is forfeited to test_funding, so
 -- settlement and revenue count only real tokens.
@@ -200,13 +203,74 @@ begin
 end;
 $$;
 
+-- Trigger on auth.users: a new non-anonymous account (AFTER INSERT), or an anonymous account that became a
+-- real one (AFTER UPDATE OF is_anonymous), gets its wallet and test tokens at once while
+-- test_tokens_enabled is on. Never blocks the auth write: any failure is logged as a WARNING and the
+-- grant's own writes are rolled back (subtransaction); the wallet then gets its grant when it is set up.
+create function wallet_private.grant_test_tokens_on_signup()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    v_wid uuid;
+begin
+    if coalesce(new.is_anonymous, false) then
+        return null;
+    end if;
+    if tg_op = 'UPDATE' and not coalesce(old.is_anonymous, false) then
+        return null;
+    end if;
+    if coalesce(wallet_private.cfg('test_tokens_enabled') = 'true'::jsonb, false) is false then
+        return null;
+    end if;
+    begin
+        v_wid := wallet_private.ensure_wallet(new.id);   -- a new wallet gets its grant here
+        perform wallet_private.grant_test_tokens(v_wid); -- an existing one (converted account) here
+    exception
+        when others then
+            raise warning 'wallet: test token grant for new account % failed: % (%)', new.id, sqlerrm, sqlstate;
+    end;
+    return null;
+end;
+$$;
+
+create trigger wallet_test_tokens_on_signup
+    after insert on auth.users
+    for each row execute function wallet_private.grant_test_tokens_on_signup();
+create trigger wallet_test_tokens_on_convert
+    after update of is_anonymous on auth.users
+    for each row
+    when (old.is_anonymous is true and new.is_anonymous is false)
+    execute function wallet_private.grant_test_tokens_on_signup();
+
 -- ===========================================================================
 -- Roles
 -- ===========================================================================
 
+-- Whether p_user may use the public role RPCs: a signed-in, non-anonymous account with the wallet on
+-- (flags_for: global flag or beta list). Returns null when allowed, else the decline code
+-- (NOT_ADMIN for no / anonymous caller, WALLET_DISABLED when the wallet is off for them).
+create function wallet_private.role_caller_problem(p_user uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select case
+        when p_user is null
+          or coalesce((select u.is_anonymous from auth.users u where u.id = p_user), true) then 'NOT_ADMIN'
+        when coalesce((wallet_private.flags_for(p_user)->>'wallet_enabled')::boolean, false) is false then 'WALLET_DISABLED'
+    end;
+$$;
+
 -- Grants (p_grant) or revokes admin for p_target. Only an admin may; the last admin cannot remove
 -- themself. Each change is logged; a grant / revoke that changes nothing is ok and not logged.
---   {ok:true, user_id, role:'admin'|'user', changed} | {ok:false, code: NOT_ADMIN | BAD_REQUEST | NOT_FOUND | LAST_ADMIN}
+-- Only a confirmed, non-anonymous account can be made admin (NOT_ELIGIBLE otherwise).
+--   {ok:true, user_id, role:'admin'|'user', changed}
+--   | {ok:false, code: NOT_ADMIN | BAD_REQUEST | NOT_FOUND | NOT_ELIGIBLE | LAST_ADMIN}
 create function wallet_private.assign_admin(p_actor uuid, p_target uuid, p_grant boolean)
 returns jsonb
 language plpgsql
@@ -215,6 +279,7 @@ set search_path = ''
 as $$
 declare
     v_changed boolean := false;
+    r_target  record;
 begin
     if not wallet_private.is_admin(p_actor) then
         return wallet_private.err('NOT_ADMIN');
@@ -227,8 +292,12 @@ begin
     if not wallet_private.is_admin(p_actor) then
         return wallet_private.err('NOT_ADMIN');
     end if;
-    if not exists (select 1 from auth.users u where u.id = p_target) then
+    select u.is_anonymous, u.email_confirmed_at into r_target from auth.users u where u.id = p_target;
+    if not found then
         return wallet_private.err('NOT_FOUND');
+    end if;
+    if p_grant and (coalesce(r_target.is_anonymous, false) or r_target.email_confirmed_at is null) then
+        return wallet_private.err('NOT_ELIGIBLE');
     end if;
 
     if p_grant then
@@ -296,7 +365,18 @@ begin
         return wallet_private.err('WRONG_EVENT') || c_declined;
     end if;
 
-    -- 3. Wallet active (FOR SHARE serialises with freeze; lots are locked after it), key active and
+    -- 3. A retry of a committed receipt keeps its original approval, even if the wallet or key has been
+    --    blocked since (only the same admin, order and amount; anything else is checked below).
+    select a.id, a.amount, a.balance_after into r_rec
+      from wallet.admin_receipts a
+     where a.kid = p_kid and a.ctr = p_ctr and a.admin_user = p_admin and a.order_id = p_order_id
+       and a.amount = p_amount;
+    if found then
+        return jsonb_build_object('ok', true, 'status', 'APPROVED', 'receipt_id', r_rec.id,
+                                  'amount', r_rec.amount, 'balance', r_rec.balance_after, 'replay', true);
+    end if;
+
+    -- 3b. Wallet active (FOR SHARE serialises with freeze; lots are locked after it), key active and
     --    belongs to the wid.
     select w.status into v_wstatus from wallet.wallets w where w.id = p_wid for share;
     if v_wstatus is distinct from 'active' then
@@ -374,6 +454,46 @@ begin
         return wallet_private.err(v_code) || c_declined;
     end if;
     return v_result;
+end;
+$$;
+
+-- Read-only replay lookup for the edge (as find_replay for tills): before declining a signature-valid QR
+-- as EXPIRED or WALLET_FROZEN, the edge asks whether this exact receipt (same admin, kid, ctr, order and
+-- amount) was already taken, so a late retry gets its original approval.
+--   {ok:true, found:false}
+--   {ok:true, found:true, status:'APPROVED', receipt_id, amount, balance, replay:true}
+--   {ok:true, found:true, status:'CODE_USED'}   (the code was charged otherwise: at a till or another receipt)
+create function wallet_private.admin_find_replay(
+    p_admin uuid, p_kid bigint, p_ctr bigint, p_order_id text, p_amount bigint)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    r_rec record;
+begin
+    if not wallet_private.is_admin(p_admin) then
+        return wallet_private.err('NOT_ADMIN');
+    end if;
+    if p_kid is null or p_ctr is null or p_order_id is null or p_amount is null then
+        return wallet_private.err('BAD_REQUEST');
+    end if;
+    select a.id, a.admin_user, a.order_id, a.amount, a.balance_after into r_rec
+      from wallet.admin_receipts a
+     where a.kid = p_kid and a.ctr = p_ctr;
+    if found then
+        if r_rec.admin_user = p_admin and r_rec.order_id = p_order_id and r_rec.amount = p_amount then
+            return jsonb_build_object('ok', true, 'found', true, 'status', 'APPROVED', 'receipt_id', r_rec.id,
+                                      'amount', r_rec.amount, 'balance', r_rec.balance_after, 'replay', true);
+        end if;
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    if exists (select 1 from wallet.payments p where p.kid = p_kid and p.ctr = p_ctr) then
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    return jsonb_build_object('ok', true, 'found', false);
 end;
 $$;
 
@@ -1020,7 +1140,8 @@ $$;
 -- public functions
 -- ===========================================================================
 
--- The signed-in user's role, for the app's admin UI. The server re-checks on every admin call.
+-- The signed-in user's role, for the app's admin UI: 'admin' only for a non-anonymous admin with the
+-- wallet on. The server re-checks on every admin call.
 create function public.wallet_role()
 returns text
 language sql
@@ -1028,16 +1149,24 @@ stable
 security definer
 set search_path = ''
 as $$
-    select case when wallet_private.is_admin(auth.uid()) then 'admin' else 'user' end;
+    select case when wallet_private.role_caller_problem(auth.uid()) is null and wallet_private.is_admin(auth.uid())
+                then 'admin' else 'user' end;
 $$;
 
 create function public.wallet_assign_admin(p_target uuid, p_grant boolean)
 returns jsonb
-language sql
+language plpgsql
 security definer
 set search_path = ''
 as $$
-    select wallet_private.assign_admin(auth.uid(), p_target, p_grant);
+declare
+    v_problem text := wallet_private.role_caller_problem(auth.uid());
+begin
+    if v_problem is not null then
+        return wallet_private.err(v_problem);
+    end if;
+    return wallet_private.assign_admin(auth.uid(), p_target, p_grant);
+end;
 $$;
 
 create function public.wallet_svc_admin_receive(
@@ -1045,6 +1174,11 @@ create function public.wallet_svc_admin_receive(
     p_amount bigint, p_order_id text, p_signed_ts bigint)
 returns jsonb language sql security definer set search_path = ''
 as $$ select wallet_private.admin_receive(p_admin, p_kid, p_ctr, p_wid, p_eid, p_amount, p_order_id, p_signed_ts); $$;
+
+create function public.wallet_svc_admin_find_replay(
+    p_admin uuid, p_kid bigint, p_ctr bigint, p_order_id text, p_amount bigint)
+returns jsonb language sql stable security definer set search_path = ''
+as $$ select wallet_private.admin_find_replay(p_admin, p_kid, p_ctr, p_order_id, p_amount); $$;
 
 create function public.wallet_svc_admin_receipts(p_admin uuid)
 returns jsonb language sql stable security definer set search_path = ''
@@ -1061,12 +1195,18 @@ revoke all on function wallet_private.assign_admin(uuid, uuid, boolean)         
 revoke all on function wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)
     from public, anon, authenticated, service_role;
 revoke all on function wallet_private.admin_receipts(uuid)                       from public, anon, authenticated, service_role;
+revoke all on function wallet_private.admin_find_replay(uuid, bigint, bigint, text, bigint) from public, anon, authenticated, service_role;
+revoke all on function wallet_private.role_caller_problem(uuid)                  from public, anon, authenticated, service_role;
+revoke all on function wallet_private.grant_test_tokens_on_signup()              from public, anon, authenticated, service_role;
 -- test_reclass posts ledger txns for a spend its caller has made: only the definer functions above call it.
 grant execute on function wallet_private.grant_test_tokens(uuid)           to service_role;
 grant execute on function wallet_private.grant_test_tokens_all()           to service_role;
 grant execute on function wallet_private.assign_admin(uuid, uuid, boolean) to service_role;
 grant execute on function wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint) to service_role;
 grant execute on function wallet_private.admin_receipts(uuid)              to service_role;
+grant execute on function wallet_private.admin_find_replay(uuid, bigint, bigint, text, bigint) to service_role;
+grant execute on function wallet_private.role_caller_problem(uuid)         to service_role;
+-- grant_test_tokens_on_signup runs only as the auth.users trigger.
 
 revoke all on function public.wallet_role()                        from public, anon, authenticated, service_role;
 revoke all on function public.wallet_assign_admin(uuid, boolean)   from public, anon, authenticated, service_role;
@@ -1076,5 +1216,7 @@ grant execute on function public.wallet_assign_admin(uuid, boolean) to authentic
 revoke all on function public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)
     from public, anon, authenticated;
 revoke all on function public.wallet_svc_admin_receipts(uuid) from public, anon, authenticated;
+revoke all on function public.wallet_svc_admin_find_replay(uuid, bigint, bigint, text, bigint) from public, anon, authenticated;
+grant execute on function public.wallet_svc_admin_find_replay(uuid, bigint, bigint, text, bigint) to service_role;
 grant execute on function public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint) to service_role;
 grant execute on function public.wallet_svc_admin_receipts(uuid) to service_role;
