@@ -28,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,6 +52,7 @@ import com.ravers.app.BuildConfig
 import com.ravers.app.MainActivity
 import com.ravers.app.R
 import com.ravers.app.app.LocalSession
+import com.ravers.app.app.LocalVault
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
 import com.ravers.app.core.components.pressable
@@ -63,15 +63,13 @@ import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
-import com.ravers.app.core.wallet.Purse
-import com.ravers.app.features.party.PartyViewModel
+import com.ravers.app.core.wallet.OpenEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import kotlin.time.Duration.Companion.hours
 
 /*
  * AUDIT-2 A1 (LIVE pay bar) and A6 (app-icon shortcut). Both read the CACHED wallet snapshot, so
@@ -79,95 +77,77 @@ import java.util.Locale
  * renders, and no shortcut is published, unless the compile flag AND the server flag are on.
  */
 
-private const val HOUR_MS = 3_600_000L
 /** The bar appears this long before the event starts. */
-internal const val LIVE_LEAD_MS = 2 * HOUR_MS
-/** Without a known start, a purse is live once its end is this close. */
-internal const val LIVE_UNKNOWN_START_MS = 24 * HOUR_MS
-/** In this last stretch before endsAt the bar says when the Rave Tokens expire. */
-internal const val EXPIRY_WARNING_MS = HOUR_MS
+internal val LIVE_LEAD = 2.hours
 
-/** Shortcut id and the MainActivity extra it carries. */
+/** Shortcut id (it just opens the app, where the LIVE bar waits). */
 const val PAY_SHORTCUT_ID = "wallet_pay"
-const val EXTRA_PAY_EID = "ravers.pay_eid"
 
-/** ISO-8601 instant (with Z or an offset) to epoch ms, or null. */
-internal fun isoToMs(iso: String?): Long? =
-    iso?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
+private fun parseIso(iso: String): Instant? = runCatching { Instant.parse(iso) }.getOrNull()
 
-/** The open window for [purse]: [start − 2 h, endsAt], or [endsAt − 24 h, endsAt] with no known start. */
-private fun liveWindow(purse: Purse, startsAtMs: (Purse) -> Long?): LongRange? {
-    val end = isoToMs(purse.endsAt) ?: return null
-    val from = startsAtMs(purse)?.let { it - LIVE_LEAD_MS } ?: (end - LIVE_UNKNOWN_START_MS)
-    return if (from <= end) from..end else null
+/** The live window of [e]: from 2 h before the start (inclusive) to the end (exclusive), or null if unparsable. */
+private fun liveWindow(e: OpenEvent): Pair<Instant, Instant>? {
+    val start = parseIso(e.startsAt) ?: return null
+    val end = parseIso(e.endsAt) ?: return null
+    return (start - LIVE_LEAD) to end
 }
 
 /**
- * The purse the LIVE bar is for: open, holding Rave Tokens (balance > 0), and inside its live window
- * (both edges inclusive). Several live at once → the one that ends soonest.
+ * The event the LIVE bar is for: one the user holds a pass for ([heldEventIds] are app event ids,
+ * which equal a wallet event's `eventRef`) and that is inside its live window, `startsAt − 2 h`
+ * inclusive to `endsAt` exclusive. Several live at once → the one that ends soonest.
  */
-fun livePurse(purses: List<Purse>, nowMs: Long, startsAtMs: (Purse) -> Long?): Purse? =
-    purses
-        .filter { it.isOpen && it.balance > 0 }
-        .mapNotNull { p -> liveWindow(p, startsAtMs)?.takeIf { nowMs in it }?.let { p to it.last } }
+fun liveEvent(heldEventIds: Set<String>, events: List<OpenEvent>, now: Instant): OpenEvent? =
+    events
+        .filter { it.eventRef in heldEventIds }
+        .mapNotNull { e -> liveWindow(e)?.takeIf { (from, to) -> now >= from && now < to }?.let { e to it.second } }
         .minByOrNull { it.second }
         ?.first
 
-/** The next instant after [nowMs] at which [livePurse] or the expiry subtext could change, or null. */
-internal fun nextLiveBoundary(purses: List<Purse>, nowMs: Long, startsAtMs: (Purse) -> Long?): Long? =
-    purses.filter { it.isOpen && it.balance > 0 }.flatMap { p ->
-        val w = liveWindow(p, startsAtMs) ?: return@flatMap emptyList()
-        listOf(w.first, w.last - EXPIRY_WARNING_MS, w.last + 1)
-    }.filter { it > nowMs }.minOrNull()
-
-/** "4 AM" / "4:30 AM" in the phone's zone. */
-private fun expiryLabel(endMs: Long): String {
-    val t = java.time.Instant.ofEpochMilli(endMs).atZone(ZoneId.systemDefault())
-    val pattern = if (t.minute == 0) "h a" else "h:mm a"
-    return t.format(DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH)).uppercase(Locale.ENGLISH)
-}
+/** The next instant after [now] at which [liveEvent] could change, or null. */
+internal fun nextLiveBoundary(heldEventIds: Set<String>, events: List<OpenEvent>, now: Instant): Instant? =
+    events.filter { it.eventRef in heldEventIds }
+        .flatMap { e -> liveWindow(e)?.toList() ?: emptyList() }
+        .filter { it > now }
+        .minOrNull()
 
 /**
- * The live purse for the signed-in user, or null (always null when the wallet isn't visible).
- * Re-evaluated at the next window edge and on every resume, not on a polling timer.
+ * The live event for the signed-in user, or null (always null when the wallet isn't visible, there is
+ * nothing to spend, or no held pass is live). Re-evaluated at the next window edge and on every
+ * resume, not on a polling timer.
  */
 @Composable
-fun rememberLivePurse(): LivePurse? {
+fun rememberLiveEvent(): LiveEvent? {
     if (!walletVisible()) return null
     val store = LocalSession.current.wallet
-    val purses = emptyList<Purse>() // Task 6: snapshot no longer has per-event purses
+    val vault = LocalVault.current
     val events = store.events
-    val catalog = remember { PartyViewModel().events }
-    val startsAt: (Purse) -> Long? = remember(events, catalog) {
-        { p ->
-            isoToMs(events.firstOrNull { it.eid == p.eid }?.startsAt)
-                ?: catalog.firstOrNull { it.id == p.eventRef }?.date?.toEpochMilliseconds()
-        }
-    }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val held = remember(vault.tickets) { vault.tickets.filter { it.isActive }.map { it.event.id }.toSet() }
+    var now by remember { mutableStateOf(Clock.System.now()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(purses, startsAt, lifecycle) {
+    LaunchedEffect(held, events, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                now = System.currentTimeMillis()
-                val next = nextLiveBoundary(purses, now, startsAt) ?: break
-                delay((next - now).coerceIn(1_000L, HOUR_MS))
+                now = Clock.System.now()
+                val next = nextLiveBoundary(held, events, now) ?: break
+                delay((next - now).inWholeMilliseconds.coerceIn(1_000L, 3_600_000L))
             }
         }
     }
-    return livePurse(purses, now, startsAt)?.let { LivePurse(it, now) }
+    if (rememberReadiness().available <= 0) return null
+    return liveEvent(held, events, now)?.let { LiveEvent(it, now) }
 }
 
-/** A live purse and the clock reading it was chosen at (for the expiry subtext). */
-data class LivePurse(val purse: Purse, val nowMs: Long)
+/** A live event and the clock reading it was chosen at. */
+data class LiveEvent(val event: OpenEvent, val now: Instant)
 
 /**
  * A1: the LIVE pay bar, shown just above the tab bar while [live] is set and [hidden] is false.
  * Hidden it composes nothing and takes no space.
  */
 @Composable
-fun LivePayBar(live: LivePurse?, hidden: Boolean, onPay: (eid: Long) -> Unit) {
-    // Keep the last purse so the exit animation still has content to draw.
+fun LivePayBar(live: LiveEvent?, hidden: Boolean, onPay: () -> Unit) {
+    // Keep the last event so the exit animation still has content to draw.
     var shown by remember { mutableStateOf(live) }
     if (live != null) shown = live
     val enter = expandVertically(RvMotion.tween(RvMotion.BASE, RvMotion.EmphasizedDecelerate), expandFrom = Alignment.Top) +
@@ -182,14 +162,10 @@ fun LivePayBar(live: LivePurse?, hidden: Boolean, onPay: (eid: Long) -> Unit) {
 }
 
 @Composable
-private fun LivePayBarContent(live: LivePurse, onPay: (Long) -> Unit) {
-    val purse = live.purse
-    val store = LocalSession.current.wallet
-    val left = store.readiness().available
-    val end = isoToMs(purse.endsAt)
-    val now = live.nowMs
-    val expiry = end?.takeIf { it - now in 0..EXPIRY_WARNING_MS }?.let { "EXPIRES ${expiryLabel(it)}" }
-    val description = "Pay with ${RaveTokens.NAME} at ${purse.name}, ${RaveTokens.label(left)} left"
+private fun LivePayBarContent(live: LiveEvent, onPay: () -> Unit) {
+    val event = live.event
+    val left = rememberReadiness().available
+    val description = "Pay with ${RaveTokens.NAME} at ${event.name}, ${RaveTokens.label(left)} left"
 
     Box(Modifier.fillMaxWidth().padding(start = RvSpace.gutter, end = RvSpace.gutter, bottom = RvSpace.xs)) {
         Row(
@@ -198,7 +174,7 @@ private fun LivePayBarContent(live: LivePurse, onPay: (Long) -> Unit) {
                 .height(56.dp)
                 .clip(RvRadius.shapeM)
                 .background(RvGradient.redCTA)
-                .pressable(onClickLabel = "Pay") { onPay(purse.eid) }
+                .pressable(onClickLabel = "Pay", onClick = onPay)
                 .clearAndSetSemantics {
                     role = Role.Button
                     contentDescription = description
@@ -211,9 +187,8 @@ private fun LivePayBarContent(live: LivePurse, onPay: (Long) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                     LiveDot()
                     Text("LIVE", style = RvType.eyebrow, color = Rv.OnRed, maxLines = 1)
-                    if (expiry != null) Text("· $expiry", style = RvType.eyebrow, color = Rv.OnRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Text(purse.name, style = RvType.titleS, color = Rv.OnRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(event.name, style = RvType.titleS, color = Rv.OnRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             RaveTokenAmount(left, color = Rv.OnRed, unitColor = Rv.OnRed)
             Text("PAY ›", style = RvType.button, color = Rv.OnRed, maxLines = 1)
@@ -238,27 +213,26 @@ private fun LiveDot() {
 }
 
 /**
- * A6: publishes "Pay · <EVENT>" while [purse] is live; removes it otherwise (and whenever the
- * wallet is not visible, since [purse] is null then).
+ * A6: publishes "Pay · <EVENT>" while [event] is live; removes it otherwise (and whenever the
+ * wallet is not visible, since [event] is null then). The shortcut just opens the app, where the
+ * LIVE bar is one tap from Pay.
  */
 @Composable
-fun LivePayShortcut(purse: Purse?) {
+fun LivePayShortcut(event: OpenEvent?) {
     val context = LocalContext.current.applicationContext
-    LaunchedEffect(purse?.eid, purse?.name) {
+    LaunchedEffect(event?.eid, event?.name) {
         withContext(Dispatchers.IO) {
             runCatching {
-                if (purse == null || !BuildConfig.WALLET_ENABLED) removePayShortcut(context)
-                else publishPayShortcut(context, purse)
+                if (event == null || !BuildConfig.WALLET_ENABLED) removePayShortcut(context)
+                else publishPayShortcut(context, event)
             }
         }
     }
 }
 
-private fun publishPayShortcut(context: Context, purse: Purse) {
-    val intent = Intent(context, MainActivity::class.java)
-        .setAction(Intent.ACTION_VIEW)
-        .putExtra(EXTRA_PAY_EID, purse.eid)
-    val label = "Pay · ${purse.name}"
+private fun publishPayShortcut(context: Context, event: OpenEvent) {
+    val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+    val label = "Pay · ${event.name}"
     val shortcut = ShortcutInfoCompat.Builder(context, PAY_SHORTCUT_ID)
         .setShortLabel(label)
         .setLongLabel(label)

@@ -83,9 +83,9 @@ private const val INTRO_SEEN_KEY = "wallet.rave_tokens_intro_seen.v1"
 private data class IntroPage(val line1: String, val accent: String, val tail: String, val body: String)
 
 private val IntroPages = listOf(
-    IntroPage("One night.", "One", " wallet.", "Load Rave Tokens for the event, then pay at every bar and food stall by showing a code. No cash, no cards, no queue for change."),
+    IntroPage("Every party.", "One", " wallet.", "Load Rave Tokens once, then pay at every bar and food stall, and in the store, by showing a code. No cash, no cards, no queue for change."),
     IntroPage("Works with", "no", " signal.", "No network in the warehouse? Your phone makes the code on its own and the bar checks it."),
-    IntroPage("Spend it", "tonight", ".", "${RaveTokens.RATE_NOTE}. Tokens work only at that event and expire when the set ends. They can't be refunded."),
+    IntroPage("Spend it", "anywhere", ".", RaveTokens.INTRO_SPEND_COPY),
 )
 
 /**

@@ -274,7 +274,7 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
             }
             // Wallet (Rave Tokens): only for an open wallet event with the flag on; null otherwise.
             WalletFreshness()
-            val kicks = rememberEventKicks(saved.event.id)?.takeIf { it.isOpen }
+            val kicks = rememberEventKicks(saved.event.id)
             if (kicks != null) {
                 LoadTokensPromptCard(onLoad = { showLoadKicks = true }, message = "Load Rave Tokens now — skip the bar queue")
             }
@@ -282,7 +282,7 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
             RvButton("VIEW MY PASS", onCompleted)
         }
     }
-    rememberEventKicks(saved.event.id)?.takeIf { it.isOpen }?.let { k ->
-        LoadTokensSheet(initialEid = k.eid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
+    if (rememberEventKicks(saved.event.id) != null) {
+        LoadTokensSheet(isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
     }
 }

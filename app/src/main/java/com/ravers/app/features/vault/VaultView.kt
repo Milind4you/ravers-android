@@ -89,6 +89,7 @@ import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
 import com.ravers.app.features.checkout.SegmentedPicker
 import com.ravers.app.features.wallet.RaveTokenBalancePill
+import com.ravers.app.features.wallet.pillTokens
 import com.ravers.app.features.wallet.EventKicks
 import com.ravers.app.features.wallet.LoadTokensSheet
 import com.ravers.app.features.wallet.PassTokensRow
@@ -142,7 +143,6 @@ fun VaultView(
     var qrTicketID by rememberSaveable { mutableStateOf<String?>(null) }
     var userRefreshing by remember { mutableStateOf(false) }
     var showLoadKicks by rememberSaveable { mutableStateOf(false) }
-    var loadKicksEid by rememberSaveable { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(Unit) { vault.load() }
     if (walletEnabled && shownTab == VaultTab.Passes) WalletFreshness()
@@ -183,7 +183,7 @@ fun VaultView(
         // Header badge: the user's Rave Tokens (wallet flag only); tapping it opens the TOKENS segment.
         val badge: @Composable () -> Unit = {
             if (walletEnabled) {
-                val tokens = LocalSession.current.wallet.snapshot?.balance ?: 0L
+                val tokens = pillTokens(LocalSession.current.wallet.snapshot)
                 RaveTokenBalancePill(tokens) { selectedTab = VaultTab.Wallet }
             }
         }
@@ -256,8 +256,8 @@ fun VaultView(
                         onRetry = ::reload,
                         onShowQr = { qrTicketID = it.id },
                         onOpenChat = { nav.push(Route.EventChat(it.event)) },
-                        onPayKicks = { nav.push(Route.WalletPay(it)) },
-                        onLoadKicks = { loadKicksEid = it; showLoadKicks = true },
+                        onPayKicks = { nav.push(Route.WalletPay) },
+                        onLoadKicks = { showLoadKicks = true },
                     )
                     VaultTab.Orders -> ordersSection(
                         orders = vault.orders,
@@ -272,7 +272,7 @@ fun VaultView(
     }
 
     if (walletEnabled) {
-        LoadTokensSheet(initialEid = loadKicksEid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
+        LoadTokensSheet(isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
     }
     RvAlert("Couldn't update Vault", errorMessage) { errorMessage = null }
     pendingRemoval?.let { item ->
@@ -466,8 +466,8 @@ private fun LazyListScope.passesSection(
     onRetry: () -> Unit,
     onShowQr: (Ticket) -> Unit,
     onOpenChat: (Ticket) -> Unit,
-    onPayKicks: (Long) -> Unit,
-    onLoadKicks: (Long) -> Unit,
+    onPayKicks: () -> Unit,
+    onLoadKicks: () -> Unit,
 ) {
     when (state) {
         SectionState.Loading -> skeletonRows("passes", 200)
@@ -484,15 +484,15 @@ private fun LazyListScope.passesSection(
                 }
             }
             items(tickets, key = { "ticket-${it.id}" }, contentType = { "ticket" }) { ticket ->
-                // Null unless the wallet is visible and this pass's event has a purse or is an open wallet event.
+                // Null unless the wallet is visible and this pass's event is an open wallet event.
                 val kicks = rememberEventKicks(ticket.event.id)
                 PassStub(
                     ticket,
                     onShowQr = { onShowQr(ticket) },
                     onOpenChat = { onOpenChat(ticket) },
                     kicks = kicks,
-                    onPayKicks = { kicks?.let { onPayKicks(it.eid) } },
-                    onLoadKicks = { kicks?.let { onLoadKicks(it.eid) } },
+                    onPayKicks = onPayKicks,
+                    onLoadKicks = onLoadKicks,
                     modifier = Modifier.animateItem(),
                 )
             }

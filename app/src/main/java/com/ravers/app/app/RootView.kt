@@ -68,7 +68,7 @@ import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
 import com.ravers.app.features.wallet.LivePayBar
 import com.ravers.app.features.wallet.LivePayShortcut
-import com.ravers.app.features.wallet.rememberLivePurse
+import com.ravers.app.features.wallet.rememberLiveEvent
 import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.launch
 
@@ -223,30 +223,13 @@ private fun MainTabView(session: AppSession) {
  */
 @Composable
 private fun LiveWallet(session: AppSession, selection: AppTab) {
-    val visible = walletVisible()
-    val live = rememberLivePurse()
+    val live = rememberLiveEvent()
     val nav = session.navigators.getValue(selection)
     val top = nav.entries.lastOrNull()?.route
     // Hidden on Pay itself and during the till.
-    val hidden = top is Route.WalletPay || top == Route.Till
-    LivePayBar(live, hidden = hidden, onPay = { eid -> nav.push(Route.WalletPay(eid)) })
-    LivePayShortcut(live?.purse)
-
-    // Shortcut launch: open Pay once the session is up and the wallet is visible. Dropped if the
-    // flags load and the wallet turns out to be off for this user (a failed load keeps it waiting).
-    val pending = session.pendingPayEid
-    val flagsLoaded = session.flags.hasLoaded && session.flags.lastError == null
-    LaunchedEffect(pending, visible, flagsLoaded) {
-        val eid = pending ?: return@LaunchedEffect
-        when {
-            visible -> {
-                session.pendingPayEid = null
-                val current = session.navigators.getValue(session.selectedTab)
-                if ((current.entries.lastOrNull()?.route as? Route.WalletPay)?.eid != eid) current.push(Route.WalletPay(eid))
-            }
-            flagsLoaded -> session.pendingPayEid = null
-        }
-    }
+    val hidden = top == Route.WalletPay || top == Route.Till
+    LivePayBar(live, hidden = hidden, onPay = { nav.push(Route.WalletPay) })
+    LivePayShortcut(live?.event)
 }
 
 /** The app's tab bar: a fluid curved bar whose bump springs to the selected tab. See [FluidTabBar]. */

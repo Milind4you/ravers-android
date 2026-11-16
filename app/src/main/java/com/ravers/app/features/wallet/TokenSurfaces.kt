@@ -18,6 +18,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -25,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.ravers.app.app.LocalSession
+import com.ravers.app.app.LocalVault
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
@@ -35,7 +38,7 @@ import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.wallet.OpenEvent
-import com.ravers.app.core.wallet.Purse
+import com.ravers.app.core.wallet.WalletSnapshot
 import kotlinx.coroutines.delay
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
@@ -46,30 +49,28 @@ import kotlin.time.Duration.Companion.hours
  * the event-detail card and split CTA, and the post-checkout LOAD prompt.
  *
  * Matching: an app [com.ravers.app.core.model.Event.id] IS the wallet `event_ref`
- * (`evt-void-frequency`, `hosted-rave-<uuid>`; CONTRACT §wallet.events), so a purse or open wallet
- * event belongs to an app event when `eventRef == event.id`.
+ * (`evt-void-frequency`, `hosted-rave-<uuid>`; CONTRACT §wallet.events), so an open wallet event
+ * belongs to an app event when `eventRef == event.id`. Tokens are one universal balance.
  */
 
-/** The wallet side of one app event: the user's purse (if any) and the open wallet event (if any). */
-data class EventKicks(val purse: Purse?, val openEvent: OpenEvent?) {
-    val eid: Long get() = purse?.eid ?: openEvent!!.eid
+/**
+ * The wallet side of one app event: the user's universal [balance] (spendable tokens), whether they
+ * hold a pass for it, and the open wallet event (if any). Tokens are not tied to an event any more.
+ */
+data class EventKicks(val balance: Long, val holdsPass: Boolean, val openEvent: OpenEvent) {
+    /** The user has tokens to spend. */
+    val canPay: Boolean get() = balance > 0
 
-    /** Still accepting loads and payments. A purse's own status wins over the open-events list. */
-    val isOpen: Boolean get() = purse?.isOpen ?: (openEvent != null)
-
-    /** Rave Tokens left tonight that can be spent now. */
-    val canPay: Boolean get() = purse != null && purse.isOpen && purse.balance > 0
-
-    val startsAt: Instant? get() = openEvent?.startsAt?.let(::parseIso)
-    val endsAt: Instant? get() = (purse?.endsAt ?: openEvent?.endsAt)?.let(::parseIso)
+    val startsAt: Instant? get() = parseIso(openEvent.startsAt)
+    val endsAt: Instant? get() = parseIso(openEvent.endsAt)
 }
 
-/** The wallet state for [eventRef], or null when it isn't a wallet event. Pure, for tests. */
-fun kicksFor(eventRef: String, purses: List<Purse>, openEvents: List<OpenEvent>): EventKicks? {
-    val purse = purses.firstOrNull { it.eventRef == eventRef }
-    val open = openEvents.firstOrNull { it.eventRef == eventRef }
-    return if (purse == null && open == null) null else EventKicks(purse, open)
-}
+/** The wallet state for [eventRef], or null when it isn't an open wallet event. Pure, for tests. */
+fun kicksFor(eventRef: String, balance: Long, holdsPass: Boolean, openEvents: List<OpenEvent>): EventKicks? =
+    openEvents.firstOrNull { it.eventRef == eventRef }?.let { EventKicks(balance, holdsPass, it) }
+
+/** The Vault pill's amount: the whole universal balance across lots. */
+fun pillTokens(snapshot: WalletSnapshot?): Long = snapshot?.balance ?: 0L
 
 /** The live window: from 2 h before the start until the end (AUDIT-2 §A1). */
 fun isLiveWindow(now: Instant, startsAt: Instant, endsAt: Instant): Boolean =
@@ -86,9 +87,32 @@ private fun parseIso(iso: String): Instant? = runCatching { Instant.parse(iso) }
 fun rememberEventKicks(eventRef: String): EventKicks? {
     if (!walletVisible()) return null
     val store = LocalSession.current.wallet
-    val purses = emptyList<Purse>() // Task 6: snapshot no longer has per-event purses
+    val tickets = LocalVault.current.tickets
+    val balance = rememberReadiness().available
     val events = store.events
-    return remember(eventRef, purses, events) { kicksFor(eventRef, purses, events) }
+    val holds = remember(tickets, eventRef) { tickets.any { it.isActive && it.event.id == eventRef } }
+    return remember(eventRef, balance, holds, events) { kicksFor(eventRef, balance, holds, events) }
+}
+
+/**
+ * The wallet readiness, re-evaluated at the next lot expiry so a lot that expires while the screen
+ * is open stops counting as spendable (and the bar/card update) without a reload.
+ */
+@Composable
+fun rememberReadiness(): OfflineReadiness {
+    val store = LocalSession.current.wallet
+    var tick by remember { mutableIntStateOf(0) }
+    val snapshot = store.snapshot
+    LaunchedEffect(snapshot, store.clockSynced) {
+        var wait = store.msUntilNextExpiry()
+        while (wait != null) {
+            delay(wait + 250)
+            tick++
+            wait = store.msUntilNextExpiry()
+        }
+    }
+    tick // read so the readiness below recomputes after each expiry
+    return store.readiness()
 }
 
 /**
@@ -125,22 +149,9 @@ fun rememberCanPayLive(kicks: EventKicks?, fallbackStart: Instant): Boolean {
     return isLiveWindow(now, kicks.startsAt ?: fallbackStart, end)
 }
 
-/**
- * The Rave Tokens row under a Vault pass: eyebrow + amount + PAY / LOAD while open, or
- * "Ended · N Rave Tokens expired" after close.
- */
+/** The Rave Tokens row under a Vault pass: eyebrow + balance + PAY / LOAD. */
 @Composable
 fun PassTokensRow(kicks: EventKicks, onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modifier) {
-    val purse = kicks.purse
-    if (!kicks.isOpen) {
-        val forfeited = purse?.forfeited ?: 0
-        val ended = if (forfeited > 0) "Ended · ${RaveTokens.label(forfeited)} expired" else "Ended"
-        Row(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-            Eyebrow(RaveTokens.WALLET, modifier = Modifier.weight(1f))
-            Text(ended.uppercase(), style = RvType.monoS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        return
-    }
     Row(
         modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
@@ -148,8 +159,7 @@ fun PassTokensRow(kicks: EventKicks, onPay: () -> Unit, onLoad: () -> Unit, modi
     ) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Eyebrow(RaveTokens.WALLET)
-            val left = purse?.balance ?: 0
-            if (left > 0) RaveTokenAmount(left)
+            if (kicks.balance > 0) RaveTokenAmount(kicks.balance)
             else Text("Skip the bar queue", style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1)
         }
         if (kicks.canPay) {
@@ -159,9 +169,9 @@ fun PassTokensRow(kicks: EventKicks, onPay: () -> Unit, onLoad: () -> Unit, modi
     }
 }
 
-/** Event detail, open wallet event without a purse yet: invite a LOAD. */
+/** Event detail, open wallet event with no tokens yet: invite a LOAD. */
 @Composable
-fun LoadTokensPromptCard(onLoad: () -> Unit, modifier: Modifier = Modifier, message: String = "Load Rave Tokens for this night — skip the bar queue") {
+fun LoadTokensPromptCard(onLoad: () -> Unit, modifier: Modifier = Modifier, message: String = "Load Rave Tokens — skip the bar queue") {
     RvCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
@@ -175,7 +185,7 @@ fun LoadTokensPromptCard(onLoad: () -> Unit, modifier: Modifier = Modifier, mess
 }
 
 
-/** Vault header pill: the coin symbol and the Rave Tokens the user holds across open events. */
+/** Vault header pill: the coin symbol and the Rave Tokens the user holds. */
 @Composable
 fun RaveTokenBalancePill(tokens: Long, onClick: () -> Unit) {
     Row(

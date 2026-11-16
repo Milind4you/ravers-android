@@ -83,7 +83,7 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.TicketCheckoutFlowView
 import com.ravers.app.features.vault.VaultTab
-import com.ravers.app.features.wallet.EventTokensCard
+import com.ravers.app.features.wallet.TokensCard
 import com.ravers.app.features.wallet.LoadTokensPromptCard
 import com.ravers.app.features.wallet.LoadTokensSheet
 import com.ravers.app.features.wallet.WalletFreshness
@@ -149,15 +149,8 @@ fun EventDetailView(event: Event) {
                 Facts(event)
                 ticket?.let { HeldPassCard(it, onShowQr = { showQr = true }, onOpenVault = ::openPasses) }
                 kicks?.let { k ->
-                    val purse = k.purse
-                    when {
-                        purse != null -> EventTokensCard(
-                            purse = purse,
-                            onPay = { nav.push(Route.WalletPay(purse.eid)) },
-                            onLoad = { showLoadKicks = true },
-                        )
-                        k.isOpen -> LoadTokensPromptCard(onLoad = { showLoadKicks = true })
-                    }
+                    if (k.canPay) TokensCard(onPay = { nav.push(Route.WalletPay) }, onLoad = { showLoadKicks = true })
+                    else LoadTokensPromptCard(onLoad = { showLoadKicks = true })
                 }
                 if (event.lineup.isNotEmpty()) Lineup(event.lineup)
                 event.about?.let { About(event.aboutTitle, it) }
@@ -218,7 +211,7 @@ fun EventDetailView(event: Event) {
                                     variant = RvButtonVariant.Secondary,
                                     leadingSymbol = "qrcode",
                                 )
-                                RvButton("PAY", { nav.push(Route.WalletPay(kicks.eid)) }, Modifier.weight(1f))
+                                RvButton("PAY", { nav.push(Route.WalletPay) }, Modifier.weight(1f))
                             }
                         ticket != null && ticket.isActive ->
                             RvButton("VIEW PASS", { showQr = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
@@ -252,7 +245,7 @@ fun EventDetailView(event: Event) {
         )
     }
 
-    kicks?.let { k -> LoadTokensSheet(initialEid = k.eid, isPresented = showLoadKicks, onDismiss = { showLoadKicks = false }) }
+    if (kicks != null) LoadTokensSheet(isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
 
     if (showQr && ticket != null && ticket.isActive) {
         PassQrSheet(event, ticket, onDismiss = { showQr = false })

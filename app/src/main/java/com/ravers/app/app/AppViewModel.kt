@@ -40,27 +40,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var session: AppSession? by mutableStateOf(null)
         private set
 
-    /**
-     * A pay request from the app-icon shortcut (A6) that arrived before a session existed. Handed
-     * to the next session, which RootView consumes once the wallet is visible.
-     */
-    private var pendingPayEid: Long? = null
-
-    /** Called by MainActivity for the `ravers.pay_eid` shortcut extra. */
-    fun requestPay(eid: Long) {
-        val current = session
-        if (current != null) current.pendingPayEid = eid else pendingPayEid = eid
-    }
-
     fun sessionFor(userID: String): AppSession {
         session?.let { if (it.userID == userID) return it }
         session?.close()
         return AppSession(userID, getApplication(), CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[kotlinx.coroutines.Job])))
-            .also {
-                it.pendingPayEid = pendingPayEid
-                pendingPayEid = null
-                session = it
-            }
+            .also { session = it }
     }
 
     fun endSession() {
@@ -112,8 +96,6 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     var selectedTab by mutableStateOf(AppTab.Home)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
     var requestedVaultTab by mutableStateOf<VaultTab?>(null)
-    /** Wallet event to open Pay for (from the app-icon shortcut); RootView pushes Route.WalletPay and clears it. */
-    var pendingPayEid by mutableStateOf<Long?>(null)
     val navigators: Map<AppTab, Navigator> = AppTab.entries.associateWith { Navigator() }
 
     fun showVault(tab: VaultTab) {

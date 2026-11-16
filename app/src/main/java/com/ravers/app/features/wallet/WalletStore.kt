@@ -420,6 +420,21 @@ class WalletStore(
         )
     }
 
+    /**
+     * Milliseconds (on the server-anchored clock) until the next lot that still has tokens left
+     * expires, or null with no anchor / nothing left to expire. Screens use it to re-evaluate
+     * [readiness] at that instant so an expiring lot stops showing as spendable.
+     */
+    fun msUntilNextExpiry(): Long? {
+        val nowMs = clock.nowMs() ?: return null
+        return snapshot?.lots.orEmpty()
+            .filter { it.remaining > 0 }
+            .mapNotNull { PendingReconciler.parseEpochSeconds(it.expiresAt) }
+            .map { it * 1000 - nowMs }
+            .filter { it > 0 }
+            .minOrNull()
+    }
+
     // -- top-up ---------------------------------------------------------------------------------
 
     suspend fun createTopup(amount: Long): WalletResult<TopupResponse> {

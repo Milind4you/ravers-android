@@ -124,24 +124,6 @@ data class NextExpiry(
 )
 
 /**
- * Legacy per-event balance. No longer part of [WalletSnapshot] (the wallet is universal); kept only
- * so the per-event UI compiles until Task 6 replaces it.
- */
-@Serializable
-data class Purse(
-    val eid: Long,
-    @SerialName("event_ref") val eventRef: String,
-    val name: String,
-    @SerialName("ends_at") val endsAt: String,
-    val balance: Long,
-    /** `open` or `closed`. */
-    val status: String = "open",
-    val forfeited: Long = 0,
-) {
-    val isOpen: Boolean get() = status == "open"
-}
-
-/**
  * One wallet history row. `type` is `topup`, `payment`, `reversal`, `expired`, `order` or `ticket`;
  * `id` is the topup / payment / reversal / ledger txn id. `eid` is null for rows with no event
  * (top-ups, expiries, orders, tickets); `label` names an order or ticket row. `payment` rows also carry the paying key's

@@ -32,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,8 +86,7 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.wallet.HistoryItem
-import com.ravers.app.core.wallet.OpenEvent
-import com.ravers.app.core.wallet.Purse
+import com.ravers.app.core.wallet.TokenLot
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.features.checkout.TEST_PAYMENT_APPROVED_MS
 import com.ravers.app.features.checkout.TEST_PAYMENT_PROCESSING_MS
@@ -96,6 +94,7 @@ import com.ravers.app.features.checkout.TestPaymentGateway
 import com.ravers.app.features.checkout.TestPaymentPhase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 
 /*
@@ -124,7 +123,6 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
     val store = session.wallet
     val nav = LocalNavigator.current
     var showTopUp by rememberSaveable { mutableStateOf(false) }
-    var topUpEid by rememberSaveable { mutableStateOf<Long?>(null) }
     var alert by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(store) {
@@ -140,8 +138,8 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
         val snapshot = store.snapshot
         when {
             snapshot == null && store.isLoading -> {
-                PurseCardSkeleton()
-                PurseCardSkeleton()
+                TokensCardSkeleton()
+                TokensCardSkeleton()
             }
             snapshot == null && store.loadError != null ->
                 RvErrorState(store.loadError ?: "", onRetry = { session.scope.launch { store.refresh() } })
@@ -154,30 +152,26 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
 
                 KeySetupCard(onError = { alert = it })
 
-                val purses = emptyList<Purse>() // Task 6: snapshot no longer has per-event purses
-                if (purses.isEmpty()) {
-                    val frozen = snapshot?.isFrozen == true
+                val frozen = snapshot?.isFrozen == true
+                if (snapshot == null || (snapshot.balance <= 0 && snapshot.lots.none { it.remaining > 0 })) {
                     RvEmptyState(
                         symbol = "creditcard",
                         title = "No Rave Tokens yet",
-                        message = "Load Rave Tokens for an event, then pay at bars and stalls with your phone, even offline.",
+                        message = "Load Rave Tokens once, then pay at any RAVERS.IN party and in the store, even offline.",
                         actionTitle = if (frozen) null else "LOAD TOKENS",
-                        onAction = if (frozen) null else ({ topUpEid = null; showTopUp = true }),
+                        onAction = if (frozen) null else ({ showTopUp = true }),
                     )
                 } else {
                     SectionHeader("Your Rave Tokens")
-                    purses.forEach { purse ->
-                        EventTokensCard(
-                            purse = purse,
-                            onPay = { nav.push(Route.WalletPay(purse.eid)) },
-                            onLoad = { topUpEid = purse.eid; showTopUp = true },
-                        )
-                    }
+                    TokensCard(
+                        onPay = { nav.push(Route.WalletPay) },
+                        onLoad = { showTopUp = true },
+                    )
                 }
 
                 val history = snapshot?.history.orEmpty()
                 if (history.isNotEmpty()) {
-                    HistorySection(history, purses)
+                    HistorySection(history)
                 }
                 if (store.pending.isNotEmpty()) {
                     Text(
@@ -190,19 +184,19 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
         }
     }
 
-    LoadTokensSheet(initialEid = topUpEid, isPresented = showTopUp, onDismiss = { showTopUp = false })
+    LoadTokensSheet(isPresented = showTopUp, onDismiss = { showTopUp = false })
     alert?.let { (title, message) -> RvAlert(title, message) { alert = null } }
 }
 
 /**
- * The load-tokens flow (event picker → amount → test gateway) as a full-screen cover, so any
- * screen can open it. [initialEid] preselects an event. Renders nothing while the wallet is hidden.
+ * The load-tokens flow (amount → test gateway) as a full-screen cover, so any screen can open it.
+ * Renders nothing while the wallet is hidden.
  */
 @Composable
-fun LoadTokensSheet(initialEid: Long?, isPresented: Boolean, onDismiss: () -> Unit) {
+fun LoadTokensSheet(isPresented: Boolean, onDismiss: () -> Unit) {
     if (!walletVisible()) return
     FullScreenCover(isPresented = isPresented, onDismiss = onDismiss) {
-        key(initialEid) { TopUpScreen(initialEid = initialEid, onClose = onDismiss) }
+        TopUpScreen(onClose = onDismiss)
     }
     if (isPresented) RaveTokensIntroGate()
 }
@@ -291,26 +285,26 @@ private fun KeySetupCard(onError: (Pair<String, String>) -> Unit) {
 }
 
 /**
- * One event's Rave Tokens: status, end time, what's left, PAY and LOAD. Reusable outside the Vault
- * (e.g. on a pass or event detail). Renders nothing while the wallet is hidden.
+ * The user's Rave Tokens: what's left, when the next lot expires, the lots with their dates, PAY
+ * and LOAD. Reusable outside the Vault (e.g. event detail). Renders nothing while the wallet is hidden.
  */
 @Composable
-fun EventTokensCard(purse: Purse, onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modifier) {
+fun TokensCard(onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modifier) {
     if (!walletVisible()) return
     val store = LocalSession.current.wallet
-    val readiness = store.readiness()
-    val ends = parseInstant(purse.endsAt)
-    val left = if (purse.isOpen) readiness.available else purse.balance
+    // Re-evaluated when the next lot expires, so an expiring lot stops showing as spendable.
+    val readiness = rememberReadiness()
+    val snapshot = store.snapshot
+    val now = remember(readiness) { Clock.System.now() }
+    val left = readiness.available
+    val lots = remember(snapshot?.lots, readiness) { expiringLots(snapshot?.lots.orEmpty(), now) }
+    val next = lots.firstOrNull()
     RvCard(modifier = modifier.fillMaxWidth()) {
-        if (purse.isOpen) {
-            // Own row, so the chip never squeezes the date eyebrow.
-            if (readiness.isReady) Chip("READY OFFLINE", background = Rv.Success.copy(alpha = 0.14f), color = Rv.Success)
-            else Chip("NOT READY", background = Rv.Warning.copy(alpha = 0.14f), color = Rv.Warning)
-            Spacer(Modifier.height(RvSpace.s))
-        }
-        Eyebrow(if (purse.isOpen) ends?.let { "Ends ${endsLabel(it)}" } ?: "Open" else "Ended")
-        Spacer(Modifier.height(RvSpace.xs))
-        Text(purse.name.uppercase(), style = RvType.displayS, color = Rv.Text, maxLines = 2)
+        // Own row, so the chip never squeezes the eyebrow.
+        if (readiness.isReady) Chip("READY OFFLINE", background = Rv.Success.copy(alpha = 0.14f), color = Rv.Success)
+        else Chip("NOT READY", background = Rv.Warning.copy(alpha = 0.14f), color = Rv.Warning)
+        Spacer(Modifier.height(RvSpace.s))
+        Eyebrow(RaveTokens.WALLET)
         Spacer(Modifier.height(RvSpace.m))
         Row(
             Modifier.semantics(mergeDescendants = true) {},
@@ -321,31 +315,63 @@ fun EventTokensCard(purse: Purse, onPay: () -> Unit, onLoad: () -> Unit, modifie
                 modifier = Modifier.alignByBaseline(),
                 numberStyle = RvType.displayL,
                 unitStyle = RvType.monoS,
-                color = if (purse.isOpen) Rv.Text else Rv.TextDim,
+                color = Rv.Text,
             )
             Text("left", style = RvType.monoS, color = Rv.TextDim, modifier = Modifier.alignByBaseline())
         }
-        if (readiness.pending > 0 && purse.isOpen) {
+        Text(RaveTokens.RATE_NOTE, style = RvType.bodyS, color = Rv.TextDim)
+        if (next != null) {
+            Spacer(Modifier.height(RvSpace.xs))
+            Text(expiryLine(next), style = RvType.bodyS, color = Rv.TextMuted)
+        }
+        if (readiness.pending > 0) {
             Text("${RaveTokens.label(readiness.pending)} spent, not synced yet", style = RvType.bodyS, color = Rv.TextDim)
         }
-        if (!purse.isOpen && purse.forfeited > 0) {
-            Text("${RaveTokens.label(purse.forfeited)} expired when the set ended", style = RvType.bodyS, color = Rv.TextDim)
-        }
-        if (purse.isOpen) {
-            readiness.reason?.let { reason ->
-                if (reason != NotReadyReason.KeyNotRegistered) {
-                    Spacer(Modifier.height(RvSpace.xs))
-                    Text(WalletMessages.forReason(reason), style = RvType.bodyS, color = Rv.Warning)
-                }
+        readiness.reason?.let { reason ->
+            if (reason != NotReadyReason.KeyNotRegistered) {
+                Spacer(Modifier.height(RvSpace.xs))
+                Text(WalletMessages.forReason(reason), style = RvType.bodyS, color = Rv.Warning)
             }
-            Spacer(Modifier.height(RvSpace.xs))
-            Text(RaveTokens.EXPIRY_NOTE, style = RvType.bodyS, color = Rv.TextDim)
+        }
+        Spacer(Modifier.height(RvSpace.xs))
+        Text(RaveTokens.EXPIRY_NOTE, style = RvType.bodyS, color = Rv.TextDim)
+        if (lots.size > 1 || (lots.size == 1 && left != lots.first().remaining)) {
             Spacer(Modifier.height(RvSpace.m))
-            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                RvButton("PAY", onPay, Modifier.weight(1f), enabled = readiness.isReady, leadingSymbol = "qrcode", height = 48.dp)
-                RvButton("LOAD", onLoad, Modifier.weight(1f), variant = RvButtonVariant.Secondary, enabled = !readiness.frozen, height = 48.dp)
-            }
+            Eyebrow("Expiring")
+            Spacer(Modifier.height(RvSpace.xs))
+            lots.forEach { lot -> ExpiringLotRow(lot) }
         }
+        Spacer(Modifier.height(RvSpace.m))
+        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            RvButton("PAY", onPay, Modifier.weight(1f), enabled = readiness.isReady, leadingSymbol = "qrcode", height = 48.dp)
+            RvButton("LOAD", onLoad, Modifier.weight(1f), variant = RvButtonVariant.Secondary, enabled = !readiness.frozen, height = 48.dp)
+        }
+    }
+}
+
+/** Lots that still hold tokens and haven't expired at [now], soonest expiry first. */
+internal fun expiringLots(lots: List<TokenLot>, now: Instant): List<TokenLot> =
+    lots.filter { it.remaining > 0 }
+        .mapNotNull { lot -> parseInstant(lot.expiresAt)?.takeIf { it > now }?.let { lot to it } }
+        .sortedBy { it.second }
+        .map { it.first }
+
+/** "500 tokens expire 14 Feb". */
+internal fun expiryLine(lot: TokenLot): String {
+    val at = parseInstant(lot.expiresAt)
+    return "${RaveTokens.label(lot.remaining).lowercase()} expire ${at?.let { Fmt.pattern(it, "d MMM") } ?: ""}".trim()
+}
+
+@Composable
+private fun ExpiringLotRow(lot: TokenLot) {
+    val at = parseInstant(lot.expiresAt)
+    val spoken = expiryLine(lot)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = RvSpace.xxs).clearAndSetSemantics { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(at?.let { Fmt.pattern(it, "d MMM yyyy").uppercase() } ?: "", style = RvType.monoS, color = Rv.TextMuted, modifier = Modifier.weight(1f))
+        RaveTokenAmount(lot.remaining, numberStyle = RvType.titleS, unitStyle = RvType.monoS, color = Rv.Text, unitColor = Rv.TextDim)
     }
 }
 
@@ -355,9 +381,9 @@ private fun endsLabel(at: Instant): String {
     return "${Fmt.pattern(at, "d MMM")} · $time".uppercase()
 }
 
-/** Loading placeholder shaped like [EventTokensCard]: eyebrow, title, amount, two buttons. */
+/** Loading placeholder shaped like [TokensCard]: eyebrow, title, amount, two buttons. */
 @Composable
-private fun PurseCardSkeleton() {
+private fun TokensCardSkeleton() {
     RvCard(modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Loading" }) {
         Skeleton(Modifier.width(120.dp).height(12.dp), RvRadius.shapeXS)
         Spacer(Modifier.height(RvSpace.s))
@@ -374,8 +400,7 @@ private fun PurseCardSkeleton() {
 
 /** History grouped under day headers ("SAT · 7 NOV"); rows show only the time. */
 @Composable
-private fun HistorySection(history: List<HistoryItem>, purses: List<Purse>) {
-    val singlePurse = purses.size <= 1
+private fun HistorySection(history: List<HistoryItem>) {
     // groupBy keeps the server's (newest-first) order within and across days.
     val days = history.groupBy { item -> parseInstant(item.at)?.let { Fmt.pattern(it, "yyyy-MM-dd") } ?: "" }
     SectionHeader("History")
@@ -386,7 +411,7 @@ private fun HistorySection(history: List<HistoryItem>, purses: List<Purse>) {
             RvCard(contentPadding = PaddingValues(horizontal = RvSpace.l, vertical = RvSpace.s)) {
                 items.forEachIndexed { i, item ->
                     if (i > 0) RvDivider()
-                    HistoryRow(item, if (singlePurse) null else purses.firstOrNull { it.eid == item.eid }?.name)
+                    HistoryRow(item)
                 }
             }
         }
@@ -394,7 +419,7 @@ private fun HistorySection(history: List<HistoryItem>, purses: List<Purse>) {
 }
 
 @Composable
-private fun HistoryRow(item: HistoryItem, eventName: String?) {
+private fun HistoryRow(item: HistoryItem) {
     val amount = kotlin.math.abs(item.amount)
     val at = parseInstant(item.at)
     val time = at?.let { Fmt.time(it) }
@@ -405,17 +430,19 @@ private fun HistoryRow(item: HistoryItem, eventName: String?) {
         "topup" -> Look("Loaded", amount, Rv.Success, "Loaded $kicks")
         "payment" -> Look(item.vendorName ?: "Payment", -amount, Rv.Text, "Paid $kicks" + (item.vendorName?.let { " at $it" } ?: ""))
         "reversal" -> Look("Refund${item.vendorName?.let { " · $it" } ?: ""}", amount, Rv.Success, "Refunded $kicks" + (item.vendorName?.let { " from $it" } ?: ""))
-        "forfeit" -> Look("Expired", -amount, Rv.TextDim, "$kicks expired")
+        "expired", "forfeit" -> Look("Expired", -amount, Rv.TextDim, "$kicks expired")
+        "order" -> Look(item.label ?: "Store order", -amount, Rv.Text, "Spent $kicks" + (item.label?.let { " on $it" } ?: " in the store"))
+        "ticket" -> Look(item.label ?: "Pass", -amount, Rv.Text, "Spent $kicks" + (item.label?.let { " on $it" } ?: " on a pass"))
         else -> Look(item.type, amount, Rv.Text, "${item.type} $kicks")
     }
-    val spoken = listOfNotNull(look.spoken, eventName, time).joinToString(", ")
+    val spoken = listOfNotNull(look.spoken, time).joinToString(", ")
     Row(
         Modifier.fillMaxWidth().padding(vertical = RvSpace.m).clearAndSetSemantics { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(look.label, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(eventName, time).joinToString(" · "), style = RvType.bodyS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(listOfNotNull(time).joinToString(" · "), style = RvType.bodyS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(RvSpace.m))
         RaveTokenAmount(look.signed, color = look.color, unitColor = if (look.color == Rv.Text) Rv.TextMuted else look.color, signed = true)
@@ -428,20 +455,15 @@ private fun HistoryRow(item: HistoryItem, eventName: String?) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
+private fun TopUpScreen(onClose: () -> Unit) {
     val session = LocalSession.current
     val store = session.wallet
     val haptics = rememberHaptics()
-    var eid by rememberSaveable { mutableStateOf(initialEid) }
     var amount by rememberSaveable { mutableLongStateOf(500L) }
     var agreed by rememberSaveable { mutableStateOf(false) }
     var phase by remember { mutableStateOf<TestPaymentPhase?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) { if (store.events.isEmpty()) store.loadEvents() }
-    val events = store.events
-    LaunchedEffect(events) { if (eid == null && events.size == 1) eid = events.first().eid }
-    val event: OpenEvent? = events.firstOrNull { it.eid == eid }
 
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
         Column(Modifier.fillMaxSize()) {
@@ -451,51 +473,40 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    SectionHeader("Event")
-                    if (events.isEmpty()) {
-                        Text(if (store.isLoading) "Loading events…" else "No events are selling Rave Tokens right now.", style = RvType.body, color = Rv.TextMuted)
-                    }
-                    events.forEach { e ->
-                        EventOption(e, selected = e.eid == eid) { eid = e.eid; agreed = false }
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                     SectionHeader("Amount")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                         TOPUP_AMOUNTS.forEach { a -> SelectChip(RaveTokens.label(a), selected = amount == a) { amount = a } }
                     }
                     Text(RaveTokens.RATE_NOTE, style = RvType.monoS, color = Rv.TextDim)
                 }
-                if (event != null) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RvRadius.shapeS)
-                            .background(Rv.Surface)
-                            .border(1.dp, if (agreed) Rv.Red.copy(alpha = 0.5f) else Rv.Border, RvRadius.shapeS)
-                            .semantics {
-                                role = Role.Checkbox
-                                stateDescription = if (agreed) "Checked" else "Not checked"
-                            }
-                            .pressable(role = Role.Checkbox) { haptics.tick(); agreed = !agreed }
-                            .padding(RvSpace.l),
-                        horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Box(
-                            Modifier.size(22.dp).clip(RvRadius.shapeXS).background(if (agreed) Rv.Red else Rv.Surface2)
-                                .border(1.dp, if (agreed) Rv.Red else Rv.BorderStrong, RvRadius.shapeXS),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (agreed) Icon(RvIcons.of("checkmark"), null, tint = Rv.OnRed, modifier = Modifier.size(14.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RvRadius.shapeS)
+                        .background(Rv.Surface)
+                        .border(1.dp, if (agreed) Rv.Red.copy(alpha = 0.5f) else Rv.Border, RvRadius.shapeS)
+                        .semantics {
+                            role = Role.Checkbox
+                            stateDescription = if (agreed) "Checked" else "Not checked"
                         }
-                        Text(
-                            "Rave Tokens work only at ${event.name}. Unused Rave Tokens expire when the set ends and are not refundable.",
-                            style = RvType.bodyS,
-                            color = Rv.Text,
-                            modifier = Modifier.weight(1f),
-                        )
+                        .pressable(role = Role.Checkbox) { haptics.tick(); agreed = !agreed }
+                        .padding(RvSpace.l),
+                    horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(
+                        Modifier.size(22.dp).clip(RvRadius.shapeXS).background(if (agreed) Rv.Red else Rv.Surface2)
+                            .border(1.dp, if (agreed) Rv.Red else Rv.BorderStrong, RvRadius.shapeXS),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (agreed) Icon(RvIcons.of("checkmark"), null, tint = Rv.OnRed, modifier = Modifier.size(14.dp))
                     }
+                    Text(
+                        RaveTokens.LOAD_NOTICE,
+                        style = RvType.bodyS,
+                        color = Rv.Text,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
                 Spacer(Modifier.height(RvSpace.l))
             }
@@ -503,7 +514,7 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                 RvButton(
                     "PAY ${Fmt.rupees(amount)} FOR ${RaveTokens.label(amount)}",
                     onClick = { phase = TestPaymentPhase.Review },
-                    enabled = event != null && agreed,
+                    enabled = agreed,
                 )
             }
         }
@@ -515,7 +526,6 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
                     phase = TestPaymentPhase.Processing
                     session.scope.launch {
                         delay(TEST_PAYMENT_PROCESSING_MS)
-                        // Task 6: the event picker goes away; top-ups are no longer per event.
                         when (val r = store.topUp(amount)) {
                             is WalletResult.Approved -> {
                                 phase = TestPaymentPhase.Approved
@@ -536,41 +546,14 @@ private fun TopUpScreen(initialEid: Long?, onClose: () -> Unit) {
     error?.let { RvAlert("Couldn't load Rave Tokens", it) { error = null } }
 }
 
-@Composable
-private fun EventOption(event: OpenEvent, selected: Boolean, onClick: () -> Unit) {
-    val ends = parseInstant(event.endsAt)
-    val starts = parseInstant(event.startsAt)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RvRadius.shapeS)
-            .background(if (selected) Rv.RedTint else Rv.Surface)
-            .border(1.dp, if (selected) Rv.Red else Rv.Border, RvRadius.shapeS)
-            .semantics { this.role = Role.RadioButton; stateDescription = if (selected) "Selected" else "Not selected" }
-            .pressable(role = Role.RadioButton, onClick = onClick)
-            .padding(RvSpace.l),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(event.name.uppercase(), style = RvType.titleM, color = Rv.Text)
-            Text(
-                listOfNotNull(starts?.let { Fmt.dateBadge(it) }, ends?.let { "until ${Fmt.time(it)}" }).joinToString(" · "),
-                style = RvType.monoS,
-                color = Rv.TextMuted,
-            )
-        }
-        if (selected) Icon(RvIcons.of("checkmark"), null, tint = Rv.Red, modifier = Modifier.size(18.dp))
-    }
-}
-
 // endregion
 
 // region Pay -------------------------------------------------------------------------------------
 
-/** Route.WalletPay(eid): the pay flow for one event. */
+/** Route.WalletPay: the pay flow; the till decides which event a payment belongs to. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun WalletPayEntry(eid: Long) {
+fun WalletPayEntry() {
     val nav = LocalNavigator.current
     if (!walletVisible()) {
         Column(Modifier.fillMaxSize().background(Rv.Background)) { RvTopBar(onBack = { nav.pop() }, title = "Pay") }
@@ -587,9 +570,8 @@ fun WalletPayEntry(eid: Long) {
 
     // Refresh on open: re-anchors the server clock whenever the phone is online, so a QR is never
     // stamped from a stale anchor. Offline, the cached balance and anchor are used as before.
-    LaunchedEffect(eid) { store.load() }
-    val purse: Purse? = null // Task 6: no per-event purse; eid is ignored
-    val readiness = store.readiness()
+    LaunchedEffect(Unit) { store.load() }
+    val readiness = rememberReadiness()
     val amount = amountText.toLongOrNull() ?: 0L
 
     fun pay() {
@@ -602,7 +584,7 @@ fun WalletPayEntry(eid: Long) {
                     is PaymentPreparation.NotReady -> error = WalletMessages.forReason(prep.reason)
                     is PaymentPreparation.Ready -> {
                         val req = prep.request
-                        when (val auth = activity.authenticateWallet(req.mode, req.signature, "Pay ${RaveTokens.label(amount)}", purse?.name ?: "RAVERS.IN ${RaveTokens.UNIT}")) {
+                        when (val auth = activity.authenticateWallet(req.mode, req.signature, "Pay ${RaveTokens.label(amount)}", "RAVERS.IN ${RaveTokens.UNIT}")) {
                             is WalletAuthResult.Success -> when (val signed = store.finishPayment(req, auth.signature)) {
                                 is PaymentSigningResult.Signed -> amountText = ""
                                 is PaymentSigningResult.Failed -> error = signed.message
@@ -628,7 +610,7 @@ fun WalletPayEntry(eid: Long) {
             verticalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                Eyebrow(purse?.name ?: "Event")
+                Eyebrow(RaveTokens.WALLET)
                 if (readiness.isReady) {
                     Text("Ready to pay offline", style = RvType.monoS, color = Rv.Success)
                 } else {
@@ -693,9 +675,8 @@ fun WalletPayEntry(eid: Long) {
     }
 
     val qr = store.activeQr
-    // Task 6: the QR is signed with eid 0, so it no longer matches the route's eid.
     FullScreenCover(isPresented = qr != null, onDismiss = { store.dismissQr() }) {
-        qr?.let { PaymentQrScreen(it, eventName = purse?.name, onDone = { store.dismissQr(); nav.pop() }) }
+        qr?.let { PaymentQrScreen(it, onDone = { store.dismissQr(); nav.pop() }) }
     }
     error?.let { RvAlert("Can't pay", it) { error = null } }
 }
@@ -739,7 +720,7 @@ private fun KeypadKey(text: String?, spoken: String, modifier: Modifier = Modifi
 
 /** Full-screen QR at maximum brightness with the 120 s countdown. */
 @Composable
-private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Unit) {
+private fun PaymentQrScreen(qr: PaymentQr, onDone: () -> Unit) {
     val store = LocalSession.current.wallet
     val context = LocalContext.current
     val haptics = rememberHaptics()
@@ -757,7 +738,7 @@ private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Uni
         }
     }
     charged?.let { paid ->
-        PaymentDoneView(paid, eventName, balance = store.readiness().available, onDone = onDone)
+        PaymentDoneView(paid, balance = store.readiness().available, onDone = onDone)
         return
     }
 
@@ -791,7 +772,7 @@ private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Uni
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         Spacer(Modifier.weight(0.4f))
-        Eyebrow(eventName ?: RaveTokens.WALLET)
+        Eyebrow(RaveTokens.WALLET)
         RaveTokenAmount(qr.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
         Box(contentAlignment = Alignment.Center) {
             QrImage(qr.qr, size = 280.dp, contentDescription = "Payment code for ${RaveTokens.label(qr.amount)}")
@@ -819,7 +800,7 @@ private fun PaymentQrScreen(qr: PaymentQr, eventName: String?, onDone: () -> Uni
 
 /** Shown on the payer's phone once the till's charge is confirmed. */
 @Composable
-private fun PaymentDoneView(paid: HistoryItem, eventName: String?, balance: Long, onDone: () -> Unit) {
+private fun PaymentDoneView(paid: HistoryItem, balance: Long, onDone: () -> Unit) {
     Column(
         Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding().navigationBarsPadding().padding(RvSpace.gutter)
             .semantics { liveRegion = LiveRegionMode.Assertive },
@@ -837,7 +818,7 @@ private fun PaymentDoneView(paid: HistoryItem, eventName: String?, balance: Long
         RaveTokenAmount(kotlin.math.abs(paid.amount), numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
         Text("PAID", style = RvType.displayS, color = Rv.Success)
         Text(
-            listOfNotNull(paid.vendorName, eventName).joinToString(" · "),
+            listOfNotNull(paid.vendorName).joinToString(" · "),
             style = RvType.mono,
             color = Rv.TextMuted,
             textAlign = TextAlign.Center,

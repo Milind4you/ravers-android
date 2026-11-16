@@ -33,4 +33,16 @@ class WalletCopyTest {
         assertEquals("1 TOKEN", RaveTokens.label(1))
         assertEquals("1,23,456 TOKENS", RaveTokens.label(123_456))
     }
+
+    @Test fun `expiry note is lot based`() {
+        assertEquals("Each load expires 3 months after you load it.", RaveTokens.EXPIRY_NOTE)
+        listOf(RaveTokens.EXPIRY_NOTE, RaveTokens.RATE_NOTE, RaveTokens.LOAD_NOTICE, RaveTokens.INTRO_SPEND_COPY).forEach {
+            assertFalse(it, it.contains("set ends", ignoreCase = true))
+            assertFalse(it, it.contains("when the set", ignoreCase = true))
+        }
+        assertEquals(
+            "Rave Tokens can be used at any RAVERS.IN party and in the store. Each load expires 3 months after you load it and is not refundable.",
+            RaveTokens.LOAD_NOTICE,
+        )
+    }
 }

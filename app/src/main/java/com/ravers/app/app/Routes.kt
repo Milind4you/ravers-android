@@ -34,8 +34,8 @@ sealed interface Route {
     data object AccountSettings : Route
     /** Staff till (wallet flag + staff role only). */
     data object Till : Route
-    /** Pay with event tokens for wallet event [eid] (wallet flag only). */
-    data class WalletPay(val eid: Long) : Route
+    /** Pay with Rave Tokens (wallet flag only). */
+    data object WalletPay : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -58,6 +58,6 @@ fun RouteContent(route: Route) {
         Route.HelpSupport -> HelpSupportView()
         Route.AccountSettings -> AccountSettingsView()
         Route.Till -> TillEntry()
-        is Route.WalletPay -> WalletPayEntry(route.eid)
+        is Route.WalletPay -> WalletPayEntry()
     }
 }
