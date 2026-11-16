@@ -21,3 +21,22 @@ class TokenOptionTest {
         assertEquals("Pay 4,999 tokens", equal.hint)
     }
 }
+
+class TokenPayMessagesTest {
+    @Test fun `credential results map to messages`() {
+        org.junit.Assert.assertNull(com.ravers.app.features.checkout.credentialMessage(com.ravers.app.features.checkout.CredentialResult.Confirmed))
+        org.junit.Assert.assertNull(com.ravers.app.features.checkout.credentialMessage(com.ravers.app.features.checkout.CredentialResult.Cancelled))
+        assertEquals("Set a screen lock to pay with Rave Tokens.", com.ravers.app.features.checkout.credentialMessage(com.ravers.app.features.checkout.CredentialResult.NoScreenLock))
+        assertEquals("Hardware busy", com.ravers.app.features.checkout.credentialMessage(com.ravers.app.features.checkout.CredentialResult.Error("Hardware busy")))
+    }
+
+    @Test fun `save failures map network to offline copy`() {
+        assertEquals("Connect to pay with Rave Tokens.", com.ravers.app.features.checkout.tokenSaveError(java.io.IOException("x"), "fb"))
+        assertEquals(
+            "Connect to pay with Rave Tokens.",
+            com.ravers.app.features.checkout.tokenSaveError(com.ravers.app.services.CommerceException(com.ravers.app.services.CommerceException.CONNECT_FAILED), "fb"),
+        )
+        assertEquals("Sold out", com.ravers.app.features.checkout.tokenSaveError(RuntimeException("Sold out"), "fb"))
+        assertEquals("fb", com.ravers.app.features.checkout.tokenSaveError(RuntimeException(), "fb"))
+    }
+}

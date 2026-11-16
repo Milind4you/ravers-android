@@ -8,6 +8,7 @@ import com.ravers.app.core.wallet.FailureKind
 import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.features.wallet.WalletMessages
+import com.ravers.app.services.CommerceException
 import com.ravers.app.features.wallet.walletVisible
 
 /**
@@ -41,3 +42,27 @@ fun rememberTokenOption(total: Int): TokenOption? {
     LaunchedEffect(wallet) { wallet.load() }
     return TokenOption(balance = wallet.readiness().balance, total = total.toLong())
 }
+
+/** Outcome of the screen-lock confirmation before paying with tokens. */
+sealed interface CredentialResult {
+    data object Confirmed : CredentialResult
+    /** The user backed out; stays silent. */
+    data object Cancelled : CredentialResult
+    data object NoScreenLock : CredentialResult
+    data class Error(val message: String) : CredentialResult
+}
+
+const val TOKEN_PAY_NO_LOCK = "Set a screen lock to pay with Rave Tokens."
+const val TOKEN_PAY_FAILED_TITLE = "Couldn't pay with Rave Tokens"
+
+/** Message to show for a confirmation that didn't succeed; null for confirmed and cancelled. */
+fun credentialMessage(result: CredentialResult): String? = when (result) {
+    CredentialResult.Confirmed, CredentialResult.Cancelled -> null
+    CredentialResult.NoScreenLock -> TOKEN_PAY_NO_LOCK
+    is CredentialResult.Error -> result.message.ifBlank { "This phone can't confirm it's you right now." }
+}
+
+/** Message for a failure while saving the order or ticket on the tokens path. */
+fun tokenSaveError(e: Exception, fallback: String): String =
+    if (e is java.io.IOException || e.message == CommerceException.CONNECT_FAILED) TOKEN_PAY_OFFLINE
+    else e.message ?: fallback

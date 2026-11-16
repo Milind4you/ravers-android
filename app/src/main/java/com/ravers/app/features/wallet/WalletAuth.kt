@@ -2,12 +2,16 @@ package com.ravers.app.features.wallet
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.Build
+import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.ravers.app.core.wallet.PayerAuthMode
+import com.ravers.app.features.checkout.CredentialResult
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.security.Signature
 import kotlin.coroutines.resume
@@ -78,30 +82,48 @@ suspend fun FragmentActivity.authenticateWallet(
 
 /**
  * Asks for the phone's screen lock (biometric or PIN / pattern / password) to confirm a purchase.
- * No Keystore signature is involved. True only when the user authenticated.
+ * No Keystore signature is involved. BIOMETRIC_STRONG with DEVICE_CREDENTIAL is only supported from
+ * API 30; below that BIOMETRIC_WEAK with DEVICE_CREDENTIAL is the supported combination.
  */
-suspend fun FragmentActivity.confirmDeviceCredential(title: String, subtitle: String): Boolean =
-    suspendCancellableCoroutine { cont ->
+suspend fun FragmentActivity.confirmDeviceCredential(title: String, subtitle: String): CredentialResult {
+    val authenticators = if (Build.VERSION.SDK_INT >= 30) BIOMETRIC_STRONG or DEVICE_CREDENTIAL else BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+    when (BiometricManager.from(this).canAuthenticate(authenticators)) {
+        BiometricManager.BIOMETRIC_SUCCESS -> Unit
+        BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> return CredentialResult.NoScreenLock
+        else -> return CredentialResult.Error("This phone can't confirm it's you right now.")
+    }
+    return suspendCancellableCoroutine { cont ->
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                if (cont.isActive) cont.resume(true)
+                if (cont.isActive) cont.resume(CredentialResult.Confirmed)
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                if (cont.isActive) cont.resume(false)
+                if (!cont.isActive) return
+                val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                    errorCode == BiometricPrompt.ERROR_CANCELED
+                cont.resume(
+                    when {
+                        cancelled -> CredentialResult.Cancelled
+                        errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL -> CredentialResult.NoScreenLock
+                        else -> CredentialResult.Error(errString.toString())
+                    },
+                )
             }
         }
         val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), callback)
         val info = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
-            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .setAllowedAuthenticators(authenticators)
             .setConfirmationRequired(false)
             .build()
         try {
             prompt.authenticate(info)
         } catch (e: Exception) {
-            if (cont.isActive) cont.resume(false)
+            if (cont.isActive) cont.resume(CredentialResult.Error(e.message ?: "This phone can't confirm it's you right now."))
         }
         cont.invokeOnCancellation { runCatching { prompt.cancelAuthentication() } }
     }
+}

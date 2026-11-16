@@ -53,6 +53,7 @@ interface TokenSpending {
 
 class CommerceException(message: String) : Exception(message) {
     companion object {
+        const val CONNECT_FAILED = "Couldn't connect. Check your internet connection and try again."
         fun notAuthenticated() = CommerceException("Sign in again before updating your Vault or placing a booking.")
         fun busy() = CommerceException("Your Vault is updating. Please try again in a moment.")
         fun invalidItems() = CommerceException("Check the selected items and quantities, then try again.")
@@ -219,7 +220,7 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
     private fun mapped(error: Exception): Exception {
         if (error is CommerceException) return error
         if (error is HttpRequestException || error is IOException) {
-            return CommerceException("Couldn't connect. Check your internet connection and try again.")
+            return CommerceException(CommerceException.CONNECT_FAILED)
         }
         if (BuildConfig.DEBUG) {
             Log.w(TAG, error.message ?: error.toString())

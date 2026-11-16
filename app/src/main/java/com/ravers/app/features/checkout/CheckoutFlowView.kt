@@ -231,6 +231,7 @@ private fun PaymentView(
     var isPlacingOrder by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
+    var errorTitle by rememberSaveable { mutableStateOf("Couldn't place order") }
     val total = items.sumOf { it.total }
     val tokenOption = rememberTokenOption(total)
     var tokensSelected by rememberSaveable { mutableStateOf(false) }
@@ -245,15 +246,30 @@ private fun PaymentView(
         if (isPlacingOrder) return
         isPlacingOrder = true
         errorMessage = null
+        errorTitle = "Couldn't place order"
         writeScope.launch {
             try {
-                val confirmed = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(total.toLong())}") == true
-                if (!confirmed) return@launch
-                val order = vault.placeOrder(requestID, items, address, paymentDraft.kind.raw, fromVault, null)
+                val auth = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(total.toLong())}")
+                    ?: CredentialResult.Error("This phone can't confirm it's you right now.")
+                if (auth != CredentialResult.Confirmed) {
+                    credentialMessage(auth)?.let { haptics.reject(); errorTitle = TOKEN_PAY_FAILED_TITLE; errorMessage = it }
+                    return@launch
+                }
+                val order = try {
+                    vault.placeOrder(requestID, items, address, paymentDraft.kind.raw, fromVault, null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    haptics.reject()
+                    errorTitle = "Couldn't place order"
+                    errorMessage = tokenSaveError(e, "We couldn't save your order. Please try again.")
+                    return@launch
+                }
                 val result = wallet.payOrderWithTokens(order.id)
                 val failure = tokenSpendError(result)
                 if (failure != null) {
                     haptics.reject()
+                    errorTitle = TOKEN_PAY_FAILED_TITLE
                     errorMessage = failure
                 } else {
                     haptics.confirm()
@@ -296,6 +312,7 @@ private fun PaymentView(
             } catch (e: Exception) {
                 gateway = null
                 haptics.reject()
+                errorTitle = "Couldn't place order"
                 errorMessage = e.message ?: "We couldn't save your order. Please try again."
             } finally {
                 isPlacingOrder = false
@@ -352,7 +369,7 @@ private fun PaymentView(
         TestPaymentGateway(total, phase, onPay = ::pay, onCancel = { if (!isPlacingOrder) gateway = null })
     }
     }
-    RvAlert("Couldn't place order", errorMessage) { errorMessage = null }
+    RvAlert(errorTitle, errorMessage) { errorMessage = null }
 }
 
 @Composable

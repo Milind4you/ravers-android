@@ -146,9 +146,21 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         errorMessage = null
         writeScope.launch {
             try {
-                val confirmed = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(tier.price.toLong())}") == true
-                if (!confirmed) return@launch
-                val booked = vault.bookTicket(requestID, event, tier, null)
+                val auth = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(tier.price.toLong())}")
+                    ?: CredentialResult.Error("This phone can't confirm it's you right now.")
+                if (auth != CredentialResult.Confirmed) {
+                    credentialMessage(auth)?.let { haptics.reject(); errorMessage = it }
+                    return@launch
+                }
+                val booked = try {
+                    vault.bookTicket(requestID, event, tier, null)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    haptics.reject()
+                    errorMessage = tokenSaveError(e, "We couldn't save your booking. Please try again.")
+                    return@launch
+                }
                 val failure = tokenSpendError(wallet.payTicketWithTokens(booked.id))
                 if (failure != null) {
                     haptics.reject()
