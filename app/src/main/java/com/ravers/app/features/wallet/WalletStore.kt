@@ -173,6 +173,9 @@ sealed interface ReceiveResult {
     data class Unknown(val message: String) : ReceiveResult
 }
 
+/** Where the admin Receive Tokens screen is: amount → scan → checking → result. */
+enum class ReceiveStep { Amount, Scan, Working, Done }
+
 sealed interface PaymentSigningResult {
     data class Signed(val qr: PaymentQr) : PaymentSigningResult
     data class Failed(val reason: NotReadyReason?, val message: String) : PaymentSigningResult
@@ -225,6 +228,20 @@ class WalletStore(
      */
     var isAdmin by mutableStateOf(false)
         private set
+    // Admin Receive Tokens flow. Kept here (the session outlives screen recreation) rather than in the
+    // composable, so rotation / theme changes never lose an in-flight or unconfirmed receive. Memory only:
+    // the scanned code is never saved or logged, and a process restart forgets it (restoreReceive).
+    var receiveStep by mutableStateOf(ReceiveStep.Amount)
+        private set
+    var receiveAmountText by mutableStateOf("")
+        private set
+    /** The last receive's outcome; null on the Done step means it is unknown (lost to a restart). */
+    var receiveResult by mutableStateOf<ReceiveResult?>(null)
+        private set
+    /** The scanned code, kept only while its outcome is unconfirmed (for RETRY). */
+    private var receiveQr: String? = null
+    var hasReceiveQr by mutableStateOf(false)
+        private set
     /** This admin's recent receipts (GET /wallet/admin/receipts), newest first. */
     var receipts by mutableStateOf<List<AdminReceipt>>(emptyList())
         private set
@@ -270,6 +287,7 @@ class WalletStore(
     fun signedOut() {
         isAdmin = false
         receipts = emptyList()
+        resetReceive()
     }
 
     private suspend fun apply(w: WalletSnapshot) {
@@ -663,6 +681,65 @@ class WalletStore(
         }
     }
 
+    fun setReceiveAmount(text: String) {
+        receiveAmountText = text
+    }
+
+    fun showReceiveStep(step: ReceiveStep) {
+        receiveStep = step
+    }
+
+    /** Back to the amount step; forgets the last result and code. */
+    fun resetReceive() {
+        receiveStep = ReceiveStep.Amount
+        receiveResult = null
+        keepReceiveQr(null)
+    }
+
+    private fun keepReceiveQr(qr: String?) {
+        receiveQr = qr
+        hasReceiveQr = qr != null
+    }
+
+    /**
+     * Charges the scanned [qr] for [receiveAmountText] and records the outcome in the store (the caller runs
+     * this in the session scope, so a recreated screen still sees it). The code is kept only while the
+     * outcome is unknown.
+     */
+    suspend fun submitReceive(qr: String) {
+        val amount = receiveAmountText.toLongOrNull() ?: 0L
+        keepReceiveQr(qr)
+        receiveResult = null
+        receiveStep = ReceiveStep.Working
+        val r = receive(qr, amount)
+        receiveResult = r
+        when (r) {
+            is ReceiveResult.Approved -> { receiveAmountText = ""; keepReceiveQr(null) }
+            is ReceiveResult.Declined -> keepReceiveQr(null)
+            is ReceiveResult.Unknown -> Unit
+        }
+        receiveStep = ReceiveStep.Done
+        loadReceipts()
+    }
+
+    /** RETRY after an unconfirmed outcome: the same code (so the same order id) and amount. */
+    suspend fun retryReceive() {
+        val qr = receiveQr ?: return
+        submitReceive(qr)
+    }
+
+    /**
+     * After a process restart the store is fresh: if the screen had already scanned ([savedStep] Working or
+     * Done), the outcome is unknown, so show it as not confirmed (check Received), never as "nothing taken".
+     */
+    fun restoreReceive(savedStep: ReceiveStep) {
+        if (receiveStep == ReceiveStep.Amount && (savedStep == ReceiveStep.Working || savedStep == ReceiveStep.Done)) {
+            receiveResult = null
+            keepReceiveQr(null)
+            receiveStep = ReceiveStep.Done
+        }
+    }
+
     /** GET /wallet/admin/receipts into [receipts]. */
     suspend fun loadReceipts(): WalletResult<List<AdminReceipt>> = when (val r = service.adminReceipts()) {
         is WalletResult.Approved -> {
@@ -701,6 +778,8 @@ object WalletMessages {
     const val AUTH_REQUIRED = "Confirm it's you to continue."
     const val KEY_IN_USE = "Paying on this phone is set up for another account. Use it for this account instead?"
     const val NETWORK = "No connection. Check your internet and try again."
+    const val RECEIVE_CHECK_RECEIVED =
+        "Not confirmed. Check Received for this payment before asking for a new code."
     const val RECEIVE_UNCONFIRMED =
         "Not confirmed. It may have gone through: retry with the same code, or check Received before asking for a new one."
 
@@ -721,6 +800,7 @@ object WalletMessages {
         "INSUFFICIENT_FUNDS", "INSUFFICIENT_BALANCE" -> "Not enough Rave Tokens."
         "FROZEN" -> "Your wallet is blocked. Contact support."
         "NOT_ADMIN" -> "Only RAVERS.IN admins can receive tokens."
+        "NOT_ELIGIBLE" -> "That account can't be made an admin."
         // Pay QR declines (admin Receive Tokens): the till's wording.
         "CODE_USED", "EXPIRED", "AMOUNT_MISMATCH", "BAD_QR", "BAD_SIGNATURE", "WRONG_EVENT", "ORDER_ALREADY_PAID" ->
             TillMessages.forCode(code)

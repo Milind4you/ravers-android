@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,7 +97,31 @@ fun receiveOrderId(qr: String): String {
     return "rcv-" + hash.take(16).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }
 
-private enum class ReceiveStep { Amount, Scan, Working, Done }
+/** What the result screen shows. Only an explicit [ReceiveResult.Declined] says "Nothing was taken". */
+sealed interface ReceiveLook {
+    val detail: String
+
+    data class Approved(val amount: Long, val replay: Boolean) : ReceiveLook {
+        override val detail: String get() = "Paid to RAVERS.IN"
+    }
+    data class Declined(val message: String) : ReceiveLook {
+        override val detail: String get() = "Nothing was taken"
+    }
+    /** The receipt may have committed: RETRY with the kept code, else check Received. */
+    data class Unconfirmed(val message: String, val canRetry: Boolean) : ReceiveLook {
+        override val detail: String get() = message
+    }
+}
+
+/** [result] null (lost to a recreate / restart) or unknown is never "nothing taken". */
+fun receiveLook(result: ReceiveResult?, hasQr: Boolean): ReceiveLook = when (result) {
+    is ReceiveResult.Approved -> ReceiveLook.Approved(result.amount, result.replay)
+    is ReceiveResult.Declined -> ReceiveLook.Declined(result.message)
+    is ReceiveResult.Unknown ->
+        if (hasQr) ReceiveLook.Unconfirmed(result.message, canRetry = true)
+        else ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_CHECK_RECEIVED, canRetry = false)
+    null -> ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_CHECK_RECEIVED, canRetry = false)
+}
 
 /** Route.AdminReceive. */
 @Composable
@@ -122,26 +145,26 @@ fun AdminReceiveView() {
     }
 
     val haptics = rememberHaptics()
-    var amountText by rememberSaveable { mutableStateOf("") }
-    var step by rememberSaveable { mutableStateOf(ReceiveStep.Amount) }
-    var result by remember { mutableStateOf<ReceiveResult?>(null) }
-    // The last scanned code (memory only, never saved or logged), for RETRY after an unconfirmed reply.
-    var lastQr by remember { mutableStateOf<String?>(null) }
+    // The flow lives in the store (memory only), so rotation / theme changes keep an in-flight or unconfirmed
+    // receive. Only the step is saved here, to detect a process restart after a scan (restoreReceive).
+    val step = store.receiveStep
+    var savedStep by rememberSaveable { mutableStateOf(store.receiveStep) }
+    LaunchedEffect(Unit) { store.restoreReceive(savedStep) }
+    LaunchedEffect(step) { savedStep = step }
+    val amountText = store.receiveAmountText
     val amount = amountText.toLongOrNull() ?: 0L
     val problem = receiveAmountProblem(amountText, RECEIVE_MAX_PAYMENT)
 
     LaunchedEffect(store) { store.loadReceipts() }
 
-    suspend fun finishReceive(r: ReceiveResult): ReceiveResult {
-        when (r) {
-            is ReceiveResult.Approved -> { haptics.confirm(); amountText = ""; lastQr = null }
-            is ReceiveResult.Declined -> { haptics.reject(); lastQr = null }
-            is ReceiveResult.Unknown -> haptics.reject()
+    /** Runs in the session scope: the outcome lands in the store even if this screen is recreated. */
+    fun submit(block: suspend () -> Unit) {
+        session.scope.launch {
+            block()
+            if (store.receiveResult is ReceiveResult.Approved) haptics.confirm() else haptics.reject()
         }
-        store.loadReceipts()
-        return r
     }
-    BackHandler(enabled = step == ReceiveStep.Scan) { step = ReceiveStep.Amount }
+    BackHandler(enabled = step == ReceiveStep.Scan) { store.showReceiveStep(ReceiveStep.Amount) }
 
     when (step) {
         ReceiveStep.Amount -> Column(Modifier.fillMaxSize().background(Rv.Background)) {
@@ -178,10 +201,10 @@ fun AdminReceiveView() {
                 AmountKeypad(
                     onDigit = { d ->
                         val next = (amountText + d).trimStart('0')
-                        if (next.length <= RECEIVE_MAX_DIGITS) { haptics.tick(); amountText = next }
+                        if (next.length <= RECEIVE_MAX_DIGITS) { haptics.tick(); store.setReceiveAmount(next) }
                     },
-                    onBackspace = { if (amountText.isNotEmpty()) { haptics.tick(); amountText = amountText.dropLast(1) } },
-                    onClear = { if (amountText.isNotEmpty()) { haptics.tick(); amountText = "" } },
+                    onBackspace = { if (amountText.isNotEmpty()) { haptics.tick(); store.setReceiveAmount(amountText.dropLast(1)) } },
+                    onClear = { if (amountText.isNotEmpty()) { haptics.tick(); store.setReceiveAmount("") } },
                 )
                 if (store.receipts.isNotEmpty()) RecentReceipts(store.receipts)
                 Spacer(Modifier.height(RvSpace.s))
@@ -189,7 +212,7 @@ fun AdminReceiveView() {
             Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
                 RvButton(
                     if (problem == null) "SCAN TO RECEIVE ${RaveTokens.label(amount)}" else "SCAN TO RECEIVE",
-                    onClick = { step = ReceiveStep.Scan },
+                    onClick = { store.showReceiveStep(ReceiveStep.Scan) },
                     enabled = problem == null,
                     leadingSymbol = "qrcode",
                 )
@@ -199,17 +222,10 @@ fun AdminReceiveView() {
         ReceiveStep.Scan -> Box(Modifier.fillMaxSize().background(Rv.Background)) {
             QrScanner(
                 active = true,
-                onCode = { code ->
-                    lastQr = code
-                    step = ReceiveStep.Working
-                    session.scope.launch {
-                        result = finishReceive(store.receive(code, amount))
-                        step = ReceiveStep.Done
-                    }
-                },
+                onCode = { code -> submit { store.submitReceive(code) } },
             )
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(RvSpace.gutter), verticalAlignment = Alignment.CenterVertically) {
-                CircleIconButton("xmark", contentDescription = "Close scanner") { step = ReceiveStep.Amount }
+                CircleIconButton("xmark", contentDescription = "Close scanner") { store.showReceiveStep(ReceiveStep.Amount) }
                 Spacer(Modifier.weight(1f))
                 Text("RECEIVE ${RaveTokens.label(amount)}", style = RvType.titleM, color = Rv.Text)
             }
@@ -226,18 +242,18 @@ fun AdminReceiveView() {
         }
 
         ReceiveStep.Done -> ReceiveResultView(
-            result,
+            receiveLook(store.receiveResult, store.hasReceiveQr),
             receipts = store.receipts,
-            onRetry = {
-                val qr = lastQr ?: return@ReceiveResultView
-                step = ReceiveStep.Working
-                session.scope.launch {
-                    result = finishReceive(store.receive(qr, amount))
-                    step = ReceiveStep.Done
-                }
+            onRetry = { submit { store.retryReceive() } },
+            onCheckReceived = {
+                store.resetReceive()
+                session.scope.launch { store.loadReceipts() }
             },
-            onScanAgain = { result = null; lastQr = null; step = if (amountText.isEmpty()) ReceiveStep.Amount else ReceiveStep.Scan },
-            onDone = { result = null; lastQr = null; step = ReceiveStep.Amount },
+            onScanAgain = {
+                store.resetReceive()
+                if (amountText.isNotEmpty()) store.showReceiveStep(ReceiveStep.Scan)
+            },
+            onDone = { store.resetReceive() },
         )
     }
 }
@@ -246,19 +262,23 @@ private const val RECEIVE_MAX_DIGITS = 6
 
 @Composable
 private fun ReceiveResultView(
-    result: ReceiveResult?,
+    look: ReceiveLook,
     receipts: List<AdminReceipt>,
     onRetry: () -> Unit,
+    onCheckReceived: () -> Unit,
     onScanAgain: () -> Unit,
     onDone: () -> Unit,
 ) {
     BackHandler(onBack = onDone)
-    val approved = result as? ReceiveResult.Approved
-    val unknown = result as? ReceiveResult.Unknown
-    val tint = when {
-        approved != null -> Rv.Success
-        unknown != null -> Rv.Warning
-        else -> Rv.Red
+    val tint = when (look) {
+        is ReceiveLook.Approved -> Rv.Success
+        is ReceiveLook.Unconfirmed -> Rv.Warning
+        is ReceiveLook.Declined -> Rv.Red
+    }
+    val symbol = when (look) {
+        is ReceiveLook.Approved -> "checkmark"
+        is ReceiveLook.Unconfirmed -> "exclamationmark.triangle"
+        is ReceiveLook.Declined -> "xmark"
     }
     Column(
         Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding().navigationBarsPadding().padding(RvSpace.gutter)
@@ -271,37 +291,34 @@ private fun ReceiveResultView(
             Modifier.size(120.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)).border(2.dp, tint.copy(alpha = 0.6f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                RvIcons.of(if (approved != null) "checkmark" else if (unknown != null) "exclamationmark.triangle" else "xmark"),
-                null,
-                tint = tint,
-                modifier = Modifier.size(56.dp),
-            )
+            Icon(RvIcons.of(symbol), null, tint = tint, modifier = Modifier.size(56.dp))
         }
-        when {
-            approved != null -> {
-                RaveTokenAmount(approved.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
-                Text(if (approved.replay) "ALREADY RECEIVED ✓" else "RECEIVED", style = RvType.displayS, color = Rv.Success)
-                Text("Paid to RAVERS.IN", style = RvType.mono, color = Rv.TextMuted)
+        when (look) {
+            is ReceiveLook.Approved -> {
+                RaveTokenAmount(look.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
+                Text(if (look.replay) "ALREADY RECEIVED ✓" else "RECEIVED", style = RvType.displayS, color = Rv.Success)
+                Text(look.detail, style = RvType.mono, color = Rv.TextMuted)
             }
-            unknown != null -> {
+            is ReceiveLook.Unconfirmed -> {
                 // The receipt may have committed: never "nothing was taken", never a new code first.
                 Text("NOT CONFIRMED", style = RvType.displayS, color = Rv.Warning)
-                Text(unknown.message, style = RvType.mono, color = Rv.TextMuted, textAlign = TextAlign.Center)
+                Text(look.detail, style = RvType.mono, color = Rv.TextMuted, textAlign = TextAlign.Center)
                 if (receipts.isNotEmpty()) RecentReceipts(receipts.take(3))
             }
-            else -> {
-                Text((result as? ReceiveResult.Declined)?.message ?: "", style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
-                Text("Nothing was taken", style = RvType.mono, color = Rv.TextMuted)
+            is ReceiveLook.Declined -> {
+                Text(look.message, style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
+                Text(look.detail, style = RvType.mono, color = Rv.TextMuted)
             }
         }
         Spacer(Modifier.weight(1f))
-        if (unknown != null) {
-            RvButton("RETRY", onRetry, leadingSymbol = "arrow.clockwise")
-        } else if (approved == null) {
-            RvButton("SCAN AGAIN", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+        when (look) {
+            is ReceiveLook.Unconfirmed ->
+                if (look.canRetry) RvButton("RETRY", onRetry, leadingSymbol = "arrow.clockwise")
+                else RvButton("CHECK RECEIVED", onCheckReceived, leadingSymbol = "clock")
+            is ReceiveLook.Declined -> RvButton("SCAN AGAIN", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+            is ReceiveLook.Approved -> Unit
         }
-        RvButton("DONE", onDone, variant = if (approved != null) RvButtonVariant.Primary else RvButtonVariant.Ghost)
+        RvButton("DONE", onDone, variant = if (look is ReceiveLook.Approved) RvButtonVariant.Primary else RvButtonVariant.Ghost)
     }
 }
 

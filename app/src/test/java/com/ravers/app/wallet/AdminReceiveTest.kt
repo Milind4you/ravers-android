@@ -8,7 +8,10 @@ import com.ravers.app.core.wallet.PendingReconciler
 import com.ravers.app.core.wallet.ServerClock
 import com.ravers.app.core.wallet.WalletLocalState
 import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.features.wallet.ReceiveLook
 import com.ravers.app.features.wallet.ReceiveResult
+import com.ravers.app.features.wallet.ReceiveStep
+import com.ravers.app.features.wallet.receiveLook
 import com.ravers.app.features.wallet.WalletMessages
 import com.ravers.app.features.wallet.WalletStore
 import com.ravers.app.features.wallet.receiveAmountProblem
@@ -155,6 +158,59 @@ class AdminReceiveTest {
         // a rejected session never reached the server
         service.receiveReply = WalletResult.Failure(FailureKind.Auth)
         assertEquals(ReceiveResult.Declined(WalletMessages.forFailure(FailureKind.Auth)), s.receive("RVR1:qr", 300))
+    }
+
+    // -- result screen ------------------------------------------------------------------------------
+
+    @Test fun onlyAnExplicitDeclineSaysNothingWasTaken() {
+        // a result lost to a recreate / process restart: not confirmed, check Received (no code to retry)
+        val lost = receiveLook(null, hasQr = false)
+        assertEquals(ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_CHECK_RECEIVED, canRetry = false), lost)
+        assertFalse(lost.detail.contains("Nothing was taken"))
+        assertTrue(WalletMessages.RECEIVE_CHECK_RECEIVED.contains("Received"))
+        assertEquals(ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_CHECK_RECEIVED, canRetry = false), receiveLook(null, hasQr = true))
+        // unknown outcome: RETRY only while the scanned code is still in memory
+        val unknown = ReceiveResult.Unknown(WalletMessages.RECEIVE_UNCONFIRMED)
+        assertEquals(ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_UNCONFIRMED, canRetry = true), receiveLook(unknown, hasQr = true))
+        assertEquals(ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_CHECK_RECEIVED, canRetry = false), receiveLook(unknown, hasQr = false))
+        assertEquals(ReceiveLook.Declined("This code was already used"), receiveLook(ReceiveResult.Declined("This code was already used"), hasQr = false))
+        assertEquals("Nothing was taken", receiveLook(ReceiveResult.Declined("x"), hasQr = false).detail)
+        assertEquals(ReceiveLook.Approved(300, replay = false), receiveLook(ReceiveResult.Approved(300), hasQr = false))
+    }
+
+    @Test fun theReceiveFlowLivesInTheStoreAcrossRecreation() = runBlocking {
+        val s = store()
+        s.load()
+        s.setReceiveAmount("300")
+        s.showReceiveStep(ReceiveStep.Scan)
+        service.receiveReply = WalletResult.Failure(FailureKind.Network)
+        s.submitReceive("RVR1:qr")
+        // a recreated screen reads all of this back from the store
+        assertEquals(ReceiveStep.Done, s.receiveStep)
+        assertEquals(ReceiveResult.Unknown(WalletMessages.RECEIVE_UNCONFIRMED), s.receiveResult)
+        assertTrue(s.hasReceiveQr)
+        assertEquals("300", s.receiveAmountText)
+        // RETRY reuses the kept code and amount
+        service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", receiptId = "r-1", amount = 300, replay = true))
+        s.retryReceive()
+        assertEquals(ReceiveResult.Approved(300, replay = true), s.receiveResult)
+        assertFalse("the code is dropped once the outcome is known", s.hasReceiveQr)
+        assertEquals(listOf("RVR1:qr", "RVR1:qr"), service.received.map { it.first })
+        assertEquals("", s.receiveAmountText)
+        // a process restart lands here: the screen was past the scan but the store is fresh
+        val fresh = store()
+        fresh.restoreReceive(savedStep = ReceiveStep.Working)
+        assertEquals(ReceiveStep.Done, fresh.receiveStep)
+        assertEquals(null, fresh.receiveResult)
+        assertFalse(fresh.hasReceiveQr)
+        // sign-out forgets the flow (and the code)
+        s.signedOut()
+        assertEquals(ReceiveStep.Amount, s.receiveStep)
+        assertFalse(s.hasReceiveQr)
+    }
+
+    @Test fun notEligibleCopy() {
+        assertEquals("That account can't be made an admin.", WalletMessages.forCode("NOT_ELIGIBLE"))
     }
 
     @Test fun receiveRefusesABadAmountWithoutACall() = runBlocking {
