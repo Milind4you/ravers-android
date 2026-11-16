@@ -56,11 +56,11 @@ begin
 end;
 $$;
 
--- create + credit a topup; returns the purse balance after.
-create function tst.topup(p_user uuid, p_eid int, p_amount bigint) returns bigint language plpgsql as $$
+-- create + credit a universal topup (4-arg create_topup); returns the wallet balance after.
+create function tst.topup(p_user uuid, p_amount bigint) returns bigint language plpgsql as $$
 declare j jsonb; v_order text := 'tst_order_' || gen_random_uuid();
 begin
-    j := public.wallet_svc_create_topup(p_user, p_eid, p_amount, 'dummy', v_order);
+    j := public.wallet_svc_create_topup(p_user, p_amount, 'dummy', v_order);
     perform tst.ok(j, 'create_topup');
     j := public.wallet_svc_credit_topup(v_order, 'tst_pay_' || (j->>'topup_id'), p_amount);
     perform tst.ok(j, 'credit_topup');
@@ -68,13 +68,40 @@ begin
 end;
 $$;
 
+-- A legacy per-event purse balance ('<wid>:<eid>'), as the pre-universal functions left it: a credited
+-- topup row for the event, the purse row and the topup ledger txn. Used to exercise the purse -> lot
+-- migration now that the per-event functions are gone.
+create function tst.legacy_purse(p_user uuid, p_eid int, p_amount bigint) returns bigint language plpgsql as $$
+declare v_wid uuid; v_tid uuid; v_bal bigint;
+begin
+    v_wid := wallet_private.ensure_wallet(p_user);
+    insert into wallet.topups (wallet_id, eid, amount, gateway, gateway_order_id, gateway_payment_id, status, credited_at)
+    values (v_wid, p_eid, p_amount, 'dummy', 'tst_legacy_' || gen_random_uuid(), 'tst_legacy_pay_' || gen_random_uuid(),
+            'credited', now())
+    returning id into v_tid;
+    insert into wallet.purses as p (wallet_id, eid, balance) values (v_wid, p_eid, p_amount)
+    on conflict (wallet_id, eid) do update set balance = p.balance + excluded.balance
+    returning p.balance into v_bal;
+    perform wallet_private.ledger_post('topup', v_tid, p_eid, 'gateway_clearing', 'ravers',
+                                       'purse', wallet_private.purse_account(v_wid, p_eid), p_amount);
+    return v_bal;
+end;
+$$;
+
 create function tst.wallet_of(p_user uuid) returns uuid language sql stable as $$
     select id from wallet.wallets where user_id = p_user;
 $$;
 
+-- Legacy per-event purse balance.
 create function tst.balance(p_user uuid, p_eid int) returns bigint language sql stable as $$
     select p.balance from wallet.purses p join wallet.wallets w on w.id = p.wallet_id
      where w.user_id = p_user and p.eid = p_eid;
+$$;
+
+-- Universal (spendable) balance: open, unexpired lots.
+create function tst.balance(p_user uuid) returns bigint language sql stable as $$
+    select coalesce(sum(l.remaining), 0)::bigint from wallet.lots l join wallet.wallets w on w.id = l.wallet_id
+     where w.user_id = p_user and l.status = 'open' and l.expires_at > now();
 $$;
 
 -- A wallet's lots (universal tokens), soonest expiry first.
@@ -131,6 +158,8 @@ begin
     if n > 0 then raise exception 'ASSERT FAILED: % unbalanced ledger txns', n; end if;
     select count(*) into n from wallet.purses where balance < 0;
     if n > 0 then raise exception 'ASSERT FAILED: % negative purses', n; end if;
+    select count(*) into n from wallet.lots where remaining < 0 or (status = 'expired' and remaining <> 0);
+    if n > 0 then raise exception 'ASSERT FAILED: % negative lots or expired lots holding tokens', n; end if;
 end;
 $$;
 

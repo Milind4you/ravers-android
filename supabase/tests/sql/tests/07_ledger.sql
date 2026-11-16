@@ -1,5 +1,5 @@
 -- Ledger invariants: append-only, balanced at commit (checked here with SET CONSTRAINTS IMMEDIATE;
--- concurrency.sh also checks real commits), purse <-> ledger drift.
+-- concurrency.sh also checks real commits), lots <-> ledger drift.
 do $$
 declare
     v_txn   uuid;
@@ -97,19 +97,19 @@ begin
     end;
     perform tst.eq(v_ok, true, 'unknown account type rejected');
 
-    -- purse can never go negative, even for the owner
+    -- a lot can never go negative, even for the owner
     v_ok := false;
     begin
-        update wallet.purses set balance = -1 where eid = (select min(eid) from wallet.purses);
+        update wallet.lots set remaining = -1 where id = (select id from wallet.lots order by created_at limit 1);
     exception when check_violation then v_ok := true;
     end;
-    perform tst.eq(v_ok, true, 'negative purse balance rejected by CHECK');
+    perform tst.eq(v_ok, true, 'negative lot remaining rejected by CHECK');
 
-    -- drift view catches a purse changed outside the ledger
+    -- drift view catches a lot changed outside the ledger
     perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'no drift');
     begin
-        update wallet.purses set balance = balance + 1
-         where (wallet_id, eid) = (select wallet_id, eid from wallet.purses where status = 'open' limit 1);
+        update wallet.lots set remaining = remaining + 1
+         where id = (select id from wallet.lots where status = 'open' and remaining < amount order by created_at limit 1);
         perform tst.eq((select count(*) from wallet_private.balance_drift), 1::bigint, 'drift detected');
         raise exception using errcode = 'RVR99';
     exception when sqlstate 'RVR99' then null;
@@ -121,13 +121,15 @@ begin
                                            group by t.id having sum(e.amount) <> 0 or count(*) < 2) x), 0::bigint, 'all txns balanced');
     -- whole ledger sums to 0
     perform tst.eq((select coalesce(sum(amount), 0) from wallet.ledger_entries), 0::numeric, 'ledger total is 0');
-    -- purse total equals ledger purse total
-    perform tst.eq((select coalesce(sum(balance), 0) from wallet.purses),
+    -- open lots (plus any legacy purse) equal the ledger purse total
+    perform tst.eq((select coalesce(sum(balance), 0) from wallet.purses)
+                   + (select coalesce(sum(remaining), 0) from wallet.lots where status = 'open'),
                    (select coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'purse'), 'purse totals reconcile');
-    -- top-ups in = purses + organizer payable + forfeited
+    -- top-ups in = purses + organizer payable + forfeited + store / ticket revenue
     perform tst.eq((select -coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'gateway_clearing'),
                    (select coalesce(sum(amount), 0) from wallet.ledger_entries
-                     where account_type in ('purse', 'organizer_payable', 'forfeited_revenue')), 'money in = money held');
+                     where account_type in ('purse', 'organizer_payable', 'forfeited_revenue', 'store_revenue', 'ticket_revenue')),
+                   'money in = money held');
     perform tst.eq((select coalesce(sum(amount), 0) from wallet.topups where status = 'credited'),
                    (select -coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'gateway_clearing'),
                    'credited top-ups = gateway_clearing');

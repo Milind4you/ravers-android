@@ -1,4 +1,5 @@
--- redeem: approve, replay, CODE_USED, ORDER_ALREADY_PAID, and every decline path.
+-- redeem (universal balance): approve, replay, CODE_USED, ORDER_ALREADY_PAID, eid 0 at any event's till,
+-- and every decline path.
 do $$
 declare
     payer  uuid := tst.mk_user('00000003-0000-4000-8000-000000000001', 'payer3@test');
@@ -42,20 +43,26 @@ begin
     v_kid_p2 := tst.mk_key(payer2, 't03-payer2-key');
     wid := tst.wallet_of(payer);
     wid2 := tst.wallet_of(payer2);
-    perform tst.eq(tst.topup(payer, e, 1000), 1000::bigint, 'topup 1000');
-    perform tst.eq(tst.topup(payer, e2, 200), 200::bigint, 'topup other event 200');
+    perform tst.eq(tst.topup(payer, 1000), 1000::bigint, 'topup 1000');
+    perform tst.eq(tst.topup(payer, 200), 1200::bigint, 'second topup adds to the one balance');
 
     -- approve
     j := public.wallet_svc_redeem(t1, staff, v_kid, 1, wid, e, 100, 'o1', ts);
     perform tst.approved(j, false, 'first redeem');
-    perform tst.eq((j->>'balance')::bigint, 900::bigint, 'balance after first redeem');
+    perform tst.eq((j->>'balance')::bigint, 1100::bigint, 'balance after first redeem');
     perform tst.eq((j->>'amount')::bigint, 100::bigint, 'amount echoed');
     p1 := (j->>'payment_id')::uuid;
     perform tst.eq((select organizer_id from wallet.payments where id = p1), org, 'payment organizer');
     perform tst.eq((select vendor_id from wallet.payments where id = p1), v1, 'payment vendor');
     perform tst.eq((select staff_user from wallet.payments where id = p1), staff, 'payment staff_user');
     perform tst.eq((select signed_ts from wallet.payments where id = p1), ts, 'payment signed_ts');
-    perform tst.eq((select balance_after from wallet.payments where id = p1), 900::bigint, 'payment balance_after');
+    perform tst.eq((select balance_after from wallet.payments where id = p1), 1100::bigint, 'payment balance_after');
+    perform tst.eq((select eid from wallet.payments where id = p1), e, 'payment eid is the till''s event');
+    perform tst.eq((select le.account_id from wallet.ledger_entries le join wallet.ledger_txns t on t.id = le.txn_id
+                     where t.ref_id = p1 and le.account_type = 'purse'), wid::text, 'payment debits the universal purse');
+    perform tst.eq((select eid from wallet.ledger_txns where kind = 'payment' and ref_id = p1), e, 'payment txn eid');
+    perform tst.eq((select sum(ls.amount) from wallet.lot_spends ls where ls.kind = 'payment' and ls.ref_id = p1), -100::numeric,
+                   'lot_spends record the debit');
     perform tst.eq((select string_agg(le.account_type || ':' || le.amount, ',' order by le.amount)
                       from wallet.ledger_entries le join wallet.ledger_txns t on t.id = le.txn_id
                      where t.kind = 'payment' and t.ref_id = p1), 'purse:-100,organizer_payable:100', 'payment ledger');
@@ -64,14 +71,14 @@ begin
 
     -- a second payment lowers the balance
     perform tst.approved(public.wallet_svc_redeem(t1, staff, v_kid, 2, wid, e, 50, 'o2', ts), false, 'second redeem');
-    perform tst.eq(tst.balance(payer, e), 850::bigint, 'balance 850');
+    perform tst.eq(tst.balance(payer), 1050::bigint, 'balance 1050');
 
     -- same (v_kid,ctr) same till + order: replay with the ORIGINAL balance, no debit
     j := public.wallet_svc_redeem(t1, staff, v_kid, 1, wid, e, 100, 'o1', ts);
     perform tst.approved(j, true, 'replay');
-    perform tst.eq((j->>'balance')::bigint, 900::bigint, 'replay returns original balance_after');
+    perform tst.eq((j->>'balance')::bigint, 1100::bigint, 'replay returns original balance_after');
     perform tst.eq((j->>'payment_id')::uuid, p1, 'replay returns original payment');
-    perform tst.eq(tst.balance(payer, e), 850::bigint, 'replay did not debit');
+    perform tst.eq(tst.balance(payer), 1050::bigint, 'replay did not debit');
 
     -- same (v_kid,ctr) at another till, or same till with another order: CODE_USED
     perform tst.code(public.wallet_svc_redeem(t2, staff2, v_kid, 1, wid, e, 100, 'o1', ts), 'CODE_USED', 'other till');
@@ -84,23 +91,34 @@ begin
     perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 3, wid, e, 100, 'o1', ts), 'ORDER_ALREADY_PAID', 'order already paid');
     -- the same order id at a different till is a different order
     perform tst.approved(public.wallet_svc_redeem(t2, staff2, v_kid, 4, wid, e, 100, 'o1', ts), false, 'same order id, other till');
-    perform tst.eq(tst.balance(payer, e), 750::bigint, 'balance 750');
+    perform tst.eq(tst.balance(payer), 950::bigint, 'balance 950');
 
-    -- INSUFFICIENT_BALANCE debits nothing
-    perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 5, wid, e, 751, 'o5', ts), 'INSUFFICIENT_BALANCE', 'insufficient');
-    perform tst.eq(tst.balance(payer, e), 750::bigint, 'insufficient: balance unchanged');
+    -- INSUFFICIENT_BALANCE (the till's code for consume_lots' INSUFFICIENT_FUNDS) debits nothing
+    perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 5, wid, e, 951, 'o5', ts), 'INSUFFICIENT_BALANCE', 'insufficient');
+    perform tst.eq(tst.balance(payer), 950::bigint, 'insufficient: balance unchanged');
+    perform tst.eq((select sum(ls.amount) from wallet.lot_spends ls join wallet.lots l on l.id = ls.lot_id where l.wallet_id = wid),
+                   -250::numeric, 'insufficient: no lot_spends written');
     perform tst.eq(exists (select 1 from wallet.payments where kid = v_kid and ctr = 5), false, 'insufficient: no payment row');
     -- exact balance is fine, and the code that was declined can be used afterwards
-    perform tst.approved(public.wallet_svc_redeem(t1, staff, v_kid, 5, wid, e, 750, 'o5', ts), false, 'spend exact balance');
-    perform tst.eq(tst.balance(payer, e), 0::bigint, 'balance 0');
+    perform tst.approved(public.wallet_svc_redeem(t1, staff, v_kid, 5, wid, e, 950, 'o5', ts), false, 'spend exact balance');
+    perform tst.eq(tst.balance(payer), 0::bigint, 'balance 0');
     perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 6, wid, e, 1, 'o6', ts), 'INSUFFICIENT_BALANCE', 'empty purse');
-    -- no purse for this event at all
-    perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid_p2, 1, wid2, e, 10, 'o7', ts), 'INSUFFICIENT_BALANCE', 'no purse');
-    perform tst.eq(tst.topup(payer, e, 500), 500::bigint, 'topup again 500');
+    -- a wallet that never loaded
+    perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid_p2, 1, wid2, e, 10, 'o7', ts), 'INSUFFICIENT_BALANCE', 'no lots');
+    perform tst.eq(tst.topup(payer, 500), 500::bigint, 'topup again 500');
 
-    -- WRONG_EVENT: QR for e2 scanned at an e till
+    -- WRONG_EVENT: a non-zero QR eid other than the till's event (old clients)
     perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 10, wid, e2, 10, 'o10', ts), 'WRONG_EVENT', 'wrong event');
-    perform tst.eq(tst.balance(payer, e2), 200::bigint, 'wrong event: other purse untouched');
+    perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 10, wid, -7, 10, 'o10', ts), 'WRONG_EVENT', 'unknown eid');
+    perform tst.eq(tst.balance(payer), 500::bigint, 'wrong event: nothing debited');
+    -- eid 0 (universal QR) is paid at any event's till; the till decides the event
+    perform tst.approved(public.wallet_svc_redeem(t1, staff, v_kid, 31, wid, 0, 10, 'u1', ts), false, 'eid 0 at an e till');
+    j := public.wallet_svc_redeem(t3, staff, v_kid, 30, wid, 0, 20, 'u2', ts);
+    perform tst.approved(j, false, 'eid 0 at an e2 till');
+    perform tst.eq((j->>'balance')::bigint, 470::bigint, 'one balance across events');
+    perform tst.eq((select eid from wallet.payments where id = (j->>'payment_id')::uuid), e2, 'eid 0 payment recorded on the till''s event');
+    perform tst.eq((select eid from wallet.ledger_txns where kind = 'payment' and ref_id = (j->>'payment_id')::uuid), e2,
+                   'eid 0 ledger txn on the till''s event');
 
     -- TILL_NOT_AUTHORISED
     perform tst.code(public.wallet_svc_redeem(t1, rando, v_kid, 11, wid, e, 10, 'o11', ts), 'TILL_NOT_AUTHORISED', 'non-staff user');
@@ -125,11 +143,11 @@ begin
     perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 12, gen_random_uuid(), e, 10, 'o12', ts), 'WALLET_FROZEN', 'unknown wid');
 
     -- amount > max_payment
-    perform tst.eq(tst.topup(payer, e, 6000), 6490::bigint, 'top up beyond max_payment');
+    perform tst.eq(tst.topup(payer, 6000), 6460::bigint, 'top up beyond max_payment');
     perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 13, wid, e, 5001, 'o13', ts), 'AMOUNT_MISMATCH', 'amount > max_payment');
     perform tst.code(public.wallet_svc_redeem(t1, staff, v_kid, 13, wid, e, 0, 'o13', ts), 'AMOUNT_MISMATCH', 'amount 0');
     perform tst.approved(public.wallet_svc_redeem(t1, staff, v_kid, 13, wid, e, 5000, 'o13', ts), false, 'amount = max_payment');
-    perform tst.eq(tst.balance(payer, e), 1490::bigint, 'balance 1490');
+    perform tst.eq(tst.balance(payer), 1460::bigint, 'balance 1460');
 
     -- EVENT_CLOSED: past ends_at + grace, or status closed
     update wallet.events set ends_at = now() - interval '119 minutes', starts_at = now() - interval '8 hours' where eid = e;
@@ -181,6 +199,9 @@ begin
     j := public.wallet_svc_get_wallet(payer);
     perform tst.eq((select count(*) from jsonb_array_elements(j->'history') x
                      where x->>'type' = 'payment' and x->>'vendor_name' = 'Bar 03') > 0, true, 'payment history vendor_name');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') x
+                     where x->>'type' = 'payment' and (x->>'label' is distinct from x->>'vendor_name' or x->'eid' is null)), 0::bigint,
+                   'payment rows carry eid and label = vendor name');
     perform tst.eq(jsonb_array_length(j->'history') <= 50, true, 'history capped at 50');
 
     -- till_payments: wallet_id only for supervisor/organizer
@@ -194,7 +215,7 @@ begin
     perform tst.eq(jsonb_array_length(j->'payments'), (select count(*)::int from wallet.payments where till_id = t1), 'all rows under limit 100');
     perform tst.code(public.wallet_svc_till_payments(t1, rando, 5), 'TILL_NOT_AUTHORISED', 'till_payments non-staff');
 
-    -- payments always reconcile with purses
+    -- payments always reconcile with lots
     perform tst.check_ledger();
 end;
 $$;

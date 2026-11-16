@@ -1,4 +1,5 @@
--- Universal tokens step 1: lots schema, purse -> lot migration, drift view.
+-- Universal tokens: lots schema, purse -> lot migration, drift view; FIFO spend, spending across events,
+-- expiry (expire_lots), reversal into an expired lot, get_wallet shape.
 do $$
 declare
     u     uuid := tst.mk_user('00000013-0000-4000-8000-000000000001', 'lots13@test');
@@ -11,14 +12,14 @@ declare
     r     record;
     v_bad boolean;
 begin
-    perform tst.eq(tst.topup(u, ea, 700), 700::bigint, 'purse A funded (old per-event functions)');
-    perform tst.eq(tst.topup(u, eb, 300), 300::bigint, 'purse B funded');
+    perform tst.eq(tst.legacy_purse(u, ea, 700), 700::bigint, 'legacy purse A funded');
+    perform tst.eq(tst.legacy_purse(u, eb, 300), 300::bigint, 'legacy purse B funded');
     wid := tst.wallet_of(u);
     perform tst.eq(
         (select sum(e.amount)::bigint from wallet.ledger_entries e where e.account_id = wid::text || ':' || ea), 700::bigint, 'ledger A before');
 
     -- a wallet whose purse is empty is not migrated
-    perform tst.topup(u2, ea, 100);
+    perform tst.legacy_purse(u2, ea, 100);
     wid2 := tst.wallet_of(u2);
 
     perform tst.eq(wallet_private.migrate_purses_to_lots() >= 2, true, 'migration reports lots created');
@@ -100,7 +101,7 @@ declare
     ec  int;
 begin
     ec := tst.mk_event('t13-c');
-    perform tst.topup(u, ec, 400);
+    perform tst.legacy_purse(u, ec, 400);
     perform tst.eq(wallet_private.migrate_purses_to_lots() >= 1, true, 'second migration creates a lot');
     perform tst.eq((select count(*) from tst.lots_of(wid)), 2::bigint, 'two lots after second migration');
     perform tst.eq((select remaining from tst.lots_of(wid) order by expires_at limit 1), 1000::bigint, 'first lot untouched');
@@ -109,3 +110,235 @@ begin
     perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'no drift after second migration');
 
 end $$;
+
+-- ---------------------------------------------------------------- fifo_spend
+do $$
+declare
+    payer uuid := tst.mk_user('00000013-0000-4000-8000-000000000011', 'lots13f@test');
+    staff uuid := tst.mk_user('00000013-0000-4000-8000-000000000012', 'lots13fs@test');
+    e     int  := tst.mk_event('t13-fifo');
+    org   uuid := tst.mk_org('Org 13 fifo');
+    v     uuid;
+    t     uuid;
+    k     bigint;
+    wid   uuid;
+    l1    uuid;
+    l2    uuid;
+    j     jsonb;
+    ts    bigint := extract(epoch from now())::bigint;
+begin
+    v := tst.mk_vendor(e, org, 'Bar 13 fifo');
+    perform tst.mk_staff(staff, e, 'staff', null, v);
+    t := tst.mk_till(staff, e, v, 't13-fifo-till');
+    k := tst.mk_key(payer, 't13-fifo-key');
+    wid := tst.wallet_of(payer);
+    perform tst.topup(payer, 500);
+    perform tst.topup(payer, 500);
+    -- the later-created lot expires first: spend order is by expiry, not creation
+    select id into l2 from wallet.lots where wallet_id = wid order by created_at, id limit 1;
+    select id into l1 from wallet.lots where wallet_id = wid and id <> l2;
+    update wallet.lots set expires_at = now() + interval '10 days' where id = l1;
+    update wallet.lots set expires_at = now() + interval '80 days' where id = l2;
+
+    j := public.wallet_svc_redeem(t, staff, k, 1, wid, 0, 700, 'f1', ts);
+    perform tst.approved(j, false, 'redeem 700');
+    perform tst.eq((j->>'balance')::bigint, 300::bigint, 'balance 300');
+    perform tst.eq((select remaining from wallet.lots where id = l1), 0::bigint, 'soonest lot emptied first');
+    perform tst.eq((select remaining from wallet.lots where id = l2), 300::bigint, 'later lot keeps 300');
+    perform tst.eq((select string_agg(ls.amount::text, ',' order by ls.id) from wallet.lot_spends ls
+                     where ls.kind = 'payment' and ls.ref_id = (j->>'payment_id')::uuid), '-500,-200', 'lot_spends in FIFO order');
+    perform tst.eq((select lot_id from wallet.lot_spends where kind = 'payment' and ref_id = (j->>'payment_id')::uuid order by id limit 1),
+                   l1, 'first lot_spend on the soonest lot');
+    perform tst.eq((select status from wallet.lots where id = l1), 'open', 'an emptied lot stays open (it was spent, not expired)');
+end;
+$$;
+
+-- ---------------------------------------------------------------- spend_across_events
+do $$
+declare
+    payer uuid := tst.mk_user('00000013-0000-4000-8000-000000000021', 'lots13x@test');
+    staff uuid := tst.mk_user('00000013-0000-4000-8000-000000000022', 'lots13xs@test');
+    ea    int  := tst.mk_event('t13-x-a');
+    eb    int  := tst.mk_event('t13-x-b');
+    oa    uuid := tst.mk_org('Org 13 x A');
+    ob    uuid := tst.mk_org('Org 13 x B');
+    va    uuid;
+    vb    uuid;
+    ta    uuid;
+    tb    uuid;
+    k     bigint;
+    wid   uuid;
+    ja    jsonb;
+    jb    jsonb;
+    ts    bigint := extract(epoch from now())::bigint;
+begin
+    va := tst.mk_vendor(ea, oa, 'Bar 13 A');
+    vb := tst.mk_vendor(eb, ob, 'Bar 13 B');
+    perform tst.mk_staff(staff, ea, 'staff', null, va);
+    perform tst.mk_staff(staff, eb, 'staff', null, vb);
+    ta := tst.mk_till(staff, ea, va, 't13-x-till-a');
+    tb := tst.mk_till(staff, eb, vb, 't13-x-till-b');
+    k := tst.mk_key(payer, 't13-x-key');
+    wid := tst.wallet_of(payer);
+    perform tst.eq(tst.topup(payer, 1000), 1000::bigint, 'one top-up');
+
+    ja := public.wallet_svc_redeem(ta, staff, k, 1, wid, 0, 200, 'xa', ts);
+    jb := public.wallet_svc_redeem(tb, staff, k, 2, wid, 0, 300, 'xb', ts);
+    perform tst.approved(ja, false, 'pay 200 at event A');
+    perform tst.approved(jb, false, 'pay 300 at event B');
+    perform tst.eq((jb->>'balance')::bigint, 500::bigint, 'balance = total - 500');
+    perform tst.eq(tst.balance(payer), 500::bigint, 'universal balance 500');
+    perform tst.eq((select eid from wallet.payments where id = (ja->>'payment_id')::uuid), ea, 'A payment on event A');
+    perform tst.eq((select eid from wallet.payments where id = (jb->>'payment_id')::uuid), eb, 'B payment on event B');
+    perform tst.eq((select sum(le.amount) from wallet.ledger_entries le join wallet.ledger_txns x on x.id = le.txn_id
+                     where le.account_type = 'organizer_payable' and le.account_id = ob::text and x.eid = eb), 300::numeric,
+                   'B organizer payable on event B');
+end;
+$$;
+
+-- ---------------------------------------------------------------- expired_lot_not_spendable
+do $$
+declare
+    payer uuid := tst.mk_user('00000013-0000-4000-8000-000000000031', 'lots13e@test');
+    staff uuid := tst.mk_user('00000013-0000-4000-8000-000000000032', 'lots13es@test');
+    e     int  := tst.mk_event('t13-exp');
+    org   uuid := tst.mk_org('Org 13 exp');
+    v     uuid;
+    t     uuid;
+    k     bigint;
+    wid   uuid;
+    lot   uuid;
+    n_fr  numeric;
+    ts    bigint := extract(epoch from now())::bigint;
+begin
+    v := tst.mk_vendor(e, org, 'Bar 13 exp');
+    perform tst.mk_staff(staff, e, 'staff', null, v);
+    t := tst.mk_till(staff, e, v, 't13-exp-till');
+    k := tst.mk_key(payer, 't13-exp-key');
+    wid := tst.wallet_of(payer);
+    perform tst.topup(payer, 400);
+    select id into lot from wallet.lots where wallet_id = wid;
+    update wallet.lots set expires_at = now() - interval '1 second' where id = lot;
+    perform tst.eq(tst.balance(payer), 0::bigint, 'an expired lot is not spendable');
+
+    -- consume_lots skips it: the till sees INSUFFICIENT_BALANCE (its code for INSUFFICIENT_FUNDS)
+    perform tst.code(public.wallet_svc_redeem(t, staff, k, 1, wid, 0, 100, 'e1', ts), 'INSUFFICIENT_BALANCE', 'redeem against an expired lot');
+    perform tst.eq((select remaining from wallet.lots where id = lot), 400::bigint, 'nothing taken from the expired lot');
+    -- consume_lots itself raises INSUFFICIENT_FUNDS
+    begin
+        perform wallet_private.consume_lots(wid, 100, 'payment', gen_random_uuid());
+        raise exception 'ASSERT FAILED: consume_lots should have raised';
+    exception when sqlstate 'RVR02' then
+        perform tst.eq(sqlerrm, 'INSUFFICIENT_FUNDS', 'consume_lots raises INSUFFICIENT_FUNDS');
+    end;
+
+    select coalesce(sum(amount), 0) into n_fr from wallet.ledger_entries where account_type = 'forfeited_revenue';
+    perform tst.eq(wallet_private.expire_lots(), 1, 'expire_lots() expires one lot');
+    perform tst.eq((select coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'forfeited_revenue') - n_fr,
+                   400::numeric, 'forfeited_revenue +400');
+    perform tst.eq((select remaining || '/' || status from wallet.lots where id = lot), '0/expired', 'lot expired with remaining 0');
+    perform tst.eq((select count(*) from wallet.ledger_txns x where x.kind = 'forfeit' and x.ref_id = lot and x.eid is null), 1::bigint,
+                   'one forfeit txn per lot, no event');
+    perform tst.eq(wallet_private.expire_lots(), 0, 'expire_lots() again is a no-op');
+    perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'no drift after expiry');
+end;
+$$;
+
+-- ---------------------------------------------------------------- reverse_into_expired_lot
+do $$
+declare
+    payer uuid := tst.mk_user('00000013-0000-4000-8000-000000000041', 'lots13r@test');
+    staff uuid := tst.mk_user('00000013-0000-4000-8000-000000000042', 'lots13rs@test');
+    sup   uuid := tst.mk_user('00000013-0000-4000-8000-000000000043', 'lots13rsup@test');
+    e     int  := tst.mk_event('t13-rev');
+    org   uuid := tst.mk_org('Org 13 rev');
+    v     uuid;
+    t     uuid;
+    k     bigint;
+    wid   uuid;
+    lot   uuid;
+    pid   uuid;
+    j     jsonb;
+    ts    bigint := extract(epoch from now())::bigint;
+begin
+    v := tst.mk_vendor(e, org, 'Bar 13 rev');
+    perform tst.mk_staff(staff, e, 'staff', null, v);
+    perform tst.mk_staff(sup, e, 'supervisor', org, null, '1313');
+    t := tst.mk_till(staff, e, v, 't13-rev-till');
+    k := tst.mk_key(payer, 't13-rev-key');
+    wid := tst.wallet_of(payer);
+    perform tst.topup(payer, 500);
+    select id into lot from wallet.lots where wallet_id = wid;
+    pid := (public.wallet_svc_redeem(t, staff, k, 1, wid, 0, 300, 'r1', ts)->>'payment_id')::uuid;
+    perform tst.eq((select remaining from wallet.lots where id = lot), 200::bigint, 'paid 300');
+
+    -- the lot expires: 200 forfeited
+    update wallet.lots set expires_at = now() - interval '1 second' where id = lot;
+    perform tst.eq(wallet_private.expire_lots(wid), 1, 'lot expired');
+    perform tst.eq((select remaining || '/' || status from wallet.lots where id = lot), '0/expired', 'expired lot holds nothing');
+
+    -- the refund goes back to that same lot ...
+    j := public.wallet_svc_reverse_payment(t, staff, pid, '1313', 'late refund');
+    perform tst.ok(j, 'reverse into the expired lot');
+    perform tst.eq((select remaining from wallet.lots where id = lot), 300::bigint, 'lot remaining 300 after reversal');
+    perform tst.eq((select status from wallet.lots where id = lot), 'open', 'reopened until the next sweep');
+    perform tst.eq((j->>'balance')::bigint, 0::bigint, 'spendable balance stays 0 (lot is past expiry)');
+    perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'no drift after reversal');
+    perform tst.eq((select count(*) from wallet.lot_spends where lot_id = lot and kind = 'reversal' and amount = 300), 1::bigint,
+                   'reversal lot_spend +300');
+
+    -- ... and the next sweep forfeits it
+    perform tst.eq(wallet_private.expire_lots(), 1, 'next expire_lots forfeits it');
+    perform tst.eq((select remaining || '/' || status from wallet.lots where id = lot), '0/expired', 'expired again');
+    perform tst.eq((select sum(le.amount) from wallet.ledger_entries le join wallet.ledger_txns x on x.id = le.txn_id
+                     where x.kind = 'forfeit' and x.ref_id = lot and le.account_type = 'forfeited_revenue'), 500::numeric,
+                   'forfeited 200 + 300');
+    perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'drift empty');
+end;
+$$;
+
+-- ---------------------------------------------------------------- get_wallet_shape
+do $$
+declare
+    payer uuid := tst.mk_user('00000013-0000-4000-8000-000000000051', 'lots13g@test');
+    wid   uuid;
+    l_old uuid;
+    l_soon uuid;
+    l_late uuid;
+    j     jsonb;
+    x     jsonb;
+begin
+    perform tst.topup(payer, 100);
+    perform tst.topup(payer, 500);
+    perform tst.topup(payer, 800);
+    wid := tst.wallet_of(payer);
+    select id into l_old from wallet.lots where wallet_id = wid and amount = 100;
+    select id into l_soon from wallet.lots where wallet_id = wid and amount = 500;
+    select id into l_late from wallet.lots where wallet_id = wid and amount = 800;
+    update wallet.lots set expires_at = now() - interval '1 minute' where id = l_old;
+    update wallet.lots set expires_at = now() + interval '10 days' where id = l_soon;
+    update wallet.lots set expires_at = now() + interval '80 days' where id = l_late;
+
+    j := public.wallet_svc_get_wallet(payer);
+    perform tst.ok(j, 'get_wallet');
+    perform tst.eq((j->>'wallet_id')::uuid, wid, 'wallet_id');
+    perform tst.eq(j->>'status', 'active', 'status');
+    perform tst.eq((j->>'balance')::bigint, 1300::bigint, 'balance excludes the expired lot');
+    perform tst.eq((select status from wallet.lots where id = l_old), 'expired', 'get_wallet ran expire_lots first');
+    perform tst.eq((j->'next_expiry'->>'amount')::bigint, 500::bigint, 'next_expiry.amount = soonest lot remaining');
+    perform tst.eq((j->'next_expiry'->>'expires_at')::timestamptz, (select expires_at from wallet.lots where id = l_soon),
+                   'next_expiry.expires_at');
+    perform tst.eq(jsonb_array_length(j->'lots'), 2, 'only open lots listed');
+    perform tst.eq(j->'lots'->0, jsonb_build_object('id', l_soon, 'amount', 500, 'remaining', 500,
+                                                    'expires_at', (select expires_at from wallet.lots where id = l_soon)),
+                   'lot shape, soonest first');
+    select h into x from jsonb_array_elements(j->'history') h where h->>'type' = 'expired';
+    perform tst.eq((x->>'amount')::bigint, 100::bigint, 'history has an expired row');
+    perform tst.eq(x->'eid', null::jsonb, 'expired row has no eid');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') h where h->>'type' = 'topup'), 3::bigint, 'three topup rows');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') h
+                     where h->>'type' not in ('topup', 'payment', 'reversal', 'expired', 'order', 'ticket')), 0::bigint,
+                   'only known history types');
+    perform tst.eq((j->>'server_time_ms')::bigint > 1700000000000, true, 'server_time_ms');
+end;
+$$;

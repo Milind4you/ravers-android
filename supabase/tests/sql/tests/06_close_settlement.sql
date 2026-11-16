@@ -1,4 +1,5 @@
--- close_event (forfeiture, idempotency, permissions) and settlement (totals, fee rounding).
+-- close_event (closes the event for till payments only: balances are universal and untouched; idempotency,
+-- permissions) and settlement (totals, fee rounding).
 do $$
 declare
     p1    uuid := tst.mk_user('00000006-0000-4000-8000-000000000001', 'p6a@test');
@@ -43,12 +44,12 @@ begin
     k2 := tst.mk_key(p2, 't06-k2');
     w1 := tst.wallet_of(p1);
     w2 := tst.wallet_of(p2);
-    perform tst.topup(p1, e, 1000);
-    perform tst.topup(p2, e, 500);
-    perform tst.topup(p3, e, 300);   -- never spends
+    perform tst.topup(p1, 1000);
+    perform tst.topup(p2, 500);
+    perform tst.topup(p3, 300);   -- never spends
     perform tst.ok(public.wallet_svc_create_topup(p4, e, 100, 'dummy', 'dummy_order_t06_p4'), 'p4 wallet');
-    perform tst.topup(p4, e, 100);
-    -- p4 spends everything: a zero-balance purse at close
+    perform tst.topup(p4, 100);
+    -- p4 spends everything: a zero balance at close
 
     perform tst.approved(public.wallet_svc_redeem(t1, staff, k1, 1, w1, e, 333, 'a1', ts), false, 'p1 333 @ A');
     perform tst.approved(public.wallet_svc_redeem(t2, staff, k1, 2, w1, e, 167, 'a2', ts), false, 'p1 167 @ B');
@@ -130,7 +131,7 @@ begin
     perform tst.eq((select (x->>'fee')::bigint from jsonb_array_elements(j->'organizers') x where (x->>'organizer_id')::uuid = o1), 332::bigint, 'A fee floor(332.9667)');
     update wallet.events set platform_fee_bps = 0 where eid = e;
     perform tst.cfg('platform_fee_bps', '0');
-    perform tst.eq((public.wallet_svc_settlement(adm, e)->>'forfeited_total')::bigint, 0::bigint, 'nothing forfeited before close');
+    perform tst.eq((public.wallet_svc_settlement(adm, e)->>'forfeited_total')::bigint, 0::bigint, 'no legacy forfeits for this event');
 
     -- close_event permissions and timing
     perform tst.code(public.wallet_svc_close_event(rando, e), 'FORBIDDEN', 'close: random user');
@@ -142,26 +143,24 @@ begin
     update wallet.events set starts_at = now() - interval '10 hours', ends_at = now() - interval '119 minutes' where eid = e;
     perform tst.code(public.wallet_svc_close_event(ou1, e), 'BAD_REQUEST', 'close: inside grace');
     perform tst.eq((select status from wallet.events where eid = e), 'open', 'still open');
-    perform tst.eq((select count(*) from wallet.purses where eid = e and status = 'closed'), 0::bigint, 'declines closed nothing');
+    perform tst.eq((select count(*) from wallet.ledger_txns where eid = e and kind = 'forfeit'), 0::bigint, 'declines forfeited nothing');
 
     update wallet.events set ends_at = now() - interval '120 minutes' where eid = e;
     j := public.wallet_svc_close_event(ou1, e);
     perform tst.ok(j, 'close');
-    perform tst.eq((j->>'purses_closed')::bigint, 4::bigint, 'purses_closed (including the empty one)');
-    -- p1: 1000-333-167 = 500; p2: 500-101+101-99 = 401; p3: 300; p4: 0
-    perform tst.eq((j->>'forfeited_total')::bigint, 1201::bigint, 'forfeited_total');
+    -- legacy (pre-universal) purse figures only: nothing is forfeited any more
+    perform tst.eq((j->>'purses_closed')::bigint, 0::bigint, 'purses_closed (legacy, none)');
+    perform tst.eq((j->>'forfeited_total')::bigint, 0::bigint, 'forfeited_total (legacy, none)');
     perform tst.eq(j->'already_closed', 'false'::jsonb, 'first close');
-    perform tst.eq((select forfeited from wallet.purses where wallet_id = w1 and eid = e), 500::bigint, 'p1 forfeited exact remainder');
-    perform tst.eq((select forfeited from wallet.purses where wallet_id = w2 and eid = e), 401::bigint, 'p2 forfeited exact remainder');
-    perform tst.eq((select forfeited from wallet.purses p where p.wallet_id = tst.wallet_of(p3) and eid = e), 300::bigint, 'p3 forfeited');
-    perform tst.eq((select forfeited from wallet.purses p where p.wallet_id = tst.wallet_of(p4) and eid = e), 0::bigint, 'p4 nothing');
-    perform tst.eq((select count(*) from wallet.purses where eid = e and (balance <> 0 or status <> 'closed')), 0::bigint, 'all purses 0 + closed');
+    -- p1: 1000-333-167 = 500; p2: 500-101+101-99 = 401; p3: 300; p4: 0 -- all kept
+    perform tst.eq(tst.balance(p1), 500::bigint, 'p1 keeps 500');
+    perform tst.eq(tst.balance(p2), 401::bigint, 'p2 keeps 401');
+    perform tst.eq(tst.balance(p3), 300::bigint, 'p3 keeps 300');
+    perform tst.eq(tst.balance(p4), 0::bigint, 'p4 0');
     perform tst.eq((select status from wallet.events where eid = e), 'closed', 'event closed');
     perform tst.eq((select closed_at is not null from wallet.events where eid = e), true, 'closed_at');
-    perform tst.eq((select count(*) from wallet.ledger_txns where kind = 'forfeit' and eid = e), 3::bigint, 'one forfeit txn per non-empty purse');
-    perform tst.eq((select sum(le.amount) from wallet.ledger_entries le join wallet.ledger_txns t on t.id = le.txn_id
-                     where t.eid = e and t.kind = 'forfeit' and le.account_type = 'forfeited_revenue' and le.account_id = 'ravers'),
-                   1201::numeric, 'forfeited_revenue +1201');
+    perform tst.eq((select count(*) from wallet.ledger_txns where kind = 'forfeit' and eid = e), 0::bigint, 'no forfeit txns');
+    perform tst.eq((select count(*) from wallet.lots where status = 'expired' and wallet_id in (w1, w2)), 0::bigint, 'no lot expired by close');
     perform tst.eq(exists (select 1 from wallet.alerts where kind = 'event_closed' and subject = e::text), true, 'close alert');
 
     -- idempotent
@@ -170,21 +169,19 @@ begin
     perform tst.eq(j2->'purses_closed', j->'purses_closed', 'same purses_closed');
     perform tst.eq(j2->'forfeited_total', j->'forfeited_total', 'same forfeited_total');
     perform tst.eq(j2->'already_closed', 'true'::jsonb, 'already closed');
-    perform tst.eq((select count(*) from wallet.ledger_txns where kind = 'forfeit' and eid = e), 3::bigint, 'no new forfeit txns');
+    perform tst.eq((select count(*) from wallet.ledger_txns where kind = 'forfeit' and eid = e), 0::bigint, 'still no forfeit txns');
     perform tst.eq((select count(*) from wallet.alerts where kind = 'event_closed' and subject = e::text), 1::bigint, 'one close alert');
     perform tst.ok(public.wallet_svc_close_event(adm, e, true), 'admin force on a closed event is a no-op');
 
     -- after close
     perform tst.code(public.wallet_svc_redeem(t1, staff, k1, 9, w1, e, 10, 'late', ts), 'EVENT_CLOSED', 'redeem after close');
-    perform tst.eq((public.wallet_svc_settlement(adm, e)->>'forfeited_total')::bigint, 1201::bigint, 'settlement forfeited_total');
+    perform tst.eq((public.wallet_svc_settlement(adm, e)->>'forfeited_total')::bigint, 0::bigint, 'settlement: no legacy forfeits');
     perform tst.eq((public.wallet_svc_settlement(adm, e)->'totals'->>'net_collected')::bigint, 699::bigint, 'settlement unchanged by close');
     j := public.wallet_svc_get_wallet(p3);
-    perform tst.eq((select (x->>'amount')::bigint from jsonb_array_elements(j->'history') x where x->>'type' = 'forfeit'), 300::bigint,
-                   'forfeit in history');
-    perform tst.eq((select x->>'status' from jsonb_array_elements(j->'purses') x where (x->>'eid')::int = e), 'closed', 'purse closed in get_wallet');
-    perform tst.eq((select (x->>'forfeited')::bigint from jsonb_array_elements(j->'purses') x where (x->>'eid')::int = e), 300::bigint,
-                   'forfeited in get_wallet');
-    perform tst.code(public.wallet_svc_create_topup(p3, e, 100, 'dummy', 'dummy_order_t06_late'), 'EVENT_CLOSED', 'no top-up after close');
+    perform tst.eq((j->>'balance')::bigint, 300::bigint, 'p3 balance still 300 in get_wallet');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') x where x->>'type' in ('expired', 'forfeit'))::int, 0,
+                   'no expiry in history');
+    perform tst.ok(public.wallet_svc_create_topup(p3, e, 100, 'dummy', 'dummy_order_t06_late'), 'top-up after close (eid ignored)');
     perform tst.eq(exists (select 1 from jsonb_array_elements(public.wallet_svc_open_events()->'events') x where (x->>'eid')::int = e),
                    false, 'closed event not offered');
 end;
@@ -199,11 +196,11 @@ declare
     j   jsonb;
 begin
     insert into wallet.admins (user_id) values (adm);
-    perform tst.topup(p, e, 250);
+    perform tst.topup(p, 250);
     j := public.wallet_svc_close_event(adm, e, true);
     perform tst.ok(j, 'admin force close');
-    perform tst.eq((j->>'forfeited_total')::bigint, 250::bigint, 'force: forfeited');
-    perform tst.eq((j->>'purses_closed')::bigint, 1::bigint, 'force: purses');
+    perform tst.eq((j->>'forfeited_total')::bigint, 0::bigint, 'force: nothing forfeited');
+    perform tst.eq(tst.balance(p), 250::bigint, 'force: balance kept');
 end;
 $$;
 
@@ -221,7 +218,7 @@ begin
     perform tst.mk_vendor(e, o1, 'V1 06n');
     perform tst.mk_vendor(e, o2, 'V2 06n');
     perform tst.mk_staff(ok_u, e, 'organizer', o1);
-    perform tst.topup(payer, e, 200);
+    perform tst.topup(payer, 200);
 
     -- the schema refuses such a row
     begin

@@ -24,7 +24,7 @@ PAYER_C=000000c0-0000-4000-8000-0000000000c1
 "${Q[@]}" <<SQL || { bad "concurrency setup"; exit 1; }
 select tst.cfg('redeem_rate_per_min', '100000');
 do \$\$
-declare e int; o uuid; v uuid; i int;
+declare e int; e2 int; o uuid; v uuid; v2 uuid; i int;
 begin
     perform tst.mk_user('$STAFF', 'conc-staff@test');
     perform tst.mk_user('$PAYER_A', 'conc-a@test');
@@ -37,12 +37,19 @@ begin
     for i in 1..20 loop
         perform tst.mk_till('$STAFF', e, v, 'conc-till-' || i);
     end loop;
+    -- a second event: one universal balance is spent at both events' tills
+    e2 := tst.mk_event('conc-b');
+    v2 := tst.mk_vendor(e2, o, 'Conc Bar B');
+    perform tst.mk_staff('$STAFF', e2, 'organizer', o);
+    for i in 1..5 loop
+        perform tst.mk_till('$STAFF', e2, v2, 'conc-tillb-' || i);
+    end loop;
     perform tst.mk_key('$PAYER_A', 'conc-key-a');
     perform tst.mk_key('$PAYER_B', 'conc-key-b');
     perform tst.mk_key('$PAYER_C', 'conc-key-c');
-    perform tst.eq(tst.topup('$PAYER_A', e, 1000), 1000::bigint, 'payer A topup');
-    perform tst.eq(tst.topup('$PAYER_B', e, 1000), 1000::bigint, 'payer B topup');
-    perform tst.eq(tst.topup('$PAYER_C', e, 1000), 1000::bigint, 'payer C topup');
+    perform tst.eq(tst.topup('$PAYER_A', 1000), 1000::bigint, 'payer A topup');
+    perform tst.eq(tst.topup('$PAYER_B', 1000), 1000::bigint, 'payer B topup');
+    perform tst.eq(tst.topup('$PAYER_C', 1000), 1000::bigint, 'payer C topup');
 end
 \$\$;
 SQL
@@ -52,27 +59,29 @@ TS="$(date +%s)"
 kid_of() { "${QV[@]}" -c "select k.kid from wallet.device_keys k join wallet.wallets w on w.id = k.wallet_id where w.user_id = '$1' and k.status = 'active' order by k.kid desc limit 1"; }
 wid_of() { "${QV[@]}" -c "select id from wallet.wallets where user_id = '$1'"; }
 till_of() { "${QV[@]}" -c "select id from wallet.tills where device_id = 'conc-till-$1'"; }
-bal_of() { "${QV[@]}" -c "select balance from wallet.purses where wallet_id = '$1' and eid = $EID"; }
+tillb_of() { "${QV[@]}" -c "select id from wallet.tills where device_id = 'conc-tillb-$1'"; }
+bal_of() { "${QV[@]}" -c "select coalesce(sum(remaining), 0) from wallet.lots where wallet_id = '$1' and status = 'open'"; }
 
 # Start every worker at the same instant so they really contend.
 GO="$("${QV[@]}" -c "select (clock_timestamp() + interval '2 seconds')::text")"
 
-# redeem_bg OUTFILE TILL KID CTR WID AMOUNT ORDER  (runs as service_role, like the Edge Functions)
+# redeem_bg OUTFILE TILL KID CTR WID AMOUNT ORDER [QR_EID]  (runs as service_role, like the Edge Functions)
 redeem_bg() {
     "${QV[@]}" \
         -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
         -c "set role service_role" \
-        -c "select public.wallet_svc_redeem('$2', '$STAFF', $3, $4, '$5', $EID, $6, '$7', $TS)" \
+        -c "select public.wallet_svc_redeem('$2', '$STAFF', $3, $4, '$5', ${8:-$EID}, $6, '$7', $TS)" \
         > "$1" 2>&1 &
 }
 
 count() { cat "$OUT"/"$1"_*.txt | grep -c "$2" || true; }
 
-# ---------------------------------------------------------------- (a) 50 x 100 against a purse of 1000
+# ---------------------------------------------------------------- (a) 50 x 100 against a balance of 1000,
+# spread over two events' tills with universal QRs (eid 0)
 KID_A="$(kid_of "$PAYER_A")"; WID_A="$(wid_of "$PAYER_A")"
 for i in $(seq 1 50); do
-    till="$(till_of $(( (i - 1) % 10 + 1 )))"
-    redeem_bg "$OUT/a_$i.txt" "$till" "$KID_A" "$i" "$WID_A" 100 "conc-a-order-$i"
+    if [ $((i % 2)) -eq 1 ]; then till="$(till_of $(( (i - 1) / 2 % 5 + 1 )))"; else till="$(tillb_of $(( (i - 1) / 2 % 5 + 1 )))"; fi
+    redeem_bg "$OUT/a_$i.txt" "$till" "$KID_A" "$i" "$WID_A" 100 "conc-a-order-$i" 0
 done
 wait
 check "(a) 50 parallel redeems: exactly 10 APPROVED" 10 "$(count a '"status": "APPROVED"')"
@@ -82,6 +91,8 @@ check "(a) final balance 0" 0 "$(bal_of "$WID_A")"
 check "(a) 10 payment rows, 1000 debited" "10|1000" "$("${QV[@]}" -c "select count(*) || '|' || sum(amount) from wallet.payments where wallet_id = '$WID_A'")"
 check "(a) balance_after values are 900..0, each once" "900,800,700,600,500,400,300,200,100,0" \
     "$("${QV[@]}" -c "select string_agg(balance_after::text, ',' order by balance_after desc) from wallet.payments where wallet_id = '$WID_A'")"
+check "(a) lots never negative" "0" "$("${QV[@]}" -c "select count(*) from wallet.lots where wallet_id = '$WID_A' and remaining < 0")"
+check "(a) lots sum = ledger" "0|0" "$("${QV[@]}" -c "select (select coalesce(sum(remaining), 0) from wallet.lots where wallet_id = '$WID_A' and status = 'open') || '|' || (select coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'purse' and account_id = '$WID_A')")"
 check "(a) no drift, ledger balanced" "" "$("${QV[@]}" -c "select tst.check_ledger()" 2>&1)"
 
 # ---------------------------------------------------------------- (b) same (kid,ctr) from 20 tills

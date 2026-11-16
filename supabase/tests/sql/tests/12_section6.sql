@@ -25,7 +25,7 @@ begin
     t := tst.mk_till(staff, e, v, 't12-till');
     v_kid := tst.mk_key(payer, 't12-key');
     wid := tst.wallet_of(payer);
-    perform tst.topup(payer, e, 1000);
+    perform tst.topup(payer, 1000);
     p1 := (public.wallet_svc_redeem(t, staff, v_kid, 7, wid, e, 100, 'h1', ts)->>'payment_id')::uuid;
     p2 := (public.wallet_svc_redeem(t, staff, v_kid, 8, wid, e, 40, 'h2', ts)->>'payment_id')::uuid;
     perform tst.ok(public.wallet_svc_reverse_payment(t, staff, p2, '1212', 'test'), 'reverse p2');
@@ -114,7 +114,7 @@ begin
     t2 := tst.mk_till(staff2, e, v2, 't12r-till-2');
     v_kid := tst.mk_key(payer, 't12r-key');
     wid := tst.wallet_of(payer);
-    perform tst.topup(payer, e, 1000);
+    perform tst.topup(payer, 1000);
 
     -- nothing paid yet
     j := public.wallet_svc_find_replay(t1, staff, v_kid, 1, 'o1', 100);
@@ -131,7 +131,7 @@ begin
                                          'amount', 100, 'balance', 900, 'replay', true), 'replay found');
     perform tst.eq((select coalesce(sum(count), 0) from wallet_private.till_rate where till_id = t1), n_rate, 'find_replay does not touch till_rate');
     perform tst.eq((select count(*) from wallet_private.decline_log where till_id = t1), n_decl, 'find_replay logs nothing');
-    perform tst.eq(tst.balance(payer, e), 900::bigint, 'find_replay does not debit');
+    perform tst.eq(tst.balance(payer), 900::bigint, 'find_replay does not debit');
 
     -- scoped to the exact (kid, ctr) + till + order, and to an authorised till/user
     perform tst.eq(public.wallet_svc_find_replay(t1, staff, v_kid, 1, 'o2', 100)->>'found', 'false', 'other order');
@@ -198,7 +198,7 @@ begin
     t := tst.mk_till(staff, e, v, 't12a-till');
     v_kid := tst.mk_key(payer, 't12a-key');
     wid := tst.wallet_of(payer);
-    perform tst.topup(payer, e, 2000);
+    perform tst.topup(payer, 2000);
 
     j := public.wallet_svc_redeem(t, staff, v_kid, 5, wid, e, 10, 'ordB', ts);
     perform tst.approved(j, false, 'pay 10');
@@ -208,7 +208,7 @@ begin
     select count(*) into n_decl from wallet_private.decline_log where till_id = t;
     perform tst.code(public.wallet_svc_redeem(t, staff, v_kid, 5, wid, e, 1000, 'ordB', ts), 'CODE_USED', 'other amount is not a replay');
     perform tst.eq((select count(*) from wallet_private.decline_log where till_id = t and code = 'CODE_USED'), 1::bigint, 'CODE_USED logged');
-    perform tst.eq(tst.balance(payer, e), 1990::bigint, 'nothing more debited');
+    perform tst.eq(tst.balance(payer), 1990::bigint, 'nothing more debited');
     perform tst.eq((select count(*) from wallet.payments where wallet_id = wid), 1::bigint, 'still one payment');
     -- the true replay (same amount) still gets the original approval
     j := public.wallet_svc_redeem(t, staff, v_kid, 5, wid, e, 10, 'ordB', ts);
@@ -222,7 +222,7 @@ begin
     perform tst.ok(public.wallet_svc_reverse_payment(t, staff, p2, '5656', 'test'), 'reverse p2');
     perform tst.code(public.wallet_svc_redeem(t, staff, v_kid, 6, wid, e, 20, 'ordC', ts), 'ALREADY_REVERSED', 'reversed, same amount');
     perform tst.code(public.wallet_svc_redeem(t, staff, v_kid, 6, wid, e, 21, 'ordC', ts), 'CODE_USED', 'reversed, other amount');
-    perform tst.eq(tst.balance(payer, e), 1990::bigint, 'balance after reversal');
+    perform tst.eq(tst.balance(payer), 1990::bigint, 'balance after reversal');
 end;
 $$;
 

@@ -81,7 +81,7 @@ begin
     perform tst.code(public.wallet_svc_register_key(u, tst.pubkey('k4-1'), 'android'), 'FORBIDDEN', 'revoked key re-register');
     perform tst.eq((select status from wallet.device_keys where kid = v_first), 'revoked', 'still revoked');
     -- revoked key cannot pay
-    perform tst.eq(tst.topup(u, e, 1000), 1000::bigint, 'topup');
+    perform tst.eq(tst.topup(u, 1000), 1000::bigint, 'topup');
     perform tst.code(public.wallet_svc_redeem(t, staff, v_first, 1, v_wid, e, 10, 'k1', ts), 'WALLET_FROZEN', 'revoked key cannot pay');
     j := public.wallet_svc_key_for_verify(v_first);
     perform tst.eq(j->>'status', 'revoked', 'key_for_verify reports revoked');
@@ -103,7 +103,7 @@ begin
     -- immediately WALLET_FROZEN, even for a replay of an approved code
     perform tst.code(public.wallet_svc_redeem(t, staff, v_kid, 2, v_wid, e, 10, 'k3', ts), 'WALLET_FROZEN', 'frozen: new payment');
     perform tst.code(public.wallet_svc_redeem(t, staff, v_kid, 1, v_wid, e, 100, 'k2', ts), 'WALLET_FROZEN', 'frozen: replay');
-    perform tst.eq(tst.balance(u, e), 900::bigint, 'frozen: nothing debited');
+    perform tst.eq(tst.balance(u), 900::bigint, 'frozen: nothing debited');
     perform tst.code(public.wallet_svc_create_topup(u, e, 500, 'dummy', 'dummy_order_t04_frozen'), 'WALLET_FROZEN', 'frozen: no top-up');
     perform tst.code(public.wallet_svc_register_key(u, tst.pubkey('k4-8'), 'android'), 'WALLET_FROZEN', 'frozen: no new key');
     perform tst.eq(public.wallet_svc_get_wallet(u)->>'status', 'frozen', 'get_wallet shows frozen');
@@ -121,7 +121,7 @@ begin
     perform tst.code(public.wallet_svc_register_key(u, tst.pubkey('k4-7'), 'android'), 'FORBIDDEN', 'old key cannot be re-registered');
     v_new := tst.mk_key(u, 'k4-9');
     perform tst.approved(public.wallet_svc_redeem(t, staff, v_new, 1, v_wid, e, 10, 'k5', ts), false, 'new key pays after unfreeze');
-    perform tst.eq(tst.balance(u, e), 890::bigint, 'balance 890');
+    perform tst.eq(tst.balance(u), 890::bigint, 'balance 890');
     perform tst.ok(public.wallet_svc_create_topup(u, e, 500, 'dummy', 'dummy_order_t04_after'), 'top-up after unfreeze');
 end;
 $$;

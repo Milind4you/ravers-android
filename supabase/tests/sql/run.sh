@@ -3,8 +3,11 @@
 #   supabase/tests/sql/run.sh
 # Env (defaults): PGBIN=/Applications/Postgres.app/Contents/Versions/latest/bin PGHOST=127.0.0.1 PGPORT=54329
 #                 PGUSER=postgres WALLET_TEST_DB=wallet_test
-# Drops + recreates WALLET_TEST_DB, applies bootstrap, up migrations, seed, runs tests/*.sql,
-# the concurrency tests, the down scripts (asserting nothing is left behind) and the up scripts again.
+# Drops + recreates WALLET_TEST_DB, applies bootstrap, up migrations (numeric order), seed, runs tests/*.sql
+# and the concurrency tests. Universal-only data (top-ups without an event) cannot go back to per-event
+# purses, so the down scripts are then checked on WALLET_TEST_DB_rev: a fresh database with a legacy
+# per-event balance that the up migrations move into a lot; downs run in reverse order (asserting the
+# balance returns to its purse and nothing is left behind) and the up scripts are applied again.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -90,13 +93,13 @@ snapshot_objects() {
 echo "wallet SQL suite: db=$DB host=$PGHOST:$PGPORT"
 
 # ---------------------------------------------------------------- setup
+# Up migrations in numeric (= Supabase apply) order; downs run in reverse.
+UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_universal_tokens
+     202611170002_universal_tokens_functions 202611170004_lot_expiry_cron)
+
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
-snapshot_objects > "$WORK/baseline.txt" || { fail "baseline snapshot"; summary; exit 1; }
-[ "$(wc -l < "$WORK/baseline.txt")" -gt 20 ] || { fail "baseline snapshot looks empty"; summary; exit 1; }
-must "up: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.sql"
-must "up: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.sql"
-must "up: 202611170001_universal_tokens" sql -f "$MIG/202611170001_universal_tokens.sql"
+for m in "${UPS[@]}"; do must "up: $m" sql -f "$MIG/$m.sql"; done
 must "owner auth user" sql -c "insert into auth.users (id, email, email_confirmed_at) values ('0000000f-0000-4000-8000-000000000001', '$OWNER_EMAIL', now())"
 must "seed: wallet_sandbox.sql" sql -v owner_email="$OWNER_EMAIL" -f "$SUPA/seed/wallet_sandbox.sql"
 must "seed: re-run is idempotent" sql -v owner_email="$OWNER_EMAIL" -f "$SUPA/seed/wallet_sandbox.sql"
@@ -133,11 +136,67 @@ if [ "$conc_status" -ne 0 ]; then fail "concurrency.sh exited with $conc_status"
 
 run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()'
 
-# ---------------------------------------------------------------- down, verify, up again
-run_step "drop test helpers" sql -c 'drop schema tst cascade'
-run_step "down: 202611170001_universal_tokens" sql -f "$MIG/202611170001_universal_tokens.down.sql"
-run_step "down: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.down.sql"
-run_step "down: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.down.sql"
+# ---------------------------------------------------------------- down refuses universal-only data
+# All three downs in ONE transaction: 202611170001's guard must raise (top-ups without an event exist) and
+# everything is rolled back, leaving the test database as it was.
+out="$("${PSQL[@]}" -1 -f "$MIG/202611170004_lot_expiry_cron.down.sql" -f "$MIG/202611170002_universal_tokens_functions.down.sql" \
+        -f "$MIG/202611170001_universal_tokens.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: topups without an event exist'; then
+    pass "down: 202611170001 refuses universal-only data (rolled back)"
+else
+    fail "down: 202611170001 refuses universal-only data (rolled back)" "$out"
+fi
+run_step "refused down left the functions in place" sql -c "
+    do \$\$ begin
+      if to_regprocedure('wallet_private.consume_lots(uuid, bigint, text, uuid)') is null then raise exception 'rolled back too little'; end if;
+    end \$\$"
+
+# ---------------------------------------------------------------- down, verify, up again (fresh database)
+export PGDATABASE="${DB}_rev"
+LEGACY_USER=0000000f-0000-4000-8000-0000000000a1
+must "create database ${DB}_rev" "${PSQL[@]}" -d postgres -c "drop database if exists ${DB}_rev" -c "create database ${DB}_rev"
+must "rev: bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
+snapshot_objects > "$WORK/baseline.txt" || { fail "baseline snapshot"; summary; exit 1; }
+[ "$(wc -l < "$WORK/baseline.txt")" -gt 20 ] || { fail "baseline snapshot looks empty"; summary; exit 1; }
+must "rev: up: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.sql"
+must "rev: up: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.sql"
+must "rev: owner auth user" sql -c "insert into auth.users (id, email, email_confirmed_at) values ('0000000f-0000-4000-8000-000000000001', '$OWNER_EMAIL', now())"
+must "rev: seed" sql -v owner_email="$OWNER_EMAIL" -f "$SUPA/seed/wallet_sandbox.sql"
+must "rev: legacy per-event balance (old functions)" sql -c "
+    insert into auth.users (id, email, email_confirmed_at) values ('$LEGACY_USER', 'legacy@wallet.test', now());
+    insert into wallet.events (event_ref, name, starts_at, ends_at)
+    values ('rev-legacy', 'REV LEGACY', now() - interval '1 hour', now() + interval '6 hours');
+    do \$\$
+    declare v_eid int := (select eid from wallet.events where event_ref = 'rev-legacy');
+    begin
+      if (public.wallet_svc_create_topup('$LEGACY_USER', v_eid, 700, 'dummy', 'rev_legacy_order')->>'ok') <> 'true'
+         or (public.wallet_svc_credit_topup('rev_legacy_order', 'rev_legacy_pay', 700)->>'balance')::bigint <> 700 then
+        raise exception 'legacy top-up failed';
+      end if;
+    end \$\$"
+for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170004_lot_expiry_cron; do
+    must "rev: up: $m" sql -f "$MIG/$m.sql"
+done
+run_step "rev: legacy balance now a lot, no drift" sql -c "
+    do \$\$ begin
+      if (public.wallet_svc_get_wallet('$LEGACY_USER')->>'balance')::bigint is distinct from 700 then raise exception 'balance not 700'; end if;
+      if exists (select 1 from wallet_private.balance_drift) then raise exception 'drift'; end if;
+    end \$\$"
+
+for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
+    m="${UPS[$i]}"
+    run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202611170001_universal_tokens ]; then
+        run_step "down: lot balance back in its per-event purse" sql -c "
+            do \$\$ begin
+              if (select p.balance from wallet.purses p join wallet.wallets w on w.id = p.wallet_id
+                   where w.user_id = '$LEGACY_USER' and p.status = 'open') is distinct from 700 then
+                raise exception 'purse not restored to 700';
+              end if;
+              if exists (select 1 from wallet_private.balance_drift) then raise exception 'drift after down'; end if;
+            end \$\$"
+    fi
+done
 
 left="$(sqlv -c "
     select string_agg(x, ', ') from (
@@ -159,13 +218,12 @@ else
     fail "down: database objects identical to pre-migration baseline" "$(cat "$WORK/diff.txt")"
 fi
 
-run_step "re-apply up: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.sql"
-run_step "re-apply up: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.sql"
-run_step "re-apply up: 202611170001_universal_tokens" sql -f "$MIG/202611170001_universal_tokens.sql"
+for m in "${UPS[@]}"; do run_step "re-apply up: $m" sql -f "$MIG/$m.sql"; done
 run_step "re-applied schema works" sql -c "
     do \$\$ begin
       if (public.wallet_svc_open_events()->>'ok') <> 'true' then raise exception 'open_events failed'; end if;
       if (select count(*) from wallet.app_config) <> 11 then raise exception 'app_config not seeded'; end if;
+      if wallet_private.expire_lots() <> 0 then raise exception 'expire_lots on an empty schema'; end if;
     end \$\$"
 
 summary

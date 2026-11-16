@@ -71,11 +71,20 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 37, 'wallet_private function count (35 + 2 trigger functions)');
+    perform tst.eq(n, 43, 'wallet_private function count (41 + 2 trigger functions)');
+    -- get_wallet runs expire_lots first, so it (and its wrapper) must be VOLATILE.
+    perform tst.eq((select provolatile from pg_proc where oid = 'wallet_private.get_wallet(uuid)'::regprocedure), 'v'::"char",
+                   'get_wallet is volatile');
+    perform tst.eq((select provolatile from pg_proc where oid = 'public.wallet_svc_get_wallet(uuid)'::regprocedure), 'v'::"char",
+                   'wallet_svc_get_wallet is volatile');
+    -- the ledger-less lot primitives are not exposed through public wrappers
+    perform tst.eq(exists (select 1 from pg_proc where pronamespace = 'public'::regnamespace
+                            and proname in ('wallet_svc_consume_lots', 'wallet_svc_restore_lots')), false,
+                   'consume_lots / restore_lots have no public wrapper');
 
     -- public wrappers.
     select count(*) into n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%';
-    perform tst.eq(n, 20, '20 wallet_svc_* wrappers');
+    perform tst.eq(n, 22, '22 wallet_svc_* wrappers');
     for r in select p.oid, p.proname, p.prosecdef, p.proconfig from pg_proc p
               where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%'
     loop
