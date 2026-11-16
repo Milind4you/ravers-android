@@ -435,6 +435,28 @@ Deno.test("redeem: signed eid outside int4 -> 200 DECLINED WRONG_EVENT, never re
   expectDecline(await s.call("POST", "/payments/redeem", { body: await redeemBody({ eid: 2 ** 31 }, {}, strangerKey) }), "BAD_SIGNATURE");
 });
 
+Deno.test("redeem accepts eid 0: reaches SQL unchanged (SQL decides)", async () => {
+  const { call, db } = setup();
+  const r = await call("POST", "/payments/redeem", { body: await redeemBody({ eid: 0 }) });
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertMatch(r.body, { ok: true, status: "APPROVED" });
+  assertEquals(db.called("redeem").length, 1);
+  assertEquals(db.called("redeem")[0].args.p_eid, 0);
+  assertEquals(db.called("log_decline").length, 0);
+});
+
+Deno.test("redeem with another event's eid -> WRONG_EVENT from SQL, passed through, logged once", async () => {
+  const { call, db } = setup({ redeem: () => ({ ok: false, status: "DECLINED", code: "WRONG_EVENT" }) });
+  expectDecline(await call("POST", "/payments/redeem", { body: await redeemBody({ eid: EID + 1 }) }), "WRONG_EVENT");
+  assertEquals(db.called("redeem")[0].args.p_eid, EID + 1);
+  assertEquals(db.called("log_decline").length, 0, "SQL logs its own declines");
+});
+
+Deno.test("redeem: insufficient funds at a till still declines INSUFFICIENT_BALANCE", async () => {
+  const { call } = setup({ redeem: () => ({ ok: false, status: "DECLINED", code: "INSUFFICIENT_BALANCE" }) });
+  expectDecline(await call("POST", "/payments/redeem", { body: await redeemBody({ eid: 0 }) }), "INSUFFICIENT_BALANCE");
+});
+
 Deno.test("redeem: QR window comes from key_for_verify (app_config); env only as fallback", async () => {
   const keyWith = (age: unknown, future: unknown) => () => ({
     ok: true,

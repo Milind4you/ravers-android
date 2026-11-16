@@ -43,11 +43,11 @@ async function keyBody(key: TestKey, user = USER, ts = Math.floor(NOW / 1000), s
 // Routing, auth, flag, body handling
 
 Deno.test("wallet: routes resolve for both /functions/v1/wallet/... and /wallet/... paths", async () => {
-  const { call } = setup({ get_wallet: () => ({ ok: true, wallet_id: WID, status: "active", purses: [], history: [], server_time_ms: 1 }) });
+  const { call } = setup({ get_wallet: () => ({ ok: true, wallet_id: WID, status: "active", balance: 0, next_expiry: null, lots: [], history: [], server_time_ms: 1 }) });
   for (const short of [false, true]) {
     const r = await call("GET", "/wallet", { short });
     assertEquals(r.status, 200, `short=${short}`);
-    assertMatch(r.body, { ok: true, wallet_id: WID, status: "active", purses: [] });
+    assertMatch(r.body, { ok: true, wallet_id: WID, status: "active", balance: 0, lots: [] });
   }
   const r = await call("GET", "/wallet/", {});
   assertEquals(r.status, 200, "trailing slash");
@@ -89,7 +89,7 @@ Deno.test("wallet: flag off -> 403 WALLET_DISABLED on every route", async () => 
     ["POST", "/wallet/keys", await keyBody(key)],
     ["GET", "/wallet", undefined],
     ["GET", "/wallet/events", undefined],
-    ["POST", "/wallet/topups", { eid: 1, amount: 500 }],
+    ["POST", "/wallet/topups", { amount: 500 }],
     ["POST", `/wallet/topups/${TOPUP}/complete`, {}],
   ];
   for (const [m, p, b] of cases) {
@@ -103,7 +103,7 @@ Deno.test("wallet: flag off -> 403 WALLET_DISABLED on every route", async () => 
 
 Deno.test("wallet: body over 8 KB -> 400 (by content-length and by streamed size)", async () => {
   const { call, db } = setup();
-  const big = JSON.stringify({ eid: 1, amount: 100, pad: "x".repeat(9000) });
+  const big = JSON.stringify({ amount: 100, pad: "x".repeat(9000) });
   let r = await call("POST", "/wallet/topups", { body: big });
   assertEquals(r.status, 400);
   assertMatch(r.body, { ok: false, code: "BAD_REQUEST" });
@@ -123,7 +123,7 @@ Deno.test("wallet: body over 8 KB -> 400 (by content-length and by streamed size
   assertEquals(db.called("create_topup").length, 0);
   // Exactly 8192 bytes is accepted; 8193 is not.
   const ok = setup({ create_topup: () => ({ ok: true, topup_id: TOPUP }) });
-  const exact = JSON.stringify({ eid: 1, amount: 100 }).padEnd(8192, " ");
+  const exact = JSON.stringify({ amount: 100 }).padEnd(8192, " ");
   r = await ok.call("POST", "/wallet/topups", { body: exact });
   assertEquals(r.status, 200, "8192 bytes");
   r = await ok.call("POST", "/wallet/topups", { body: exact + " " });
@@ -220,11 +220,11 @@ Deno.test("wallet/keys: SQL declines map to HTTP status", async () => {
 
 Deno.test("wallet: GET /wallet and /wallet/events pass the SQL result through", async () => {
   const { call, db } = setup({
-    get_wallet: () => ({ ok: true, wallet_id: null, status: "active", purses: [], history: [], server_time_ms: 5 }),
+    get_wallet: () => ({ ok: true, wallet_id: null, status: "active", balance: 0, next_expiry: null, lots: [], history: [], server_time_ms: 5 }),
     open_events: () => ({ ok: true, events: [{ eid: 1, event_ref: "evt-x", name: "X" }] }),
   });
   let r = await call("GET", "/wallet");
-  assertEquals(r.body, { wallet_id: null, status: "active", purses: [], history: [], server_time_ms: 5, ok: true });
+  assertEquals(r.body, { wallet_id: null, status: "active", balance: 0, next_expiry: null, lots: [], history: [], server_time_ms: 5, ok: true });
   assertEquals(db.called("get_wallet")[0].args, { p_user: USER });
   r = await call("GET", "/wallet/events");
   assertEquals(r.status, 200);
@@ -235,9 +235,9 @@ Deno.test("wallet: GET /wallet and /wallet/events pass the SQL result through", 
 // ---------------------------------------------------------------------------------------------
 // Top-ups
 
-Deno.test("wallet/topups: creates a dummy order and topup", async () => {
+Deno.test("wallet/topups: topup without eid creates universal topup", async () => {
   const { call, db } = setup({ create_topup: () => ({ ok: true, topup_id: TOPUP }) });
-  const r = await call("POST", "/wallet/topups", { body: { eid: 3, amount: 500 } });
+  const r = await call("POST", "/wallet/topups", { body: { amount: 500 } });
   assertEquals(r.status, 200);
   const co = r.body.checkout as { type: string; order_id: string };
   assertMatch(r.body, { ok: true, topup_id: TOPUP, gateway: "dummy" });
@@ -245,17 +245,28 @@ Deno.test("wallet/topups: creates a dummy order and topup", async () => {
   assert(/^dummy_order_[0-9a-f-]{36}$/.test(co.order_id), co.order_id);
   assertEquals(db.called("create_topup")[0].args, {
     p_user: USER,
-    p_eid: 3,
     p_amount: 500,
     p_gateway: "dummy",
     p_gateway_order_id: co.order_id,
   });
 });
 
+Deno.test("wallet/topups: topup with legacy eid still works (eid ignored, never sent to SQL)", async () => {
+  for (const eid of [3, 0, -1, 2 ** 31, "x", null]) {
+    const { call, db } = setup({ create_topup: () => ({ ok: true, topup_id: TOPUP }) });
+    const r = await call("POST", "/wallet/topups", { body: { eid, amount: 500 } });
+    assertEquals(r.status, 200, `eid ${String(eid)}`);
+    assertMatch(r.body, { ok: true, topup_id: TOPUP, gateway: "dummy" });
+    const a = db.called("create_topup")[0].args;
+    assertEquals(Object.keys(a).sort(), ["p_amount", "p_gateway", "p_gateway_order_id", "p_user"]);
+    assertEquals(a.p_amount, 500);
+  }
+});
+
 Deno.test("wallet/topups: GATEWAY_MODE other than dummy -> 503 on both top-up routes", async () => {
   for (const env of [{}, { GATEWAY_MODE: "razorpay" }, { GATEWAY_MODE: "DUMMY" }]) {
     const { call, db } = setup({}, env);
-    let r = await call("POST", "/wallet/topups", { body: { eid: 3, amount: 500 } });
+    let r = await call("POST", "/wallet/topups", { body: { amount: 500 } });
     assertEquals(r.status, 503, JSON.stringify(env));
     assertMatch(r.body, { ok: false, code: "INTERNAL" });
     r = await call("POST", `/wallet/topups/${TOPUP}/complete`, { body: {} });
@@ -264,7 +275,7 @@ Deno.test("wallet/topups: GATEWAY_MODE other than dummy -> 503 on both top-up ro
   }
 });
 
-Deno.test("wallet/topups: validates eid / amount as integers", async () => {
+Deno.test("wallet/topups: validates amount as an integer", async () => {
   const { call, db } = setup({ create_topup: () => ({ ok: true, topup_id: TOPUP }) });
   for (const body of [
     { eid: 3, amount: 100.5 },
@@ -272,9 +283,7 @@ Deno.test("wallet/topups: validates eid / amount as integers", async () => {
     { eid: 3, amount: 0 },
     { eid: 3, amount: -5 },
     { eid: 3, amount: 2 ** 53 },
-    { eid: 0, amount: 500 },
-    { eid: 2 ** 31, amount: 500 },
-    { amount: 500 },
+    {},
   ]) {
     const r = await call("POST", "/wallet/topups", { body });
     assertEquals(r.status, 400, JSON.stringify(body));
@@ -285,7 +294,7 @@ Deno.test("wallet/topups: validates eid / amount as integers", async () => {
 Deno.test("wallet/topups: SQL declines map (TOPUP_INVALID/EVENT_CLOSED 409, NOT_FOUND 404, WALLET_FROZEN 409)", async () => {
   for (const [code, status] of [["TOPUP_INVALID", 409], ["EVENT_CLOSED", 409], ["NOT_FOUND", 404], ["WALLET_FROZEN", 409]] as const) {
     const { call } = setup({ create_topup: () => ({ ok: false, code }) });
-    const r = await call("POST", "/wallet/topups", { body: { eid: 3, amount: 500 } });
+    const r = await call("POST", "/wallet/topups", { body: { amount: 500 } });
     assertEquals(r.status, status, code);
     assertMatch(r.body, { ok: false, code });
   }

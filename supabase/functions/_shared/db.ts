@@ -15,7 +15,6 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
   open_events: [],
   create_topup: [
     ["p_user", "uuid"],
-    ["p_eid", "int"],
     ["p_amount", "bigint"],
     ["p_gateway", "text"],
     ["p_gateway_order_id", "text"],

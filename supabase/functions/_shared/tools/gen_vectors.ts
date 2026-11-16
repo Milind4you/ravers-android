@@ -426,6 +426,8 @@ export async function buildVectors(): Promise<Vectors> {
   for (const [name, x] of boundaries) {
     await pushValid(name, keyB, { v: 1, eid: x, wid: BASE_WID, kid: x, ctr: x, amt: x, ts: x });
   }
+  // eid 0 = "any event" (universal tokens); a plain signed uint, exactly like every other eid.
+  await pushValid("eid_0", keyA, { ...BASE, eid: 0, ctr: 5 });
   await pushValid("uint_0_fields", keyB, { v: 1, eid: 0, wid: BASE_WID, kid: 0, ctr: 0, amt: 1, ts: 0 });
   await pushValid("wid_leading_zero_bytes", keyA, { ...BASE, wid: "00000000-0000-4123-8456-0000000000ab", ctr: 3 });
   await pushValid("wid_all_zero", keyA, { ...BASE, wid: "00000000-0000-0000-0000-000000000000", ctr: 4 });

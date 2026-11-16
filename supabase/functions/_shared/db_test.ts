@@ -2,21 +2,29 @@
 import { byteaArg, checkRpcArgs, DbError, RPC_SIGNATURES, supabaseDb } from "./db.ts";
 import { assert, assertEquals, assertRejects } from "./testing/assert.ts";
 
-const MIGRATION = new URL("../../migrations/202611050002_wallet_functions.sql", import.meta.url);
+// Later migrations override earlier ones by name (create_topup is re-declared with 4 args in
+// 202611170002; the 5-arg legacy overload stays in SQL but the edge layer no longer calls it).
+const MIGRATIONS = [
+  "202611050002_wallet_functions.sql",
+  "202611170002_universal_tokens_functions.sql",
+].map((f) => new URL(`../../migrations/${f}`, import.meta.url));
 
 Deno.test("db: RPC_SIGNATURES match public.wallet_svc_* in the migration exactly (names, order, types)", async () => {
-  const sql = await Deno.readTextFile(MIGRATION);
   const re = /create function public\.wallet_svc_(\w+)\s*\(([^)]*)\)/g;
   const found: Record<string, [string, string][]> = {};
-  for (const m of sql.matchAll(re)) {
-    const params = m[2].split(",").map((s) => s.trim()).filter(Boolean).map((p) => {
-      const [name, type] = p.split(/\s+/);
-      return [name, type === "boolean" ? "boolean" : type] as [string, string];
-    });
-    found[m[1]] = params;
+  for (const url of MIGRATIONS) {
+    const sql = await Deno.readTextFile(url);
+    for (const m of sql.matchAll(re)) {
+      const params = m[2].split(",").map((s) => s.trim()).filter(Boolean).map((p) => {
+        const [name, type] = p.split(/\s+/);
+        return [name, type === "boolean" ? "boolean" : type] as [string, string];
+      });
+      found[m[1]] = params;
+    }
   }
-  assertEquals(Object.keys(found).sort(), Object.keys(RPC_SIGNATURES).sort(), "function set");
+  assertEquals(Object.keys(found).sort(), [...Object.keys(RPC_SIGNATURES), "expire_lots"].sort(), "function set");
   for (const [name, params] of Object.entries(found)) {
+    if (name === "expire_lots") continue; // cron-only, not an edge RPC
     assertEquals(RPC_SIGNATURES[name].map(([n, t]) => [n, t]), params, name);
   }
 });

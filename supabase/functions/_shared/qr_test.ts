@@ -112,6 +112,7 @@ Deno.test("vectors: file contains the required cases and is marked test-only", (
       "uint_65535",
       "uint_65536",
       "uint_2pow32",
+      "eid_0",
       "uint_max_safe_int",
       "wid_leading_zero_bytes",
       "sig_r_leading_zero_byte",
@@ -193,6 +194,16 @@ Deno.test("malleability: (r, n-s) also verifies and yields a different QR with t
     assertEq([d2.kid, d2.ctr, bytesToHex(d2.signed)], [d.kid, d.ctr, bytesToHex(d.signed)], v.name);
     assert(await verifyQrSignature(b64d(v.public_key_b64), d2.signed, d2.sig), `${v.name} n-s`);
   }
+});
+
+Deno.test("vectors: eid 0 vector round-trips like any other uint", async () => {
+  const v = vectors.valid.find((x) => x.name === "eid_0")!;
+  assert(v, "missing eid_0 vector");
+  assertEq(v.fields.eid, 0);
+  const d = decodeQr(v.qr);
+  assertEq(d.eid, 0);
+  assertEq(encodeQr(v.fields, hexToBytes(v.sig_hex)), v.qr);
+  assert(await verifyQrSignature(b64d(v.public_key_b64), d.signed, d.sig));
 });
 
 Deno.test("vectors: every valid vector encodes, decodes and verifies", async () => {

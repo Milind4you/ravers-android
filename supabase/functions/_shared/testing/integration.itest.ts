@@ -54,7 +54,7 @@ Deno.test({
     const cfg = await setupTestDatabase();
     const db = new PsqlDb(cfg);
     const auth = new FakeAuth().add("tok-organizer", ORGANIZER).add("tok-cashier", CASHIER).add("tok-outsider", OUTSIDER);
-    for (let i = 1; i <= 12; i++) auth.add(`tok-payer-${i}`, payerId(i));
+    for (let i = 1; i <= 13; i++) auth.add(`tok-payer-${i}`, payerId(i));
     const env = { GATEWAY_MODE: "dummy", GATEWAY_WEBHOOK_SECRET: WEBHOOK_SECRET };
     const deps: Deps = { db, auth, env, now: () => Date.now() };
     const nowS = () => Math.floor(Date.now() / 1000);
@@ -68,7 +68,7 @@ Deno.test({
       res(await tillHandle(await makeTillReq("till", method, path, tl.key, tl.id, nowS(), { token: tl.token, body }), d));
     const sql = (q: string, vars: Record<string, string> = {}) => db.query(q, vars);
     const balance = async (p: Payer) =>
-      Number(await sql("select balance from wallet.purses where wallet_id = :'w'::uuid and eid = :'e'::int", { w: p.wid, e: String(EID) }));
+      Number(await sql("select coalesce(sum(remaining), 0) from wallet.lots where wallet_id = :'w'::uuid and status = 'open'", { w: p.wid }));
     const paymentRows = async (p: Payer) =>
       Number(await sql("select count(*) from wallet.payments where wallet_id = :'w'::uuid", { w: p.wid }));
     const redeemOf = (tl: Till, qr: string, orderTotal: number, orderId: string, d: Deps = deps) =>
@@ -76,7 +76,7 @@ Deno.test({
     /** QR as the payer app builds it: ts from the server-corrected clock. */
     const qrFor = (p: Payer, amt: number, ts = nowS() - 2) => p.key.qr({ eid: EID, wid: p.wid, kid: p.kid, ctr: ++p.ctr, amt, ts });
 
-    async function registerTill(token: string, user: string, device: string): Promise<Till> {
+    async function registerTill(token: string, user: string, device: string, eid = EID, vendor = BAR): Promise<Till> {
       const key = await TestKey.generate();
       const ts = nowS();
       const r = await res(
@@ -84,8 +84,8 @@ Deno.test({
           makeReq("till", "POST", "/tills/register", {
             token,
             body: {
-              eid: EID,
-              vendor_id: BAR,
+              eid,
+              vendor_id: vendor,
               device_id: device,
               public_key: key.publicB64,
               ts,
@@ -143,13 +143,13 @@ Deno.test({
       assertMatch(r.body, { ok: false, code: "WALLET_DISABLED" });
       const r2 = await wallet("tok-payer-1", "GET", "/wallet");
       assertEquals(r2.status, 200, "beta user sees the wallet");
-      assertMatch(r2.body, { ok: true, wallet_id: null, purses: [] });
+      assertMatch(r2.body, { ok: true, wallet_id: null, balance: 0, lots: [] });
     });
 
     let A: Payer;
     await t.step("top-up via dummy create + complete (and complete again is idempotent)", async () => {
       A = await newPayer(1);
-      const c = await wallet(A.token, "POST", "/wallet/topups", { eid: EID, amount: 1000 });
+      const c = await wallet(A.token, "POST", "/wallet/topups", { amount: 1000 });
       assertMatch(c.body, { ok: true, gateway: "dummy" });
       const order = (c.body.checkout as { order_id: string }).order_id;
       assert(order.startsWith("dummy_order_"));
@@ -160,7 +160,7 @@ Deno.test({
       const other = await wallet("tok-payer-2", "POST", `/wallet/topups/${c.body.topup_id}/complete`);
       assertEquals(other.status, 404, "another user cannot complete it");
       assertEquals(await balance(A), 1000);
-      const tooSmall = await wallet(A.token, "POST", "/wallet/topups", { eid: EID, amount: 99 });
+      const tooSmall = await wallet(A.token, "POST", "/wallet/topups", { amount: 99 });
       assertEquals(tooSmall.status, 409);
       assertMatch(tooSmall.body, { code: "TOPUP_INVALID" });
     });
@@ -175,8 +175,8 @@ Deno.test({
       paidId = r.body.payment_id as string;
       assertEquals(await balance(A), 550);
       const w = await wallet(A.token, "GET", "/wallet");
-      const purse = (w.body.purses as { eid: number; balance: number }[]).find((x) => x.eid === EID);
-      assertEquals(purse?.balance, 550);
+      assertEquals(w.body.balance, 550);
+      assert(!("purses" in w.body), "no purses in the universal wallet");
       const hist = w.body.history as Record<string, unknown>[];
       const row = hist.find((h) => h.type === "payment" && h.id === paidId);
       assert(row, "history shows the payment");
@@ -321,7 +321,7 @@ Deno.test({
 
     await t.step("top-up via webhook: bad HMAC 401, good HMAC credits, replay idempotent", async () => {
       const G = await newPayer(7);
-      const c = await wallet(G.token, "POST", "/wallet/topups", { eid: EID, amount: 800 });
+      const c = await wallet(G.token, "POST", "/wallet/topups", { amount: 800 });
       const orderId = (c.body.checkout as { order_id: string }).order_id;
       const evt = rawBody({ event: "payment.captured", order_id: orderId, payment_id: "gw_pay_777", amount: 800 });
       const hook = async (sig: string) =>
@@ -362,6 +362,39 @@ Deno.test({
     });
 
     // ---- CONTRACT section 6 and the edge review --------------------------------------------------
+
+    await t.step("pay at two events from one load (eid 0 and the till's own eid; another event's eid -> WRONG_EVENT)", async () => {
+      await sql(`insert into wallet.events (event_ref, name, starts_at, ends_at)
+                 values ('evt-edge-two', 'EDGE TWO', now() - interval '1 hour', now() + interval '6 hours')`);
+      const EID2 = Number(await sql("select eid from wallet.events where event_ref = 'evt-edge-two'"));
+      const BAR2 = "0e000000-0000-4000-8000-0000000000b3";
+      await sql(`insert into wallet.vendors (id, eid, organizer_id, name)
+                 values (:'v'::uuid, :'e'::int, '0e000000-0000-4000-8000-00000000000a', 'Edge Bar Two')`, { v: BAR2, e: String(EID2) });
+      await sql(`insert into wallet.staff (user_id, eid, role, organizer_id, vendor_id)
+                 values (:'u'::uuid, :'e'::int, 'organizer', '0e000000-0000-4000-8000-00000000000a', null)`, { u: ORGANIZER, e: String(EID2) });
+      const TE2 = await registerTill("tok-organizer", ORGANIZER, "edge-till-event2", EID2, BAR2);
+      const P = await newPayer(13, 1000); // one load, no event chosen
+      // Event 1 till, signed eid = its own event.
+      let r = await redeemOf(T1, await P.key.qr({ eid: EID, wid: P.wid, kid: P.kid, ctr: ++P.ctr, amt: 300, ts: nowS() - 2 }), 300, "two-ev-1");
+      assertMatch(r.body, { ok: true, status: "APPROVED", balance: 700 });
+      // Event 2 till, signed eid 0 (any event).
+      r = await redeemOf(TE2, await P.key.qr({ eid: 0, wid: P.wid, kid: P.kid, ctr: ++P.ctr, amt: 200, ts: nowS() - 2 }), 200, "two-ev-2");
+      assertMatch(r.body, { ok: true, status: "APPROVED", balance: 500 });
+      // Eid 0 at the event 1 till as well.
+      r = await redeemOf(T1, await P.key.qr({ eid: 0, wid: P.wid, kid: P.kid, ctr: ++P.ctr, amt: 100, ts: nowS() - 2 }), 100, "two-ev-3");
+      assertMatch(r.body, { ok: true, status: "APPROVED", balance: 400 });
+      // Event 1's eid at the event 2 till: WRONG_EVENT, nothing debited.
+      expectDeclined(
+        await redeemOf(TE2, await P.key.qr({ eid: EID, wid: P.wid, kid: P.kid, ctr: ++P.ctr, amt: 50, ts: nowS() - 2 }), 50, "two-ev-4"),
+        "WRONG_EVENT",
+      );
+      // Not enough tokens still declines at a till.
+      expectDeclined(
+        await redeemOf(TE2, await P.key.qr({ eid: 0, wid: P.wid, kid: P.kid, ctr: ++P.ctr, amt: 900, ts: nowS() - 2 }), 900, "two-ev-5"),
+        "INSUFFICIENT_BALANCE",
+      );
+      assertEquals(await balance(P), 400);
+    });
 
     await t.step("signed eid beyond int4: 200 DECLINED WRONG_EVENT (not 500), recorded in decline_log", async () => {
       const before = await balance(A);
@@ -541,7 +574,7 @@ Deno.test({
                     group by t.id having count(e.id) < 2 or coalesce(sum(e.amount), 0) <> 0) x`),
         "0",
       );
-      assertEquals(await sql("select count(*) from wallet.purses where balance < 0"), "0");
+      assertEquals(await sql("select count(*) from wallet.lots where remaining < 0"), "0");
       assert(logLines.length > 50, "handlers logged");
       for (const l of logLines) assert(!l.includes("RVR1:"), `QR in log: ${l}`);
     });

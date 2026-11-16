@@ -20,7 +20,6 @@ import {
   ok,
   omit,
   parseJsonObject,
-  PG_INT_MAX,
   readBody,
   requireInt,
   requireUuid,
@@ -71,20 +70,19 @@ const routes: Route<Ctx>[] = [
   route("POST", "/wallet/topups", async ({ deps, user, body }) => {
     const gw = requireGateway(deps);
     const b = parseJsonObject(body);
-    const eid = requireInt(b.eid, "eid", 1, PG_INT_MAX);
+    // Tokens are universal: a legacy `eid` in the body is ignored and never sent to SQL.
     const amount = requireInt(b.amount, "amount", 1, Number.MAX_SAFE_INTEGER);
     const order = await gw.createOrder(crypto.randomUUID(), amount);
     const r = expectOk(
       "create_topup",
       await deps.db.rpc("create_topup", {
         p_user: user.id,
-        p_eid: eid,
         p_amount: amount,
         p_gateway: order.gateway,
         p_gateway_order_id: order.orderId,
       }),
     );
-    log("info", "topup_created", { topup_id: String(r.topup_id), eid, amount });
+    log("info", "topup_created", { topup_id: String(r.topup_id), amount });
     return ok({ topup_id: r.topup_id, gateway: order.gateway, checkout: order.checkout });
   }),
 

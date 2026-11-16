@@ -14,6 +14,11 @@ export const SETUP_FILES = [
   "tests/sql/bootstrap.sql",
   "migrations/202611050001_wallet_core.sql",
   "migrations/202611050002_wallet_functions.sql",
+  // Same numeric order as supabase/tests/sql/run.sh (UPS).
+  "migrations/202611170001_universal_tokens.sql",
+  "migrations/202611170002_universal_tokens_functions.sql",
+  "migrations/202611170003_token_checkout.sql",
+  "migrations/202611170004_lot_expiry_cron.sql",
   "functions/_shared/testing/seed.sql",
 ];
 
