@@ -88,9 +88,10 @@ end;
 $$;
 
 -- Draws p_amount from the wallet's open, unexpired lots, soonest expiry first, recording one negative
--- lot_spends row (p_kind, p_ref) per lot touched. Raises INSUFFICIENT_FUNDS (SQLSTATE RVR02, detail =
--- wallet_private.err(...)) and writes nothing when the lots do not cover p_amount. The caller holds the
--- wallet row FOR SHARE and posts the ledger txn. Returns the spendable balance after the draw.
+-- lot_spends row (p_kind, p_ref) per lot touched. The lots are locked FOR UPDATE in spend order as they
+-- are read (one pass). Raises INSUFFICIENT_FUNDS (SQLSTATE RVR02, detail = wallet_private.err(...)) when
+-- they do not cover p_amount; the raise undoes this call's writes (callers catch it in a subtransaction).
+-- The caller holds the wallet row FOR SHARE and posts the ledger txn. Returns the spendable balance after.
 create function wallet_private.consume_lots(p_wallet uuid, p_amount bigint, p_kind text, p_ref uuid)
 returns bigint
 language plpgsql
@@ -98,24 +99,12 @@ security definer
 set search_path = ''
 as $$
 declare
-    v_avail bigint;
-    v_left  bigint := p_amount;
-    v_take  bigint;
-    r       record;
+    v_left bigint := p_amount;
+    v_take bigint;
+    r      record;
 begin
     if p_wallet is null or p_amount is null or p_amount <= 0 or p_kind is null then
         raise exception 'consume_lots: bad arguments (wallet %, amount %, kind %)', p_wallet, p_amount, p_kind;
-    end if;
-
-    select coalesce(sum(x.remaining), 0)::bigint into v_avail
-      from (select l.remaining
-              from wallet.lots l
-             where l.wallet_id = p_wallet and l.status = 'open' and l.remaining > 0 and l.expires_at > now()
-             order by l.expires_at, l.created_at, l.id
-               for update of l) x;
-    if v_avail < p_amount then
-        raise exception using errcode = 'RVR02', message = 'INSUFFICIENT_FUNDS',
-                              detail = wallet_private.err('INSUFFICIENT_FUNDS')::text;
     end if;
 
     for r in
@@ -123,6 +112,7 @@ begin
           from wallet.lots l
          where l.wallet_id = p_wallet and l.status = 'open' and l.remaining > 0 and l.expires_at > now()
          order by l.expires_at, l.created_at, l.id
+           for update of l
     loop
         v_take := least(r.remaining, v_left);
         update wallet.lots l set remaining = l.remaining - v_take where l.id = r.id;
@@ -131,6 +121,10 @@ begin
         exit when v_left = 0;
     end loop;
 
+    if v_left > 0 then
+        raise exception using errcode = 'RVR02', message = 'INSUFFICIENT_FUNDS',
+                              detail = wallet_private.err('INSUFFICIENT_FUNDS')::text;
+    end if;
     return wallet_private.lot_balance(p_wallet);
 end;
 $$;
@@ -248,12 +242,19 @@ begin
           join wallet.vendors v on v.id = p.vendor_id
          where p.wallet_id = r_wallet.id
         union all
+        -- lot expiries: forfeit txns reference the lot (ledger_txns_ref_idx + lots_wallet_status_expiry_idx)
+        select 'expired', x.id, null, -le.amount, x.created_at, null, null, null, null
+          from wallet.ledger_txns x
+          join wallet.ledger_entries le on le.txn_id = x.id and le.account_type = 'purse'
+         where x.kind = 'forfeit'
+           and x.ref_id in (select l.id from wallet.lots l where l.wallet_id = r_wallet.id)
+        union all
+        -- legacy per-event forfeits (close_event / top-up after close): ref = the wallet id
         select 'expired', x.id, null, -le.amount, x.created_at, e.name, null, null, null
           from wallet.ledger_txns x
           join wallet.ledger_entries le on le.txn_id = x.id and le.account_type = 'purse'
           left join wallet.events e on e.eid = x.eid
-         where x.kind = 'forfeit'
-           and (le.account_id = r_wallet.id::text or le.account_id like r_wallet.id::text || ':%')
+         where x.kind = 'forfeit' and x.ref_id = r_wallet.id
         union all
         select s.kind, s.ref_id, null, -sum(s.amount)::bigint, min(s.created_at), null, null, null, null
           from wallet.lot_spends s

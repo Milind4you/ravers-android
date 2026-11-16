@@ -305,6 +305,7 @@ declare
     l_old uuid;
     l_soon uuid;
     l_late uuid;
+    e     int;
     j     jsonb;
     x     jsonb;
 begin
@@ -318,6 +319,12 @@ begin
     update wallet.lots set expires_at = now() - interval '1 minute' where id = l_old;
     update wallet.lots set expires_at = now() + interval '10 days' where id = l_soon;
     update wallet.lots set expires_at = now() + interval '80 days' where id = l_late;
+    -- a legacy per-event forfeit (as the pre-universal close_event left it): ref = wallet id, event named
+    e := tst.mk_event('t13-shape');
+    perform tst.legacy_purse(payer, e, 150);
+    perform wallet_private.ledger_post('forfeit', wid, e, 'purse', wallet_private.purse_account(wid, e),
+                                       'forfeited_revenue', 'ravers', 150);
+    update wallet.purses set forfeited = 150, balance = 0, status = 'closed' where wallet_id = wid and eid = e;
 
     j := public.wallet_svc_get_wallet(payer);
     perform tst.ok(j, 'get_wallet');
@@ -332,10 +339,17 @@ begin
     perform tst.eq(j->'lots'->0, jsonb_build_object('id', l_soon, 'amount', 500, 'remaining', 500,
                                                     'expires_at', (select expires_at from wallet.lots where id = l_soon)),
                    'lot shape, soonest first');
-    select h into x from jsonb_array_elements(j->'history') h where h->>'type' = 'expired';
+    select h into x from jsonb_array_elements(j->'history') h where h->>'type' = 'expired' and (h->>'amount')::bigint = 100;
     perform tst.eq((x->>'amount')::bigint, 100::bigint, 'history has an expired row');
     perform tst.eq(x->'eid', null::jsonb, 'expired row has no eid');
-    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') h where h->>'type' = 'topup'), 3::bigint, 'three topup rows');
+    perform tst.eq(x ? 'label', false, 'lot expiry row has no label');
+    perform tst.eq((x->>'id')::uuid, (select id from wallet.ledger_txns where kind = 'forfeit' and ref_id = l_old), 'expired row id = forfeit txn');
+    select h into x from jsonb_array_elements(j->'history') h where h->>'type' = 'expired' and (h->>'amount')::bigint = 150;
+    perform tst.eq(x->>'label', 'T13-SHAPE', 'legacy forfeit row: expired, labelled with the event');
+    perform tst.eq(x->'eid', null::jsonb, 'legacy forfeit row has no eid');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') h where h->>'type' = 'expired'), 2::bigint,
+                   'exactly the two expiry rows (other wallets'' forfeits excluded)');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'history') h where h->>'type' = 'topup'), 4::bigint, 'four topup rows');
     perform tst.eq((select count(*) from jsonb_array_elements(j->'history') h
                      where h->>'type' not in ('topup', 'payment', 'reversal', 'expired', 'order', 'ticket')), 0::bigint,
                    'only known history types');
