@@ -25,6 +25,7 @@ import io.github.jan.supabase.postgrest.query.Order as SortOrder
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 
 interface CommerceServicing {
@@ -51,6 +52,19 @@ interface TokenSpending {
     suspend fun spendTokensForTicket(ticketId: String): WalletResult<SpendResult>
 }
 
+/**
+ * The signed-in user's wallet role from `public.wallet_role()` ('admin' | 'user'), called as that user.
+ * The app only shows admin UI for 'admin'; the server re-checks on every admin call.
+ */
+interface WalletRoles {
+    suspend fun walletRole(): WalletResult<String>
+
+    /** No role source: every caller is a user (tests, and stores built without one). */
+    object None : WalletRoles {
+        override suspend fun walletRole(): WalletResult<String> = WalletResult.Approved("user")
+    }
+}
+
 class CommerceException(message: String) : Exception(message) {
     companion object {
         const val CONNECT_FAILED = "Couldn't connect. Check your internet connection and try again."
@@ -65,7 +79,7 @@ class CommerceException(message: String) : Exception(message) {
  * Stores purchase requests; only a trusted payment backend can mark them paid.
  * Card numbers, expiry dates and UPI addresses are never sent to these tables.
  */
-class CommerceService(private val expectedUserID: String? = null) : CommerceServicing, TokenSpending {
+class CommerceService(private val expectedUserID: String? = null) : CommerceServicing, TokenSpending, WalletRoles {
 
     private suspend fun authenticatedClient(): Pair<SupabaseClient, String> {
         val client = SupabaseProvider.client()
@@ -194,10 +208,21 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
     override suspend fun spendTokensForTicket(ticketId: String): WalletResult<SpendResult> =
         spend("spend_tokens_for_ticket", SpendTicketRequest(ticketId))
 
-    private suspend inline fun <reified P : Any> spend(function: String, params: P): WalletResult<SpendResult> = try {
+    override suspend fun walletRole(): WalletResult<String> = rpcResult {
+        val (client, _) = authenticatedClient()
+        val body = client.postgrest.rpc("wallet_role").data
+        WalletJson.parseToJsonElement(body).jsonPrimitive.content
+    }
+
+    private suspend inline fun <reified P : Any> spend(function: String, params: P): WalletResult<SpendResult> = rpcResult {
         val (client, _) = authenticatedClient()
         val body = client.postgrest.rpc(function, params).data
-        WalletResult.Approved(WalletJson.decodeFromString(SpendResult.serializer(), body))
+        WalletJson.decodeFromString(SpendResult.serializer(), body)
+    }
+
+    /** Runs a wallet RPC: transport and auth problems become [WalletResult.Failure]. */
+    private suspend inline fun <T> rpcResult(call: () -> T): WalletResult<T> = try {
+        WalletResult.Approved(call())
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: CommerceException) {

@@ -1,0 +1,157 @@
+package com.ravers.app.wallet
+
+import com.ravers.app.core.wallet.AdminReceiveResponse
+import com.ravers.app.core.wallet.FailureKind
+import com.ravers.app.core.wallet.HistoryItem
+import com.ravers.app.core.wallet.PendingPayment
+import com.ravers.app.core.wallet.PendingReconciler
+import com.ravers.app.core.wallet.ServerClock
+import com.ravers.app.core.wallet.WalletLocalState
+import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.features.wallet.ReceiveResult
+import com.ravers.app.features.wallet.WalletMessages
+import com.ravers.app.features.wallet.WalletStore
+import com.ravers.app.features.wallet.receiveAmountProblem
+import com.ravers.app.features.wallet.receiveOrderId
+import com.ravers.app.features.wallet.showReceiveTokens
+import com.ravers.app.services.WalletRoles
+import com.ravers.app.walletcore.FakeClockSources
+import com.ravers.app.walletcore.FakeKv
+import com.ravers.app.walletcore.FakeWalletService
+import com.ravers.app.walletcore.SoftwarePayerKey
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.coroutines.EmptyCoroutineContext
+
+/** Admin Receive Tokens (Task 9): amount checks, the Profile row rule, role loading and decline copy. */
+class AdminReceiveTest {
+    private class FakeRoles(var reply: WalletResult<String> = WalletResult.Approved("admin")) : WalletRoles {
+        var calls = 0
+        override suspend fun walletRole(): WalletResult<String> { calls++; return reply }
+    }
+
+    private val service = FakeWalletService()
+    private val roles = FakeRoles()
+    private fun store(): WalletStore {
+        val kv = FakeKv()
+        return WalletStore(
+            "8C1D2E3F-4A5B-4C6D-8E7F-901A2B3C4D5E", service, SoftwarePayerKey(), WalletLocalState(kv),
+            ServerClock(kv, FakeClockSources(), prefix = "wallet.clock"), io = EmptyCoroutineContext, roles = roles,
+        )
+    }
+
+    // -- amount ------------------------------------------------------------------------------------
+
+    @Test fun amountProblems() {
+        assertEquals("Enter an amount", receiveAmountProblem("", 5_000))
+        assertEquals("Enter an amount", receiveAmountProblem("0", 5_000))
+        assertEquals("Enter an amount", receiveAmountProblem("abc", 5_000))
+        assertEquals("Up to 5,000 tokens at a time", receiveAmountProblem("6000", 5_000))
+        assertEquals("Up to 5,000 tokens at a time", receiveAmountProblem("99999999999999999999", 5_000))
+        assertNull(receiveAmountProblem("300", 5_000))
+        assertNull(receiveAmountProblem("5000", 5_000))
+    }
+
+    // -- Profile row --------------------------------------------------------------------------------
+
+    @Test fun receiveRowOnlyForAdminsWithTheWalletVisible() {
+        assertTrue(showReceiveTokens(isAdmin = true, walletVisible = true))
+        assertFalse(showReceiveTokens(isAdmin = false, walletVisible = true))
+        assertFalse(showReceiveTokens(isAdmin = true, walletVisible = false))
+        assertFalse(showReceiveTokens(isAdmin = false, walletVisible = false))
+    }
+
+    // -- copy ---------------------------------------------------------------------------------------
+
+    @Test fun declineCopy() {
+        assertEquals("This code was already used", WalletMessages.forCode("CODE_USED"))
+        assertEquals("Only RAVERS.IN admins can receive tokens.", WalletMessages.forCode("NOT_ADMIN"))
+        assertEquals("Code expired — ask for a new one", WalletMessages.forCode("EXPIRED"))
+        assertEquals("Not a valid RAVERS code", WalletMessages.forCode("BAD_SIGNATURE"))
+        assertEquals("Not enough Rave Tokens.", WalletMessages.forCode("INSUFFICIENT_FUNDS"))
+        // the payer's wallet, not the admin's
+        assertEquals("This wallet is blocked.", WalletMessages.forReceiveCode("WALLET_FROZEN"))
+        assertEquals("This code was already used", WalletMessages.forReceiveCode("CODE_USED"))
+    }
+
+    // -- role ---------------------------------------------------------------------------------------
+
+    @Test fun isAdminComesFromWalletRoleOnLoad() = runBlocking {
+        val s = store()
+        assertFalse("false until loaded", s.isAdmin)
+        s.load()
+        assertTrue(s.isAdmin)
+        assertEquals(1, roles.calls)
+        roles.reply = WalletResult.Approved("user")
+        s.load()
+        assertFalse(s.isAdmin)
+        roles.reply = WalletResult.Approved("admin")
+        s.load()
+        roles.reply = WalletResult.Failure(FailureKind.Network)
+        s.load()
+        assertFalse("false on error", s.isAdmin)
+    }
+
+    @Test fun signOutResetsIsAdmin() = runBlocking {
+        val s = store()
+        s.load()
+        assertTrue(s.isAdmin)
+        s.signedOut()
+        assertFalse(s.isAdmin)
+    }
+
+    // -- receive ------------------------------------------------------------------------------------
+
+    @Test fun receiveApproved() = runBlocking {
+        val s = store()
+        s.load()
+        service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", receiptId = "r-1", amount = 300))
+        assertEquals(ReceiveResult.Approved(300), s.receive("RVR1:qr", 300))
+        val (qr, amount, orderId) = service.received.single()
+        assertEquals("RVR1:qr", qr)
+        assertEquals(300L, amount)
+        assertEquals(receiveOrderId("RVR1:qr"), orderId)
+        assertTrue(orderId, Regex("^[A-Za-z0-9_-]{1,64}$").matches(orderId))
+        assertFalse(s.isWorking)
+    }
+
+    @Test fun sameQrSameOrderIdSoARetryReplays() {
+        assertEquals(receiveOrderId("RVR1:a"), receiveOrderId("RVR1:a"))
+        assertTrue(receiveOrderId("RVR1:a") != receiveOrderId("RVR1:b"))
+    }
+
+    @Test fun receiveDeclines() = runBlocking {
+        val s = store()
+        s.load()
+        service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "DECLINED", code = "CODE_USED", message = "This code was already used"))
+        assertEquals(ReceiveResult.Declined("This code was already used"), s.receive("RVR1:qr", 300))
+        service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "DECLINED", code = "WALLET_FROZEN"))
+        assertEquals(ReceiveResult.Declined("This wallet is blocked."), s.receive("RVR1:qr", 300))
+        service.receiveReply = WalletResult.Failure(FailureKind.Network)
+        assertEquals(ReceiveResult.Declined(WalletMessages.NETWORK), s.receive("RVR1:qr", 300))
+        // the server says this account is not an admin (revoked meanwhile): the row goes away
+        service.receiveReply = WalletResult.Declined("NOT_ADMIN", "Only RAVERS.IN admins can receive tokens.", 403)
+        assertEquals(ReceiveResult.Declined("Only RAVERS.IN admins can receive tokens."), s.receive("RVR1:qr", 300))
+        assertFalse(s.isAdmin)
+    }
+
+    @Test fun receiveRefusesABadAmountWithoutACall() = runBlocking {
+        val s = store()
+        assertEquals(ReceiveResult.Declined("Enter an amount"), s.receive("RVR1:qr", 0))
+        assertTrue(service.received.isEmpty())
+    }
+
+    // -- payer side -----------------------------------------------------------------------------------
+
+    @Test fun anAdminReceiptSettlesThePayersPendingQr() {
+        val pending = listOf(PendingPayment(kid = 7, ctr = 3, amount = 300, ts = 1_000))
+        val history = listOf(HistoryItem(type = "admin_receipt", id = "r-1", amount = 300, at = "2026-11-16T12:00:00Z", label = "Paid to RAVERS.IN", kid = 7, ctr = 3))
+        val (keep, removed) = PendingReconciler.reconcile(pending, history, serverNowSeconds = 1_010)
+        assertTrue(keep.isEmpty())
+        assertEquals(pending, removed)
+    }
+}

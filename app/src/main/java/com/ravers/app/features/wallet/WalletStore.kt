@@ -6,6 +6,8 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.ravers.app.core.wallet.AdminReceipt
+import com.ravers.app.core.wallet.AdminReceiveRequest
 import com.ravers.app.core.wallet.AndroidClockSources
 import com.ravers.app.core.wallet.DeviceKeyManager
 import com.ravers.app.core.wallet.FailureKind
@@ -28,8 +30,10 @@ import com.ravers.app.core.wallet.WalletKeyInvalidatedException
 import com.ravers.app.core.wallet.WalletLocalState
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.core.wallet.WalletSnapshot
+import com.ravers.app.features.till.TillMessages
 import com.ravers.app.services.CommerceService
 import com.ravers.app.services.TokenSpending
+import com.ravers.app.services.WalletRoles
 import com.ravers.app.services.WalletService
 import com.ravers.app.services.WalletServicing
 import com.ravers.app.services.walletLog
@@ -158,6 +162,12 @@ class PaymentQr internal constructor(
     }
 }
 
+/** Outcome of an admin Receive Tokens scan. */
+sealed interface ReceiveResult {
+    data class Approved(val amount: Long, val replay: Boolean = false) : ReceiveResult
+    data class Declined(val message: String) : ReceiveResult
+}
+
 sealed interface PaymentSigningResult {
     data class Signed(val qr: PaymentQr) : PaymentSigningResult
     data class Failed(val reason: NotReadyReason?, val message: String) : PaymentSigningResult
@@ -178,6 +188,8 @@ class WalletStore(
     private val wallClockMs: () -> Long = System::currentTimeMillis,
     private val io: CoroutineContext = Dispatchers.IO,
     private val spender: TokenSpending = CommerceService(userID),
+    /** `public.wallet_role()`; [WalletRoles.None] (always a user) unless one is given. */
+    private val roles: WalletRoles = WalletRoles.None,
 ) {
     var snapshot by mutableStateOf(local.cachedWallet)
         private set
@@ -201,6 +213,16 @@ class WalletStore(
     /** The QR currently on screen, if any. */
     var activeQr by mutableStateOf<PaymentQr?>(null)
         private set
+    /**
+     * True when the server says this account is a RAVERS.IN admin (`wallet_role()`), refreshed on every
+     * wallet load; false until then, on any error and after sign-out. Only gates admin UI: the server
+     * re-checks every admin call.
+     */
+    var isAdmin by mutableStateOf(false)
+        private set
+    /** This admin's recent receipts (GET /wallet/admin/receipts), newest first. */
+    var receipts by mutableStateOf<List<AdminReceipt>>(emptyList())
+        private set
 
     private val gate = Mutex()
 
@@ -210,8 +232,11 @@ class WalletStore(
 
     // -- loading ---------------------------------------------------------------------------------
 
-    /** GET /wallet: balances, history, clock sync, pending reconciliation and freeze handling. */
-    suspend fun load(): WalletResult<WalletSnapshot> {
+    /**
+     * GET /wallet: balances, history, clock sync, pending reconciliation and freeze handling, then the
+     * role ([isAdmin]) unless [refreshRole] is false (the pay screen's charge polling).
+     */
+    suspend fun load(refreshRole: Boolean = true): WalletResult<WalletSnapshot> {
         isLoading = true
         try {
             val result = gate.withLock { service.wallet() }
@@ -221,10 +246,25 @@ class WalletStore(
                 is WalletResult.Failure -> loadError = WalletMessages.forFailure(result.kind)
             }
             clockSynced = clock.isSynced
+            if (refreshRole) refreshRole()
             return result
         } finally {
             isLoading = false
         }
+    }
+
+    /** `public.wallet_role()`: [isAdmin] is true only for an 'admin' answer. */
+    suspend fun refreshRole() {
+        isAdmin = when (val r = roles.walletRole()) {
+            is WalletResult.Approved -> r.value == "admin"
+            else -> false
+        }
+    }
+
+    /** Sign-out: forget the role (the next account starts as a user until its own load). */
+    fun signedOut() {
+        isAdmin = false
+        receipts = emptyList()
     }
 
     private suspend fun apply(w: WalletSnapshot) {
@@ -537,9 +577,9 @@ class WalletStore(
      * matched exactly by (kid, ctr), or null when not yet charged or the phone is offline.
      */
     suspend fun findCharge(qr: PaymentQr): HistoryItem? {
-        val r = load()
+        val r = load(refreshRole = false)
         if (r !is WalletResult.Approved) return null
-        return r.value.history.firstOrNull { it.type == "payment" && it.kid == qr.kid && it.ctr == qr.ctr }
+        return r.value.history.firstOrNull { it.isQrCharge && it.kid == qr.kid && it.ctr == qr.ctr }
     }
 
     fun dismissQr() {
@@ -576,6 +616,54 @@ class WalletStore(
         }
     }
 
+    // -- admin Receive Tokens ----------------------------------------------------------------------
+
+    /**
+     * Admins only: charges the payer's Pay QR [qr] (scanned, never logged) for [amount] tokens to
+     * RAVERS.IN. The order id comes from the QR itself, so re-scanning the same code after a lost reply
+     * replays the first result instead of reading as used. The admin's own balance never changes.
+     */
+    suspend fun receive(qr: String, amount: Long): ReceiveResult {
+        if (amount <= 0) return ReceiveResult.Declined("Enter an amount")
+        isWorking = true
+        try {
+            val result = service.adminReceive(AdminReceiveRequest(qr = qr, amount = amount, orderId = receiveOrderId(qr)))
+            return when (result) {
+                is WalletResult.Approved -> {
+                    val r = result.value
+                    if (r.status == "APPROVED") {
+                        walletLog("admin receive approved receipt=${r.receiptId} replay=${r.replay}")
+                        ReceiveResult.Approved(r.amount ?: amount, r.replay)
+                    } else {
+                        val code = r.code ?: "BAD_REQUEST"
+                        walletLog("admin receive declined code=$code")
+                        ReceiveResult.Declined(WalletMessages.forReceiveCode(code, r.message))
+                    }
+                }
+                is WalletResult.Declined -> {
+                    if (result.code == "NOT_ADMIN") isAdmin = false
+                    ReceiveResult.Declined(WalletMessages.forReceiveCode(result.code, result.message))
+                }
+                is WalletResult.Failure -> ReceiveResult.Declined(WalletMessages.forFailure(result.kind))
+            }
+        } finally {
+            isWorking = false
+        }
+    }
+
+    /** GET /wallet/admin/receipts into [receipts]. */
+    suspend fun loadReceipts(): WalletResult<List<AdminReceipt>> = when (val r = service.adminReceipts()) {
+        is WalletResult.Approved -> {
+            receipts = r.value.receipts
+            WalletResult.Approved(r.value.receipts)
+        }
+        is WalletResult.Declined -> {
+            if (r.code == "NOT_ADMIN") isAdmin = false
+            r
+        }
+        is WalletResult.Failure -> r
+    }
+
     companion object {
         /** The payer QR always signs eid 0: the till decides which event the payment belongs to. */
         const val PAYER_QR_EID = 0L
@@ -588,6 +676,7 @@ class WalletStore(
                 keys = DeviceKeyManager(context),
                 local = WalletLocalState(kv),
                 clock = ServerClock(kv, AndroidClockSources(context), prefix = "wallet.clock"),
+                roles = CommerceService(userID),
             )
         }
     }
@@ -617,8 +706,18 @@ object WalletMessages {
         "PRICE_MISMATCH" -> "Prices changed. Refresh and try again."
         "INSUFFICIENT_FUNDS", "INSUFFICIENT_BALANCE" -> "Not enough Rave Tokens."
         "FROZEN" -> "Your wallet is blocked. Contact support."
+        "NOT_ADMIN" -> "Only RAVERS.IN admins can receive tokens."
+        // Pay QR declines (admin Receive Tokens): the till's wording.
+        "CODE_USED", "EXPIRED", "AMOUNT_MISMATCH", "BAD_QR", "BAD_SIGNATURE", "WRONG_EVENT", "ORDER_ALREADY_PAID" ->
+            TillMessages.forCode(code)
         "BAD_REQUEST" -> message ?: "Check the details and try again."
         else -> message ?: "Something went wrong ($code)."
+    }
+
+    /** Admin Receive Tokens declines: as [forCode], but a blocked wallet is the payer's, not the admin's. */
+    fun forReceiveCode(code: String, message: String? = null): String = when (code) {
+        "WALLET_FROZEN" -> "This wallet is blocked."
+        else -> forCode(code, message)
     }
 
     fun forReason(reason: NotReadyReason): String = when (reason) {

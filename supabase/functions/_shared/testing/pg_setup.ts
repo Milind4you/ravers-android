@@ -19,6 +19,7 @@ export const SETUP_FILES = [
   "migrations/202611170002_universal_tokens_functions.sql",
   "migrations/202611170003_token_checkout.sql",
   "migrations/202611170004_lot_expiry_cron.sql",
+  "migrations/202611170005_admin_receive_test_tokens.sql",
   "functions/_shared/testing/seed.sql",
 ];
 

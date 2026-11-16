@@ -95,7 +95,8 @@ echo "wallet SQL suite: db=$DB host=$PGHOST:$PGPORT"
 # ---------------------------------------------------------------- setup
 # Up migrations in numeric (= Supabase apply) order; downs run in reverse.
 UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_universal_tokens
-     202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron)
+     202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
+     202611170005_admin_receive_test_tokens)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -107,6 +108,15 @@ run_step "seed: missing owner_email aborts without changes" bash -c '
     out="$("$0" -X -v ON_ERROR_STOP=1 -f "$1" 2>&1)"; echo "$out" | grep -q "pass -v owner_email"' \
     "$PGBIN/psql" "$SUPA/seed/wallet_sandbox.sql"
 must "test helpers" sql -f "$HERE/helpers.sql"
+# The seed turns test tokens on (sandbox project); the suite runs with them off so every new wallet starts
+# empty. 15_admin_test_tokens switches them on where it needs them.
+must "suite: test tokens off (the seed turned them on)" sql -c "
+    do \$\$ begin
+      if (select value from wallet.app_config where key = 'test_tokens_enabled') <> 'true'::jsonb then
+        raise exception 'seed did not turn test tokens on';
+      end if;
+      update wallet.app_config set value = 'false'::jsonb where key = 'test_tokens_enabled';
+    end \$\$"
 
 # ---------------------------------------------------------------- SQL tests
 shopt -s nullglob
@@ -135,6 +145,21 @@ done < <(printf '%s\n' "$out")
 if [ "$conc_status" -ne 0 ]; then fail "concurrency.sh exited with $conc_status" "$out"; fi
 
 run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()'
+
+# ---------------------------------------------------------------- down refuses admin receipts / test tokens
+# 202611170005's guard must raise (15_admin_test_tokens made receipts and test grants); rolled back.
+out="$("${PSQL[@]}" -1 -f "$MIG/202611170005_admin_receive_test_tokens.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: admin receipts or test tokens exist'; then
+    pass "down: 202611170005 refuses admin receipts / test tokens (rolled back)"
+else
+    fail "down: 202611170005 refuses admin receipts / test tokens (rolled back)" "$out"
+fi
+run_step "refused 0005 down left admin_receive in place" sql -c "
+    do \$\$ begin
+      if to_regprocedure('wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)') is null then
+        raise exception 'rolled back too little';
+      end if;
+    end \$\$"
 
 # ---------------------------------------------------------------- down refuses token-paid orders / tickets
 # 202611170003's guard must raise (14_token_checkout paid orders and tickets with tokens); rolled back.
@@ -188,8 +213,32 @@ must "rev: legacy per-event balance (old functions)" sql -c "
         raise exception 'legacy top-up failed';
       end if;
     end \$\$"
+# What 202611170005 replaces, so its down can be checked to put back exactly the previous versions.
+snapshot_0005() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid in ('wallet_private.ensure_wallet(uuid)'::regprocedure, 'wallet_private.get_wallet(uuid)'::regprocedure,
+                       'wallet_private.expire_lots(uuid)'::regprocedure, 'wallet_private.settlement(uuid, int)'::regprocedure,
+                       'wallet_private.redeem(uuid, uuid, bigint, bigint, uuid, int, bigint, text, bigint)'::regprocedure,
+                       'wallet_private.reverse_payment(uuid, uuid, uuid, text, text)'::regprocedure,
+                       'wallet_private.charge_tokens(uuid, bigint, text, uuid, text)'::regprocedure)
+      union all
+      select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+       where conrelid in ('wallet.ledger_txns'::regclass, 'wallet.ledger_entries'::regclass, 'wallet.lot_spends'::regclass,
+                          'wallet.lots'::regclass)
+      union all
+      select 'column ' || table_name || '.' || column_name from information_schema.columns
+       where table_schema = 'wallet' and table_name = 'lots'
+      union all
+      select 'config ' || key || '=' || value::text from wallet.app_config
+      order by 1"
+}
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
-         202611170004_lot_expiry_cron; do
+         202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens; do
+    if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
+        snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
+    fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
 run_step "rev: legacy balance now a lot, no drift" sql -c "
@@ -201,6 +250,14 @@ run_step "rev: legacy balance now a lot, no drift" sql -c "
 for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
     m="${UPS[$i]}"
     run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
+        snapshot_0005 > "$WORK/after_0005_down.txt" || fail "snapshot after 0005 down"
+        if diff -u "$WORK/before_0005.txt" "$WORK/after_0005_down.txt" > "$WORK/diff_0005.txt"; then
+            pass "down: 202611170005 restores the replaced functions, checks and config exactly"
+        else
+            fail "down: 202611170005 restores the replaced functions, checks and config exactly" "$(cat "$WORK/diff_0005.txt")"
+        fi
+    fi
     if [ "$m" = 202611170001_universal_tokens ]; then
         run_step "down: lot balance back in its per-event purse" sql -c "
             do \$\$ begin
@@ -237,7 +294,10 @@ for m in "${UPS[@]}"; do run_step "re-apply up: $m" sql -f "$MIG/$m.sql"; done
 run_step "re-applied schema works" sql -c "
     do \$\$ begin
       if (public.wallet_svc_open_events()->>'ok') <> 'true' then raise exception 'open_events failed'; end if;
-      if (select count(*) from wallet.app_config) <> 11 then raise exception 'app_config not seeded'; end if;
+      if (select count(*) from wallet.app_config) <> 13 then raise exception 'app_config not seeded'; end if;
+      if (select value from wallet.app_config where key = 'test_tokens_enabled') <> 'false'::jsonb then
+        raise exception 'test tokens on after a plain migration';
+      end if;
       if wallet_private.expire_lots() <> 0 then raise exception 'expire_lots on an empty schema'; end if;
     end \$\$"
 

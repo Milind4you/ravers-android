@@ -4,7 +4,7 @@ Three Supabase Edge Functions (Deno 2) implement `docs/wallet/CONTRACT.md` secti
 
 | function | auth | routes |
 |---|---|---|
-| `wallet` | user JWT + wallet flag | `POST /wallet/keys`, `GET /wallet`, `GET /wallet/events`, `POST /wallet/topups`, `POST /wallet/topups/{id}/complete` |
+| `wallet` | user JWT + wallet flag | `POST /wallet/keys`, `GET /wallet`, `GET /wallet/events`, `POST /wallet/topups`, `POST /wallet/topups/{id}/complete`; admin only (403 `NOT_ADMIN` otherwise): `POST /wallet/admin/receive`, `GET /wallet/admin/receipts` |
 | `till` | user JWT + wallet flag + till signature (not on register) | `POST /tills/register`, `GET /tills/sync`, `POST /payments/redeem`, `GET /tills/payments?limit=`, `POST /payments/{id}/refund`, `POST /wallets/{id}/freeze`, `POST /wallets/{id}/unfreeze`, `GET /events/{eid}/settlement`, `POST /events/{eid}/close` |
 | `gateway-webhook` | HMAC (`x-gateway-signature`), **no JWT** | `POST /` |
 
@@ -47,6 +47,7 @@ In production, `db.rpc(name, args)` calls `public.wallet_svc_<name>` through the
   - 503 (code INTERNAL) when the gateway isn't configured.
 
   SQL and stack text is logged server-side only.
+- **`POST /wallet/admin/receive`** `{qr, amount, order_id}` (admin Receive Tokens, no party) answers 200 `{ok:true,status:'APPROVED'|'DECLINED',...,message}` like redeem: decode (BAD_QR), `key_for_verify` (WALLET_FROZEN), signature (BAD_SIGNATURE), `eid` must be 0 (WRONG_EVENT), key/wallet state (WALLET_FROZEN), QR window (EXPIRED), `amt = amount` (AMOUNT_MISMATCH), then `wallet_svc_admin_receive` (CODE_USED, ORDER_ALREADY_PAID, INSUFFICIENT_FUNDS, ...). Non-admins get 403 `NOT_ADMIN` before any QR work. Till redeems and admin receives share one (kid, ctr) space. The payer's balance is not returned.
 - **`POST /payments/redeem`** answers 200 `{ok:true,status:'APPROVED'|'DECLINED',...,message}` for every business outcome, including BAD_QR. Non-200 means auth failed or the request was malformed: missing `qr`, a bad `order_total` or a bad `order_id`.
   - **Pipeline:**
     1. `decodeQr` (BAD_QR);

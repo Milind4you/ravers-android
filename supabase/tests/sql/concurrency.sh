@@ -261,6 +261,38 @@ check "(g) no SQL errors" 0 "$(count g 'ERROR')"
 check "(g) no drift, ledger balanced" "" "$("${QV[@]}" -c "select tst.check_ledger()" 2>&1)"
 "${Q[@]}" -c "delete from wallet.catalog_prices where ref = 'conc-race-700'" > /dev/null
 
+# ---------------------------------------------------------------- (h) one QR at tills AND admin receives
+# The same (kid, ctr) taken by 10 tills and 10 admin receives at the same instant: one shared (kid, ctr)
+# space under one per-key lock, so exactly one charge in total, everything else CODE_USED. x3 rounds.
+PAYER_H=000000c0-0000-4000-8000-0000000000f1
+ADMIN_H=0000000f-0000-4000-8000-000000000001
+"${Q[@]}" -c "
+do \$\$ begin
+    perform tst.mk_user('$PAYER_H', 'conc-h@test');
+    perform tst.mk_key('$PAYER_H', 'conc-key-h');
+    perform tst.eq(tst.topup('$PAYER_H', 1000), 1000::bigint, 'payer H topup');
+    perform tst.eq(wallet_private.is_admin('$ADMIN_H'), true, 'seeded owner is admin');
+end \$\$" > "$OUT/h_setup.txt" 2>&1 || bad "(h) setup" "$(cat "$OUT/h_setup.txt")"
+KID_H="$(kid_of "$PAYER_H")"; WID_H="$(wid_of "$PAYER_H")"
+for round in 1 2 3; do
+    GO="$("${QV[@]}" -c "select (clock_timestamp() + interval '2 seconds')::text")"
+    for i in $(seq 1 10); do
+        redeem_bg "$OUT/h_${round}_till_$i.txt" "$(till_of "$i")" "$KID_H" "$((200 + round))" "$WID_H" 100 "conc-h-$round-$i" 0
+        "${QV[@]}" \
+            -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
+            -c "set role service_role" \
+            -c "select public.wallet_svc_admin_receive('$ADMIN_H', $KID_H, $((200 + round)), '$WID_H', 0, 100, 'conc-h-adm-$round-$i', $TS)" \
+            > "$OUT/h_${round}_adm_$i.txt" 2>&1 &
+    done
+    wait
+    check "(h) round $round: exactly 1 APPROVED across tills and admin" 1 "$(cat "$OUT"/h_${round}_*.txt | grep -c '"status": "APPROVED"' || true)"
+    check "(h) round $round: 19 CODE_USED" 19 "$(cat "$OUT"/h_${round}_*.txt | grep -c 'CODE_USED' || true)"
+done
+check "(h) no SQL errors" 0 "$(count h 'ERROR')"
+check "(h) charged once per round (balance 700)" 700 "$(bal_of "$WID_H")"
+check "(h) one charge per (kid, ctr)" "3" "$("${QV[@]}" -c "select (select count(*) from wallet.payments where kid = $KID_H) + (select count(*) from wallet.admin_receipts where kid = $KID_H)")"
+check "(h) no drift, ledger balanced" "" "$("${QV[@]}" -c "select tst.check_ledger()" 2>&1)"
+
 # ---------------------------------------------------------------- commit-time ledger checks
 out="$("${Q[@]}" -c "
 do \$\$

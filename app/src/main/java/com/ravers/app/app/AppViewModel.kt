@@ -106,7 +106,8 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
             persist = { prefs.putJson(WALLET_FLAGS_KEY, WalletFlags.serializer(), it) },
         )
     }
-    val wallet by lazy { WalletStore.create(appContext, userID) }
+    private val walletLazy = lazy { WalletStore.create(appContext, userID) }
+    val wallet: WalletStore by walletLazy
     val till by lazy { TillStore.create(appContext, userID) }
 
     var selectedTab by mutableStateOf(AppTab.Home)
@@ -134,5 +135,9 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
         if (BuildConfig.WALLET_ENABLED) context.deleteSharedPreferences(SharedPrefsWalletKv.fileName(userID))
     }
 
-    fun close() = scope.cancel()
+    fun close() {
+        // Sign-out (or the app going away) forgets the server role; never creates the store just for that.
+        if (walletLazy.isInitialized()) wallet.signedOut()
+        scope.cancel()
+    }
 }

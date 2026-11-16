@@ -5,16 +5,22 @@
 //   GET  /wallet/events
 //   POST /wallet/topups                 {eid, amount}
 //   POST /wallet/topups/{id}/complete   dummy gateway only
+//   POST /wallet/admin/receive          {qr, amount, order_id}  admin only -> 200 APPROVED / DECLINED
+//   GET  /wallet/admin/receipts         admin only: the admin's own receipts, newest 50
+//
+// Admin routes answer 403 NOT_ADMIN unless flags_for(user).is_admin; SQL re-checks. Logs carry only
+// receipt_id / kid / ctr / code, never the QR string.
 
-import { requirePop, requirePublicKey, requireUser, requireWalletEnabled } from "../_shared/auth.ts";
+import { b64decode, requirePop, requirePublicKey, requireUser, requireWalletEnabled } from "../_shared/auth.ts";
 import { byteaArg } from "../_shared/db.ts";
-import { HttpError } from "../_shared/errors.ts";
+import { APPROVED_MESSAGE, type Code, HttpError, isCode, messageFor, REPLAY_MESSAGE } from "../_shared/errors.ts";
 import { gatewayFromEnv, type GatewayAdapter } from "../_shared/gateway.ts";
 import {
   type AuthUser,
   type Deps,
   expectOk,
   guard,
+  json,
   log,
   matchRoute,
   ok,
@@ -27,6 +33,8 @@ import {
   type Route,
   routePath,
 } from "../_shared/http.ts";
+import { decodeQr, QrFormatError, verifyQrSignature } from "../_shared/qr.ts";
+import { qrWindow } from "../_shared/qr_window.ts";
 
 export const FUNCTION_NAME = "wallet";
 
@@ -35,12 +43,114 @@ interface Ctx {
   deps: Deps;
   user: AuthUser;
   body: Uint8Array;
+  /** flags_for(user).is_admin; the SQL admin functions check again. */
+  isAdmin: boolean;
 }
+
+const ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function requireGateway(deps: Deps): GatewayAdapter {
   const gw = gatewayFromEnv(deps.env);
   if (!gw) throw new HttpError("INTERNAL", "Top-ups are not available right now", 503);
   return gw;
+}
+
+function requireAdmin(ctx: Ctx): void {
+  if (!ctx.isAdmin) throw new HttpError("NOT_ADMIN");
+}
+
+function declined(code: Code): Response {
+  return json(200, { ok: true, status: "DECLINED", code, message: messageFor(code) });
+}
+
+/**
+ * Admin Receive Tokens: an admin charges a payer's normal Pay QR (v1, eid 0) for RAVERS.IN. Mirrors the
+ * till's redeem checks; business outcomes are 200.
+ *
+ *   0. caller is an admin                       -> 403 NOT_ADMIN
+ *   1. body: qr, amount (integer >= 1), order_id -> 400
+ *   2. decode                                   -> BAD_QR
+ *   3. key_for_verify(kid), missing             -> WALLET_FROZEN
+ *   4. signature                                -> BAD_SIGNATURE
+ *   5. eid != 0                                 -> WRONG_EVENT
+ *   6. key/wallet not active or wid mismatch    -> WALLET_FROZEN; outside the QR window -> EXPIRED
+ *   7. amt != amount                            -> AMOUNT_MISMATCH
+ *   8. wallet_svc_admin_receive (NOT_ADMIN from SQL -> 403)
+ *
+ * The payer's balance is not returned to the admin.
+ */
+async function adminReceive(ctx: Ctx): Promise<Response> {
+  const { deps, user } = ctx;
+  requireAdmin(ctx);
+  const b = parseJsonObject(ctx.body);
+  if (typeof b.qr !== "string") throw new HttpError("BAD_REQUEST", "qr required");
+  const amount = requireInt(b.amount, "amount", 1, Number.MAX_SAFE_INTEGER);
+  if (typeof b.order_id !== "string" || !ORDER_ID_RE.test(b.order_id)) {
+    throw new HttpError("BAD_REQUEST", "order_id must be 1-64 characters [A-Za-z0-9_-]");
+  }
+  const orderId = b.order_id;
+  const decline = (code: Code, ids: { kid?: number; ctr?: number } = {}) => {
+    log("info", "admin_receive_declined", { ...ids, code });
+    return declined(code);
+  };
+
+  let q;
+  try {
+    q = decodeQr(b.qr);
+  } catch (e) {
+    if (e instanceof QrFormatError) return decline("BAD_QR");
+    throw e;
+  }
+  const ids = { kid: q.kid, ctr: q.ctr };
+
+  const key = await deps.db.rpc("key_for_verify", { p_kid: q.kid });
+  if (key === null || typeof key !== "object" || (key as { ok?: unknown }).ok !== true) {
+    if ((key as { code?: unknown } | null)?.code !== "WALLET_FROZEN") log("error", "key_for_verify_unexpected", ids);
+    return decline("WALLET_FROZEN", ids);
+  }
+  const k = key as Record<string, unknown>;
+  const pub = b64decode(k.public_key_b64);
+  if (!pub || !(await verifyQrSignature(pub, q.signed, q.sig))) return decline("BAD_SIGNATURE", ids);
+
+  if (q.eid !== 0) return decline("WRONG_EVENT", ids);
+
+  const frozen = k.status !== "active" || (k.wallet_status !== undefined && k.wallet_status !== "active") ||
+    typeof k.wallet_id !== "string" || k.wallet_id.toLowerCase() !== q.wid;
+  if (frozen) return decline("WALLET_FROZEN", ids);
+  const { maxAge, maxFuture } = qrWindow(deps.env, k);
+  const nowS = Math.floor(deps.now() / 1000);
+  if (nowS - q.ts > maxAge || q.ts - nowS > maxFuture) return decline("EXPIRED", ids);
+
+  if (q.amt !== amount) return decline("AMOUNT_MISMATCH", ids);
+
+  const r = await deps.db.rpc("admin_receive", {
+    p_admin: user.id,
+    p_kid: q.kid,
+    p_ctr: q.ctr,
+    p_wid: q.wid,
+    p_eid: q.eid,
+    p_amount: amount,
+    p_order_id: orderId,
+    p_signed_ts: q.ts,
+  });
+  const res = (r !== null && typeof r === "object" ? r : {}) as Record<string, unknown>;
+  if (res.ok === true && res.status === "APPROVED") {
+    const replay = res.replay === true;
+    log("info", replay ? "admin_receive_replayed" : "admin_receive_approved", { receipt_id: String(res.receipt_id), ...ids });
+    return ok({
+      status: "APPROVED",
+      receipt_id: res.receipt_id,
+      amount: res.amount,
+      replay,
+      message: replay ? REPLAY_MESSAGE : APPROVED_MESSAGE,
+    });
+  }
+  if (res.ok === false && isCode(res.code)) {
+    if (res.code === "NOT_ADMIN" || res.code === "BAD_REQUEST") throw new HttpError(res.code);
+    return decline(res.code, ids);
+  }
+  log("error", "admin_receive_unexpected_result", ids);
+  throw new HttpError("INTERNAL");
 }
 
 const routes: Route<Ctx>[] = [
@@ -105,6 +215,14 @@ const routes: Route<Ctx>[] = [
     log("info", "topup_completed", { topup_id: topupId, status: String(r.status) });
     return ok({ status: r.status, balance: r.balance });
   }),
+
+  route("POST", "/wallet/admin/receive", (ctx) => adminReceive(ctx)),
+
+  route("GET", "/wallet/admin/receipts", async (ctx) => {
+    requireAdmin(ctx);
+    const r = expectOk("admin_receipts", await ctx.deps.db.rpc("admin_receipts", { p_admin: ctx.user.id }));
+    return ok(omit(r, "ok"));
+  }),
 ];
 
 export function handle(req: Request, deps: Deps): Promise<Response> {
@@ -113,7 +231,7 @@ export function handle(req: Request, deps: Deps): Promise<Response> {
     const { route: r, params } = matchRoute(routes, req.method, path);
     const body = await readBody(req);
     const user = await requireUser(req, deps);
-    await requireWalletEnabled(deps, user.id);
-    return await r.run({ req, deps, user, body }, params);
+    const flags = await requireWalletEnabled(deps, user.id);
+    return await r.run({ req, deps, user, body, isAdmin: flags.is_admin === true }, params);
   });
 }

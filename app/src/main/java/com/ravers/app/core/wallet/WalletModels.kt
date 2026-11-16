@@ -141,7 +141,10 @@ data class HistoryItem(
     val label: String? = null,
     val kid: Long? = null,
     val ctr: Long? = null,
-)
+) {
+    /** A charge of one of this wallet's Pay QRs: at a till ("payment") or by a RAVERS.IN admin ("admin_receipt"). */
+    val isQrCharge: Boolean get() = type == "payment" || type == "admin_receipt"
+}
 
 /** GET /wallet/events (open_events). */
 @Serializable
@@ -183,6 +186,46 @@ data class TopupCompleteResponse(
     val ok: Boolean = true,
     val status: String,
     val balance: Long,
+)
+
+// ---------------------------------------------------------------------------------------------
+// Admin Receive Tokens: POST /wallet/admin/receive, GET /wallet/admin/receipts (admins only)
+// ---------------------------------------------------------------------------------------------
+
+@Serializable
+data class AdminReceiveRequest(
+    val qr: String,
+    val amount: Long,
+    @SerialName("order_id") val orderId: String,
+) {
+    /** Never log the QR string. */
+    override fun toString(): String = "AdminReceiveRequest(amount=$amount, orderId=$orderId)"
+}
+
+/** 200 reply: `status` APPROVED (receipt_id, amount, replay) or DECLINED (code, message). */
+@Serializable
+data class AdminReceiveResponse(
+    val ok: Boolean = true,
+    val status: String,
+    @SerialName("receipt_id") val receiptId: String? = null,
+    val amount: Long? = null,
+    val replay: Boolean = false,
+    val code: String? = null,
+    val message: String? = null,
+)
+
+@Serializable
+data class AdminReceipt(
+    val id: String,
+    val amount: Long,
+    @SerialName("order_id") val orderId: String? = null,
+    @SerialName("accepted_at") val acceptedAt: String,
+)
+
+@Serializable
+data class AdminReceiptsResponse(
+    val ok: Boolean = true,
+    val receipts: List<AdminReceipt> = emptyList(),
 )
 
 // ---------------------------------------------------------------------------------------------

@@ -39,6 +39,13 @@ begin
     perform tst.eq((wallet_private.flags_for(v_owner)->>'wallet_enabled')::boolean, true, 'seed: owner sees wallet');
     perform tst.eq(jsonb_array_length(wallet_private.flags_for(v_owner)->'staff'), 3, 'seed: owner staff flags');
 
+    -- Test tokens: the seed granted the owner exactly once (it ran twice), 10,000 in one is_test lot.
+    perform tst.eq((select count(*) from wallet.test_grants g join wallet.wallets w on w.id = g.wallet_id
+                     where w.user_id = v_owner), 1::bigint, 'seed: owner has one test grant');
+    perform tst.eq((select l.amount from wallet.test_grants g join wallet.wallets w on w.id = g.wallet_id
+                      join wallet.lots l on l.id = g.lot_id where w.user_id = v_owner and l.is_test), 10000::bigint,
+                   'seed: owner test lot 10,000');
+
     -- The seeded events show up for top-up.
     select count(*) into n from jsonb_array_elements(public.wallet_svc_open_events()->'events') x
      where x->>'event_ref' like 'evt-%';

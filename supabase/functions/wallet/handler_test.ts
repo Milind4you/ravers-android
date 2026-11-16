@@ -349,3 +349,140 @@ Deno.test("wallet/topups/{id}/complete: credit_topup declines map", async () => 
     assertMatch(r.body, { ok: false, code });
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// Admin Receive Tokens: POST /wallet/admin/receive, GET /wallet/admin/receipts
+
+const NOW_S = NOW / 1000;
+const KID = 12;
+const RECEIPT = "55555555-5555-4555-8555-555555555555";
+const payerKey = await TestKey.generate();
+const strangerKey = await TestKey.generate();
+
+function adminSetup(handlers: Record<string, (a: Record<string, unknown>) => unknown> = {}, isAdmin = true) {
+  return setup({
+    flags_for: () => ({ wallet_enabled: true, staff: [], is_admin: isAdmin }),
+    key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "active", wallet_status: "active" }),
+    admin_receive: (a) => ({ ok: true, status: "APPROVED", receipt_id: RECEIPT, amount: a.p_amount, balance: 700, replay: false }),
+    admin_receipts: () => ({ ok: true, receipts: [{ id: RECEIPT, amount: 300, order_id: "rcv-1", accepted_at: "2026-11-16T12:00:00+00:00" }] }),
+    ...handlers,
+  });
+}
+
+async function receiveBody(
+  over: Partial<{ eid: number; wid: string; kid: number; ctr: number; amt: number; ts: number }> = {},
+  extra: Record<string, unknown> = {},
+  key = payerKey,
+) {
+  const f = { eid: 0, wid: WID, kid: KID, ctr: 5, amt: 300, ts: NOW_S - 2, ...over };
+  return { qr: await key.qr(f), amount: 300, order_id: "rcv-1", ...extra };
+}
+
+Deno.test("wallet/admin/receive: non-admin -> 403 NOT_ADMIN before any QR work", async () => {
+  const { call, db } = adminSetup({}, false);
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r.status, 403);
+  assertMatch(r.body, { ok: false, code: "NOT_ADMIN", message: "Only RAVERS.IN admins can receive tokens." });
+  assertEquals(db.calls.map((c) => c.name), ["flags_for"]);
+  const g = await call("GET", "/wallet/admin/receipts");
+  assertEquals(g.status, 403);
+  assertMatch(g.body, { ok: false, code: "NOT_ADMIN" });
+  assertEquals(db.called("admin_receipts").length, 0);
+});
+
+Deno.test("wallet/admin/receive: approved passes the decoded QR fields to wallet_svc_admin_receive", async () => {
+  const { call, db } = adminSetup();
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r.status, 200);
+  assertEquals(r.body, { status: "APPROVED", receipt_id: RECEIPT, amount: 300, replay: false, message: "Payment approved", ok: true });
+  assertEquals(db.called("key_for_verify")[0].args, { p_kid: KID });
+  assertEquals(db.called("admin_receive")[0].args, {
+    p_admin: USER,
+    p_kid: KID,
+    p_ctr: 5,
+    p_wid: WID,
+    p_eid: 0,
+    p_amount: 300,
+    p_order_id: "rcv-1",
+    p_signed_ts: NOW_S - 2,
+  });
+  assert(!("balance" in r.body), "the payer's balance is not shown to the admin");
+});
+
+Deno.test("wallet/admin/receive: replay reads 'Already paid'", async () => {
+  const { call } = adminSetup({
+    admin_receive: () => ({ ok: true, status: "APPROVED", receipt_id: RECEIPT, amount: 300, balance: 700, replay: true }),
+  });
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertMatch(r.body, { ok: true, status: "APPROVED", replay: true, message: "Already paid ✓" });
+});
+
+Deno.test("wallet/admin/receive: QR declines (BAD_QR, BAD_SIGNATURE, AMOUNT_MISMATCH, EXPIRED, WRONG_EVENT, WALLET_FROZEN)", async () => {
+  const cases: [string, () => Promise<unknown>, string, Record<string, (a: Record<string, unknown>) => unknown>?][] = [
+    ["garbage", () => Promise.resolve({ qr: "RVR1:nope", amount: 300, order_id: "rcv-1" }), "BAD_QR"],
+    ["signed by another key", () => receiveBody({}, {}, strangerKey), "BAD_SIGNATURE"],
+    ["amt != amount", () => receiveBody({ amt: 299 }), "AMOUNT_MISMATCH"],
+    ["older than the window", () => receiveBody({ ts: NOW_S - 181 }), "EXPIRED"],
+    ["too far ahead", () => receiveBody({ ts: NOW_S + 61 }), "EXPIRED"],
+    ["signed for an event", () => receiveBody({ eid: 4 }), "WRONG_EVENT"],
+    ["unknown kid", () => receiveBody(), "WALLET_FROZEN", { key_for_verify: () => ({ ok: false, code: "WALLET_FROZEN" }) }],
+    ["revoked key", () => receiveBody(), "WALLET_FROZEN", {
+      key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "revoked", wallet_status: "active" }),
+    }],
+    ["wid mismatch", () => receiveBody({ wid: OTHER }), "WALLET_FROZEN"],
+  ];
+  for (const [name, body, code, h] of cases) {
+    const { call, db } = adminSetup(h ?? {});
+    const r = await call("POST", "/wallet/admin/receive", { body: await body() });
+    assertEquals(r.status, 200, name);
+    assertMatch(r.body, { ok: true, status: "DECLINED", code }, name);
+    assert(typeof r.body.message === "string" && (r.body.message as string).length > 0, name);
+    assertEquals(db.called("admin_receive").length, 0, `${name}: nothing charged`);
+  }
+});
+
+Deno.test("wallet/admin/receive: body validation -> 400", async () => {
+  const { call, db } = adminSetup();
+  for (const body of [
+    { amount: 300, order_id: "rcv-1" },
+    { ...(await receiveBody()), amount: 0 },
+    { ...(await receiveBody()), amount: 1.5 },
+    { ...(await receiveBody()), amount: "300" },
+    { ...(await receiveBody()), order_id: "bad order!" },
+    { ...(await receiveBody()), order_id: undefined },
+  ]) {
+    const r = await call("POST", "/wallet/admin/receive", { body });
+    assertEquals(r.status, 400, JSON.stringify(body));
+    assertMatch(r.body, { ok: false, code: "BAD_REQUEST" });
+  }
+  assertEquals(db.called("admin_receive").length, 0);
+});
+
+Deno.test("wallet/admin/receive: SQL declines are 200 DECLINED; SQL NOT_ADMIN is 403", async () => {
+  for (const code of ["CODE_USED", "INSUFFICIENT_FUNDS", "ORDER_ALREADY_PAID", "WALLET_FROZEN", "AMOUNT_MISMATCH", "WRONG_EVENT"]) {
+    const { call } = adminSetup({ admin_receive: () => ({ ok: false, status: "DECLINED", code }) });
+    const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+    assertEquals(r.status, 200, code);
+    assertMatch(r.body, { ok: true, status: "DECLINED", code }, code);
+  }
+  const { call } = adminSetup({ admin_receive: () => ({ ok: false, status: "DECLINED", code: "NOT_ADMIN" }) });
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r.status, 403, "revoked between the flag check and SQL");
+  assertMatch(r.body, { ok: false, code: "NOT_ADMIN" });
+  const bad = adminSetup({ admin_receive: () => ({ ok: false, status: "DECLINED", code: "SOMETHING_NEW" }) });
+  const r2 = await bad.call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r2.status, 500);
+});
+
+Deno.test("wallet/admin/receipts: lists the admin's own receipts", async () => {
+  const { call, db } = adminSetup();
+  const r = await call("GET", "/wallet/admin/receipts");
+  assertEquals(r.status, 200);
+  assertEquals(r.body, {
+    receipts: [{ id: RECEIPT, amount: 300, order_id: "rcv-1", accepted_at: "2026-11-16T12:00:00+00:00" }],
+    ok: true,
+  });
+  assertEquals(db.called("admin_receipts")[0].args, { p_admin: USER });
+  assertEquals((await call("POST", "/wallet/admin/receipts", { body: {} })).status, 405);
+  assertEquals((await call("GET", "/wallet/admin/receive")).status, 405);
+});

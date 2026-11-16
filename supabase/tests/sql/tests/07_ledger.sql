@@ -125,10 +125,12 @@ begin
     perform tst.eq((select coalesce(sum(balance), 0) from wallet.purses)
                    + (select coalesce(sum(remaining), 0) from wallet.lots where status = 'open'),
                    (select coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'purse'), 'purse totals reconcile');
-    -- top-ups in = purses + organizer payable + forfeited + store / ticket revenue
-    perform tst.eq((select -coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'gateway_clearing'),
+    -- top-ups in (+ test tokens out of test_funding) = purses + organizer payable + forfeited + store / ticket /
+    -- platform revenue
+    perform tst.eq((select -coalesce(sum(amount), 0) from wallet.ledger_entries where account_type in ('gateway_clearing', 'test_funding')),
                    (select coalesce(sum(amount), 0) from wallet.ledger_entries
-                     where account_type in ('purse', 'organizer_payable', 'forfeited_revenue', 'store_revenue', 'ticket_revenue')),
+                     where account_type in ('purse', 'organizer_payable', 'forfeited_revenue', 'store_revenue', 'ticket_revenue',
+                                            'platform_revenue')),
                    'money in = money held');
     perform tst.eq((select coalesce(sum(amount), 0) from wallet.topups where status = 'credited'),
                    (select -coalesce(sum(amount), 0) from wallet.ledger_entries where account_type = 'gateway_clearing'),

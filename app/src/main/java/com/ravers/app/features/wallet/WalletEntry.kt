@@ -433,6 +433,8 @@ private fun HistoryRow(item: HistoryItem) {
         "expired", "forfeit" -> Look("Expired", -amount, Rv.TextDim, "$kicks expired")
         "order" -> Look(item.label ?: "Store order", -amount, Rv.Text, "Spent $kicks" + (item.label?.let { " on $it" } ?: " in the store"))
         "ticket" -> Look(item.label ?: "Pass", -amount, Rv.Text, "Spent $kicks" + (item.label?.let { " on $it" } ?: " on a pass"))
+        "admin_receipt" -> Look(item.label ?: "Paid to RAVERS.IN", -amount, Rv.Text, "Paid $kicks to RAVERS.IN")
+        "test_grant" -> Look(item.label ?: "Test tokens", amount, Rv.Success, "Got $kicks test tokens")
         else -> Look(item.type, amount, Rv.Text, "${item.type} $kicks")
     }
     val spoken = listOfNotNull(look.spoken, time).joinToString(", ")
@@ -685,7 +687,7 @@ private const val PAY_MAX_DIGITS = 6
 
 /** In-screen 3×4 keypad (no system keyboard, so PAY is never covered). */
 @Composable
-private fun AmountKeypad(onDigit: (Char) -> Unit, onBackspace: () -> Unit, onClear: () -> Unit) {
+internal fun AmountKeypad(onDigit: (Char) -> Unit, onBackspace: () -> Unit, onClear: () -> Unit) {
     val rows = listOf("123", "456", "789")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
         rows.forEach { row ->
@@ -818,7 +820,7 @@ private fun PaymentDoneView(paid: HistoryItem, balance: Long, onDone: () -> Unit
         RaveTokenAmount(kotlin.math.abs(paid.amount), numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
         Text("PAID", style = RvType.displayS, color = Rv.Success)
         Text(
-            listOfNotNull(paid.vendorName).joinToString(" · "),
+            listOfNotNull(paid.vendorName ?: paid.label).joinToString(" · "),
             style = RvType.mono,
             color = Rv.TextMuted,
             textAlign = TextAlign.Center,

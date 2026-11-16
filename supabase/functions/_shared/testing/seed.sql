@@ -1,14 +1,16 @@
 -- Edge Function integration test seed (TEST ONLY; applied by pg_setup.ts after the migrations).
 -- One live event, one organizer with a bar and a stall, an organizer user (supervisor PIN 1234),
--- a cashier, payers, and an outsider who is not in the beta list (wallet flag off for them).
+-- a cashier, payers, an admin (Receive Tokens) and an outsider who is not in the beta list (wallet flag off for them).
 
 insert into auth.users (id, email, email_confirmed_at) values
     ('0e000000-0000-4000-8000-0000000000a1', 'organizer@edge.test', now()),
     ('0e000000-0000-4000-8000-0000000000c1', 'cashier@edge.test',   now()),
-    ('0e000000-0000-4000-8000-0000000000f1', 'outsider@edge.test',  now());
+    ('0e000000-0000-4000-8000-0000000000f1', 'outsider@edge.test',  now()),
+    ('0e000000-0000-4000-8000-0000000000d1', 'admin@edge.test',     now());
+insert into wallet.admins (user_id) values ('0e000000-0000-4000-8000-0000000000d1');
 insert into auth.users (id, email, email_confirmed_at)
 select ('0e000000-0000-4000-8000-0000000001' || lpad(i::text, 2, '0'))::uuid, 'payer' || i || '@edge.test', now()
-  from generate_series(1, 13) i;
+  from generate_series(1, 14) i;
 
 insert into wallet.events (event_ref, name, starts_at, ends_at)
 values ('evt-edge-live', 'EDGE LIVE', now() - interval '1 hour', now() + interval '6 hours');

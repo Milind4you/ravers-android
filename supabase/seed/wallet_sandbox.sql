@@ -8,6 +8,8 @@
 -- for each event, and makes owner_email an admin plus organizer (supervisor PIN 1234) for all 3 events.
 -- Adds the owner to wallet_beta_users. wallet_enabled stays as it is (false by default).
 -- Seeds wallet.catalog_prices (token checkout prices) from the app catalog.
+-- Turns test tokens on (wallet.app_config test_tokens_enabled = true) and grants every existing user their
+-- one-off 10,000 test tokens: this seed is for the sandbox-gateway project only, never production.
 -- Re-runnable: fixed ids and ON CONFLICT everywhere.
 
 \if :{?owner_email}
@@ -125,5 +127,19 @@ begin
         ('pass', 'evt-bassment-005:pit',    1399),
         ('pass', 'evt-bassment-005:deck',   2799)
     on conflict (kind, ref) do update set price = excluded.price;
+end;
+$$;
+
+-- Test tokens: on for this sandbox project, and every existing user gets their one-off grant (new users get
+-- theirs when their wallet is created). Re-runnable: nobody is granted twice. Skipped on a database where
+-- 202611170005 has not been applied yet.
+do $$
+begin
+    if to_regprocedure('wallet_private.grant_test_tokens_all()') is null then
+        raise notice 'wallet_private.grant_test_tokens_all missing: test tokens not enabled';
+        return;
+    end if;
+    update wallet.app_config set value = 'true'::jsonb where key = 'test_tokens_enabled';
+    raise notice 'test tokens granted to % users', wallet_private.grant_test_tokens_all();
 end;
 $$;

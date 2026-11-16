@@ -17,6 +17,7 @@ import com.ravers.app.features.profile.DjApplyView
 import com.ravers.app.features.till.TillEntry
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
+import com.ravers.app.features.wallet.AdminReceiveView
 import com.ravers.app.features.wallet.WalletPayEntry
 
 /** Every pushed destination (the iOS `navigationDestination`s). */
@@ -36,6 +37,8 @@ sealed interface Route {
     data object Till : Route
     /** Pay with Rave Tokens (wallet flag only). */
     data object WalletPay : Route
+    /** Receive Tokens by QR (RAVERS.IN admins, wallet flag only). */
+    data object AdminReceive : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -59,5 +62,6 @@ fun RouteContent(route: Route) {
         Route.AccountSettings -> AccountSettingsView()
         Route.Till -> TillEntry()
         is Route.WalletPay -> WalletPayEntry()
+        Route.AdminReceive -> AdminReceiveView()
     }
 }

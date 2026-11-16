@@ -64,6 +64,18 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
   ],
   log_decline: [["p_till", "uuid"], ["p_code", "text"]],
   flags_for: [["p_user", "uuid"]],
+  // 202611170005_admin_receive_test_tokens.sql
+  admin_receive: [
+    ["p_admin", "uuid"],
+    ["p_kid", "bigint"],
+    ["p_ctr", "bigint"],
+    ["p_wid", "uuid"],
+    ["p_eid", "bigint"],
+    ["p_amount", "bigint"],
+    ["p_order_id", "text"],
+    ["p_signed_ts", "bigint"],
+  ],
+  admin_receipts: [["p_admin", "uuid"]],
 };
 
 /** Postgres int4 range: an `int` argument outside it would make the SQL call fail (22003). */

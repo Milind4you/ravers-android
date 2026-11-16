@@ -24,6 +24,8 @@ export const CODES = [
   "BAD_REQUEST",
   "NOT_FOUND",
   "TOPUP_INVALID",
+  "NOT_ADMIN",
+  "INSUFFICIENT_FUNDS",
   "INTERNAL",
 ] as const;
 
@@ -39,7 +41,7 @@ export function isCode(x: unknown): x is Code {
  * HTTP status for a code on every route except POST /payments/redeem, which answers 200 for
  * business declines (see redeemDeclineStatus in till/handler.ts).
  *   400 BAD_REQUEST / BAD_QR / BAD_SIGNATURE, 401 UNAUTHENTICATED,
- *   403 FORBIDDEN / WALLET_DISABLED / TILL_NOT_AUTHORISED, 404 NOT_FOUND,
+ *   403 FORBIDDEN / WALLET_DISABLED / TILL_NOT_AUTHORISED / NOT_ADMIN, 404 NOT_FOUND,
  *   409 business conflicts, 429 RATE_LIMITED, 500 INTERNAL.
  */
 export function httpStatusFor(code: Code): number {
@@ -53,6 +55,7 @@ export function httpStatusFor(code: Code): number {
     case "FORBIDDEN":
     case "WALLET_DISABLED":
     case "TILL_NOT_AUTHORISED":
+    case "NOT_ADMIN":
       return 403;
     case "NOT_FOUND":
       return 404;
@@ -89,6 +92,8 @@ const MESSAGES: Record<Code, string> = {
   BAD_REQUEST: "Bad request",
   NOT_FOUND: "Not found",
   TOPUP_INVALID: "Top-up not valid",
+  NOT_ADMIN: "Only RAVERS.IN admins can receive tokens.",
+  INSUFFICIENT_FUNDS: "Not enough Rave Tokens",
   INTERNAL: "Something went wrong",
 };
 

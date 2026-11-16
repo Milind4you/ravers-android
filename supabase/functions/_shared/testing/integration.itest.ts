@@ -25,6 +25,7 @@ setLogSink((_l, line) => logLines.push(line));
 const ORGANIZER = "0e000000-0000-4000-8000-0000000000a1";
 const CASHIER = "0e000000-0000-4000-8000-0000000000c1";
 const OUTSIDER = "0e000000-0000-4000-8000-0000000000f1";
+const ADMIN = "0e000000-0000-4000-8000-0000000000d1";
 const BAR = "0e000000-0000-4000-8000-0000000000b1";
 const payerId = (i: number) => `0e000000-0000-4000-8000-0000000001${String(i).padStart(2, "0")}`;
 const WEBHOOK_SECRET = "itest-webhook-secret";
@@ -53,8 +54,8 @@ Deno.test({
   async fn(t) {
     const cfg = await setupTestDatabase();
     const db = new PsqlDb(cfg);
-    const auth = new FakeAuth().add("tok-organizer", ORGANIZER).add("tok-cashier", CASHIER).add("tok-outsider", OUTSIDER);
-    for (let i = 1; i <= 13; i++) auth.add(`tok-payer-${i}`, payerId(i));
+    const auth = new FakeAuth().add("tok-organizer", ORGANIZER).add("tok-cashier", CASHIER).add("tok-outsider", OUTSIDER).add("tok-admin", ADMIN);
+    for (let i = 1; i <= 14; i++) auth.add(`tok-payer-${i}`, payerId(i));
     const env = { GATEWAY_MODE: "dummy", GATEWAY_WEBHOOK_SECRET: WEBHOOK_SECRET };
     const deps: Deps = { db, auth, env, now: () => Date.now() };
     const nowS = () => Math.floor(Date.now() / 1000);
@@ -565,6 +566,59 @@ Deno.test({
       assertEquals(rotated.id, T6.id);
       assertEquals((await till(T6, "GET", "/tills/sync")).status, 401, "old key");
       assertEquals((await till(rotated, "GET", "/tills/sync")).status, 200, "new key");
+    });
+
+    await t.step("admin Receive Tokens: payer -300, admin unchanged, one QR charged once anywhere", async () => {
+      const R = await newPayer(14, 1000);
+      const adminBalance = async () =>
+        Number(await sql("select coalesce(sum(l.remaining), 0) from wallet.lots l join wallet.wallets w on w.id = l.wallet_id where w.user_id = :'u'::uuid and l.status = 'open'", { u: ADMIN }));
+      const before = await adminBalance();
+      const receive = (token: string, qr: string, amount: number, orderId: string) =>
+        wallet(token, "POST", "/wallet/admin/receive", { qr, amount, order_id: orderId });
+      const qr = await R.key.qr({ eid: 0, wid: R.wid, kid: R.kid, ctr: ++R.ctr, amt: 300, ts: nowS() - 2 });
+
+      // not an admin: 403 before any QR work, nothing charged
+      let r = await receive(`tok-payer-1`, qr, 300, "rcv-int-1");
+      assertEquals(r.status, 403, JSON.stringify(r.body));
+      assertMatch(r.body, { ok: false, code: "NOT_ADMIN" });
+      assertEquals(await balance(R), 1000);
+
+      r = await receive("tok-admin", qr, 300, "rcv-int-1");
+      assertEquals(r.status, 200, JSON.stringify(r.body));
+      assertMatch(r.body, { ok: true, status: "APPROVED", amount: 300, replay: false });
+      const receiptId = r.body.receipt_id as string;
+      assertEquals(await balance(R), 700, "payer -300");
+      assertEquals(await adminBalance(), before, "admin balance unchanged");
+      // retry of the same request: replay, one debit
+      r = await receive("tok-admin", qr, 300, "rcv-int-1");
+      assertMatch(r.body, { ok: true, status: "APPROVED", replay: true, receipt_id: receiptId });
+      assertEquals(await balance(R), 700);
+      // the same QR at a till: CODE_USED
+      expectDeclined(await redeemOf(T2, qr, 300, "rcv-int-till"), "CODE_USED", "admin-charged QR at a till");
+      // a till-charged QR at the admin: CODE_USED
+      const tq = await R.key.qr({ eid: 0, wid: R.wid, kid: R.kid, ctr: ++R.ctr, amt: 100, ts: nowS() - 2 });
+      assertMatch((await redeemOf(T2, tq, 100, "rcv-int-till-2")).body, { status: "APPROVED" });
+      expectDeclined(await receive("tok-admin", tq, 100, "rcv-int-2"), "CODE_USED", "till-charged QR at the admin");
+      // QR checks
+      const forged = await (await TestKey.generate()).qr({ eid: 0, wid: R.wid, kid: R.kid, ctr: ++R.ctr, amt: 50, ts: nowS() - 2 });
+      expectDeclined(await receive("tok-admin", forged, 50, "rcv-int-3"), "BAD_SIGNATURE");
+      const mismatch = await R.key.qr({ eid: 0, wid: R.wid, kid: R.kid, ctr: ++R.ctr, amt: 50, ts: nowS() - 2 });
+      expectDeclined(await receive("tok-admin", mismatch, 60, "rcv-int-4"), "AMOUNT_MISMATCH");
+      const old = await R.key.qr({ eid: 0, wid: R.wid, kid: R.kid, ctr: ++R.ctr, amt: 50, ts: nowS() - 400 });
+      expectDeclined(await receive("tok-admin", old, 50, "rcv-int-5"), "EXPIRED");
+      const big = await R.key.qr({ eid: 0, wid: R.wid, kid: R.kid, ctr: ++R.ctr, amt: 5000, ts: nowS() - 2 });
+      expectDeclined(await receive("tok-admin", big, 5000, "rcv-int-6"), "INSUFFICIENT_FUNDS");
+      assertEquals(await balance(R), 600);
+
+      // histories: the payer sees "Paid to RAVERS.IN"; the admin lists the receipt
+      const w = await wallet(R.token, "GET", "/wallet");
+      const row = (w.body.history as Record<string, unknown>[]).find((h) => h.id === receiptId);
+      assertMatch(row ?? {}, { type: "admin_receipt", amount: 300, label: "Paid to RAVERS.IN", kid: R.kid });
+      const list = await wallet("tok-admin", "GET", "/wallet/admin/receipts");
+      assertEquals(list.status, 200);
+      assertEquals((list.body.receipts as Record<string, unknown>[])[0].id, receiptId);
+      assertEquals((await wallet(R.token, "GET", "/wallet/admin/receipts")).status, 403);
+      assertEquals(await sql("select count(*) from wallet.ledger_entries where account_type = 'platform_revenue'"), "1");
     });
 
     await t.step("ledger invariants: no drift, balanced txns, no negative purse; no QR in logs", async () => {

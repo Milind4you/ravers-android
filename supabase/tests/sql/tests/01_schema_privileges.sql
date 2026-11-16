@@ -7,14 +7,14 @@ declare
     v_readable text[] := array['wallets', 'purses', 'device_keys', 'topups', 'payments'];
 begin
     select count(*) into n from pg_tables where schemaname = 'wallet';
-    perform tst.eq(n, 20, 'wallet has 20 tables');
+    perform tst.eq(n, 23, 'wallet has 23 tables');
     select count(*) into n from pg_class c where c.relnamespace = 'wallet'::regnamespace and c.relkind = 'r' and not c.relrowsecurity;
     perform tst.eq(n, 0, 'RLS enabled on every wallet.* table');
     select count(*) into n from pg_class c where c.relnamespace = 'wallet_private'::regnamespace and c.relkind = 'r' and not c.relrowsecurity;
     perform tst.eq(n, 0, 'RLS enabled on every wallet_private table');
 
     select count(*) into n from wallet.app_config;
-    perform tst.eq(n, 11, 'app_config rows');
+    perform tst.eq(n, 13, 'app_config rows');
     perform tst.eq(wallet_private.cfg_int('min_topup'), 100::bigint, 'min_topup');
     perform tst.eq(wallet_private.cfg_int('max_topup'), 10000::bigint, 'max_topup');
     perform tst.eq(wallet_private.cfg_int('max_payment'), 5000::bigint, 'max_payment');
@@ -23,6 +23,7 @@ begin
     perform tst.eq(wallet_private.cfg_int('platform_fee_bps'), 0::bigint, 'platform_fee_bps');
     perform tst.eq(wallet_private.cfg_int('qr_max_age_s'), 180::bigint, 'qr_max_age_s');
     perform tst.eq(wallet_private.cfg_int('qr_max_future_s'), 60::bigint, 'qr_max_future_s');
+    perform tst.eq(wallet_private.cfg_int('test_token_grant'), 10000::bigint, 'test_token_grant');
 
     -- Table privileges.
     for r in select c.oid, c.relname, n2.nspname
@@ -71,7 +72,7 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 45, 'wallet_private function count (43 + 2 trigger functions)');
+    perform tst.eq(n, 51, 'wallet_private function count (49 + 2 trigger functions)');
     -- get_wallet runs expire_lots first, so it (and its wrapper) must be VOLATILE.
     perform tst.eq((select provolatile from pg_proc where oid = 'wallet_private.get_wallet(uuid)'::regprocedure), 'v'::"char",
                    'get_wallet is volatile');
@@ -84,7 +85,7 @@ begin
 
     -- public wrappers.
     select count(*) into n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%';
-    perform tst.eq(n, 22, '22 wallet_svc_* wrappers');
+    perform tst.eq(n, 24, '24 wallet_svc_* wrappers');
     for r in select p.oid, p.proname, p.prosecdef, p.proconfig from pg_proc p
               where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%'
     loop

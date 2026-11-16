@@ -91,7 +91,7 @@ begin
      where x.organizer_id = o3;
     perform tst.eq(r.gross, 0::bigint, 'C gross 0');
     perform tst.eq(r.payments, 0::bigint, 'C payments 0');
-    perform tst.eq(j->'totals', '{"gross": 800, "reversed": 101, "net_collected": 699, "fee": 0, "payable": 699, "payments": 4}'::jsonb, 'totals fee 0');
+    perform tst.eq(j->'totals', '{"gross": 800, "reversed": 101, "test_funded": 0, "net_collected": 699, "fee": 0, "payable": 699, "payments": 4}'::jsonb, 'totals fee 0');
 
     -- settlement agrees with the ledger
     for r in select x.organizer_id, x.net_collected

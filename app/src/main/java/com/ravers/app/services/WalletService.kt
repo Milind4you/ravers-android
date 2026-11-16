@@ -6,6 +6,9 @@ import com.ravers.app.core.net.OkHttpTransport
 import com.ravers.app.core.net.WireRequest
 import com.ravers.app.core.net.WireTransport
 import com.ravers.app.core.supabase.SupabaseProvider
+import com.ravers.app.core.wallet.AdminReceiptsResponse
+import com.ravers.app.core.wallet.AdminReceiveRequest
+import com.ravers.app.core.wallet.AdminReceiveResponse
 import com.ravers.app.core.wallet.FailureKind
 import com.ravers.app.core.wallet.KeyRegisterRequest
 import com.ravers.app.core.wallet.KeyRegisterResponse
@@ -152,6 +155,10 @@ interface WalletServicing {
     suspend fun events(): WalletResult<OpenEventsResponse>
     suspend fun createTopup(amount: Long): WalletResult<TopupResponse>
     suspend fun completeTopup(topupId: String): WalletResult<TopupCompleteResponse>
+    /** Admins only (403 NOT_ADMIN otherwise): charge a payer's Pay QR for RAVERS.IN. */
+    suspend fun adminReceive(request: AdminReceiveRequest): WalletResult<AdminReceiveResponse>
+    /** Admins only: this admin's receipts, newest 50. */
+    suspend fun adminReceipts(): WalletResult<AdminReceiptsResponse>
 }
 
 class WalletService(
@@ -183,6 +190,14 @@ class WalletService(
         val id = canonicalUuid(topupId) ?: return WalletResult.Declined("BAD_REQUEST", "invalid topup id")
         return client.call("POST", "/wallet/topups/$id/complete", TopupCompleteResponse.serializer(), body = "{}".encodeToByteArray())
     }
+
+    /** POST /wallet/admin/receive (business declines are a 200 with status DECLINED) */
+    override suspend fun adminReceive(request: AdminReceiveRequest): WalletResult<AdminReceiveResponse> =
+        client.call("POST", "/wallet/admin/receive", AdminReceiveResponse.serializer(), body = FunctionsClient.encode(AdminReceiveRequest.serializer(), request))
+
+    /** GET /wallet/admin/receipts */
+    override suspend fun adminReceipts(): WalletResult<AdminReceiptsResponse> =
+        client.call("GET", "/wallet/admin/receipts", AdminReceiptsResponse.serializer())
 }
 
 /** Lower-case canonical UUID, or null (ids are interpolated into paths, so they must be UUIDs). */

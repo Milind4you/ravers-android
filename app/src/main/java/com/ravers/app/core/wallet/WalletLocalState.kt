@@ -240,7 +240,8 @@ object PendingReconciler {
         serverNowSeconds: Long?,
         window: Window = Window.DEFAULT,
     ): Pair<List<PendingPayment>, List<PendingPayment>> {
-        val payments = history.filter { it.type == "payment" }
+        // Till payments and admin receipts both charge a Pay QR; admin receipts always carry (kid, ctr).
+        val payments = history.filter { it.isQrCharge }
         val exact = payments.mapNotNull { h -> if (h.kid != null && h.ctr != null) h.kid to h.ctr else null }.toSet()
         // Heuristic candidates: only rows without (kid, ctr).
         val legacy = payments

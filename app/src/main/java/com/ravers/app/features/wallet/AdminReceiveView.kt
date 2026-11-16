@@ -1,0 +1,282 @@
+package com.ravers.app.features.wallet
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.ravers.app.app.LocalNavigator
+import com.ravers.app.app.LocalSession
+import com.ravers.app.core.components.CircleIconButton
+import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.RaveTokenAmount
+import com.ravers.app.core.components.RaveTokens
+import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvButtonVariant
+import com.ravers.app.core.components.RvCard
+import com.ravers.app.core.components.RvDivider
+import com.ravers.app.core.components.RvEmptyState
+import com.ravers.app.core.components.RvIcons
+import com.ravers.app.core.components.RvLoader
+import com.ravers.app.core.components.RvTopBar
+import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.rememberHaptics
+import com.ravers.app.core.theme.Rv
+import com.ravers.app.core.theme.RvSpace
+import com.ravers.app.core.theme.RvType
+import com.ravers.app.core.util.Fmt
+import com.ravers.app.core.wallet.AdminReceipt
+import com.ravers.app.features.till.QrScanner
+import kotlinx.coroutines.launch
+import kotlinx.datetime.Instant
+import java.security.MessageDigest
+
+/*
+ * Admin Receive Tokens (Task 9): a RAVERS.IN admin takes Rave Tokens from anyone's normal Pay QR, with
+ * no party or till. Amount → scan → result. The tokens go to RAVERS.IN; the admin's own balance never
+ * changes. Reachable only from the Profile row, which shows only to admins with the wallet visible.
+ */
+
+/** Server cap per payment (wallet.app_config max_payment). */
+const val RECEIVE_MAX_PAYMENT = 5_000L
+
+/** The Profile "Receive Tokens" row: admins only, and only while the wallet is visible. */
+fun showReceiveTokens(isAdmin: Boolean, walletVisible: Boolean): Boolean = isAdmin && walletVisible
+
+/** Why [text] can't be received yet, or null when it is a whole amount from 1 to [maxPayment]. */
+fun receiveAmountProblem(text: String, maxPayment: Long): String? {
+    val digits = text.trim()
+    if (digits.isEmpty() || !digits.all { it.isDigit() }) return "Enter an amount"
+    if (digits.trimStart('0').isEmpty()) return "Enter an amount"
+    val amount = digits.toLongOrNull()
+    if (amount == null || amount > maxPayment) return "Up to ${RaveTokens.number(maxPayment)} tokens at a time"
+    return null
+}
+
+/**
+ * The receive order id for a scanned QR: "rcv-" + the first 32 hex digits of SHA-256(qr). The same code
+ * scanned again gives the same id, so a retry after a lost reply is a replay, not CODE_USED.
+ */
+fun receiveOrderId(qr: String): String {
+    val hash = MessageDigest.getInstance("SHA-256").digest(qr.encodeToByteArray())
+    return "rcv-" + hash.take(16).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+private enum class ReceiveStep { Amount, Scan, Working, Done }
+
+/** Route.AdminReceive. */
+@Composable
+fun AdminReceiveView() {
+    val nav = LocalNavigator.current
+    val session = LocalSession.current
+    val visible = walletVisible()
+    val store = if (visible) session.wallet else null
+    LaunchedEffect(store) { store?.refreshRole() }
+
+    if (store == null || !showReceiveTokens(store.isAdmin, visible)) {
+        Column(Modifier.fillMaxSize().background(Rv.Background)) {
+            RvTopBar(onBack = { nav.pop() }, title = "Receive Tokens")
+            RvEmptyState(
+                symbol = "lock.fill",
+                title = "Admins only",
+                message = WalletMessages.forCode("NOT_ADMIN"),
+            )
+        }
+        return
+    }
+
+    val haptics = rememberHaptics()
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var step by rememberSaveable { mutableStateOf(ReceiveStep.Amount) }
+    var result by remember { mutableStateOf<ReceiveResult?>(null) }
+    val amount = amountText.toLongOrNull() ?: 0L
+    val problem = receiveAmountProblem(amountText, RECEIVE_MAX_PAYMENT)
+
+    LaunchedEffect(store) { store.loadReceipts() }
+    BackHandler(enabled = step == ReceiveStep.Scan) { step = ReceiveStep.Amount }
+
+    when (step) {
+        ReceiveStep.Amount -> Column(Modifier.fillMaxSize().background(Rv.Background)) {
+            RvTopBar(onBack = { nav.pop() }, title = "Receive Tokens")
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = RvSpace.gutter),
+                verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                    Eyebrow("RAVERS.IN")
+                    Text(
+                        "Enter the amount, then scan the payer's Pay code. The tokens go to RAVERS.IN.",
+                        style = RvType.bodyS,
+                        color = Rv.TextMuted,
+                    )
+                }
+                Column(
+                    Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+                ) {
+                    RaveTokenAmount(
+                        amount,
+                        numberStyle = RvType.displayXL,
+                        unitStyle = RvType.monoS,
+                        color = when {
+                            amount == 0L -> Rv.TextDim
+                            problem != null -> Rv.Warning
+                            else -> Rv.Text
+                        },
+                    )
+                    if (amount > 0 && problem != null) Text(problem, style = RvType.mono, color = Rv.Warning)
+                }
+                AmountKeypad(
+                    onDigit = { d ->
+                        val next = (amountText + d).trimStart('0')
+                        if (next.length <= RECEIVE_MAX_DIGITS) { haptics.tick(); amountText = next }
+                    },
+                    onBackspace = { if (amountText.isNotEmpty()) { haptics.tick(); amountText = amountText.dropLast(1) } },
+                    onClear = { if (amountText.isNotEmpty()) { haptics.tick(); amountText = "" } },
+                )
+                if (store.receipts.isNotEmpty()) RecentReceipts(store.receipts)
+                Spacer(Modifier.height(RvSpace.s))
+            }
+            Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
+                RvButton(
+                    if (problem == null) "SCAN TO RECEIVE ${RaveTokens.label(amount)}" else "SCAN TO RECEIVE",
+                    onClick = { step = ReceiveStep.Scan },
+                    enabled = problem == null,
+                    leadingSymbol = "qrcode",
+                )
+            }
+        }
+
+        ReceiveStep.Scan -> Box(Modifier.fillMaxSize().background(Rv.Background)) {
+            QrScanner(
+                active = true,
+                onCode = { code ->
+                    step = ReceiveStep.Working
+                    session.scope.launch {
+                        val r = store.receive(code, amount)
+                        if (r is ReceiveResult.Approved) {
+                            haptics.confirm()
+                            amountText = ""
+                            store.loadReceipts()
+                        } else {
+                            haptics.reject()
+                        }
+                        result = r
+                        step = ReceiveStep.Done
+                    }
+                },
+            )
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(RvSpace.gutter), verticalAlignment = Alignment.CenterVertically) {
+                CircleIconButton("xmark", contentDescription = "Close scanner") { step = ReceiveStep.Amount }
+                Spacer(Modifier.weight(1f))
+                Text("RECEIVE ${RaveTokens.label(amount)}", style = RvType.titleM, color = Rv.Text)
+            }
+        }
+
+        ReceiveStep.Working -> Column(
+            Modifier.fillMaxSize().background(Rv.Background),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            RvLoader(height = 36.dp, barWidth = 5.dp)
+            Spacer(Modifier.height(RvSpace.l))
+            Text("CHECKING CODE…", style = RvType.eyebrow, color = Rv.Text)
+        }
+
+        ReceiveStep.Done -> ReceiveResultView(
+            result,
+            onScanAgain = { result = null; step = if (amountText.isEmpty()) ReceiveStep.Amount else ReceiveStep.Scan },
+            onDone = { result = null; step = ReceiveStep.Amount },
+        )
+    }
+}
+
+private const val RECEIVE_MAX_DIGITS = 6
+
+@Composable
+private fun ReceiveResultView(result: ReceiveResult?, onScanAgain: () -> Unit, onDone: () -> Unit) {
+    BackHandler(onBack = onDone)
+    val approved = result as? ReceiveResult.Approved
+    val tint = if (approved != null) Rv.Success else Rv.Red
+    Column(
+        Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding().navigationBarsPadding().padding(RvSpace.gutter)
+            .semantics { liveRegion = LiveRegionMode.Assertive },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+    ) {
+        Spacer(Modifier.weight(1f))
+        Box(
+            Modifier.size(120.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)).border(2.dp, tint.copy(alpha = 0.6f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(RvIcons.of(if (approved != null) "checkmark" else "xmark"), null, tint = tint, modifier = Modifier.size(56.dp))
+        }
+        if (approved != null) {
+            RaveTokenAmount(approved.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
+            Text(if (approved.replay) "ALREADY RECEIVED ✓" else "RECEIVED", style = RvType.displayS, color = Rv.Success)
+            Text("Paid to RAVERS.IN", style = RvType.mono, color = Rv.TextMuted)
+        } else {
+            Text((result as? ReceiveResult.Declined)?.message ?: "", style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
+            Text("Nothing was taken", style = RvType.mono, color = Rv.TextMuted)
+        }
+        Spacer(Modifier.weight(1f))
+        if (approved == null) RvButton("SCAN AGAIN", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+        RvButton("DONE", onDone, variant = if (approved != null) RvButtonVariant.Primary else RvButtonVariant.Ghost)
+    }
+}
+
+@Composable
+private fun RecentReceipts(receipts: List<AdminReceipt>) {
+    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+        SectionHeader("Received")
+        RvCard(contentPadding = PaddingValues(horizontal = RvSpace.l, vertical = RvSpace.s)) {
+            receipts.take(10).forEachIndexed { i, r ->
+                if (i > 0) RvDivider()
+                val at = runCatching { Instant.parse(r.acceptedAt) }.getOrNull()
+                val time = at?.let { "${Fmt.pattern(it, "d MMM")} · ${Fmt.time(it)}" }
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = RvSpace.m)
+                        .clearAndSetSemantics { contentDescription = listOfNotNull("Received ${RaveTokens.label(r.amount)}", time).joinToString(", ") },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(time ?: "", style = RvType.bodyS, color = Rv.TextDim, modifier = Modifier.weight(1f))
+                    RaveTokenAmount(r.amount, color = Rv.Text, unitColor = Rv.TextMuted)
+                }
+            }
+        }
+    }
+}

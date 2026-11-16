@@ -1,5 +1,8 @@
 package com.ravers.app.walletcore
 
+import com.ravers.app.core.wallet.AdminReceiptsResponse
+import com.ravers.app.core.wallet.AdminReceiveRequest
+import com.ravers.app.core.wallet.AdminReceiveResponse
 import com.ravers.app.core.wallet.EcdsaLowS
 import com.ravers.app.core.wallet.EcdsaP256
 import com.ravers.app.core.wallet.HistoryItem
@@ -37,6 +40,10 @@ import kotlin.coroutines.EmptyCoroutineContext
 
 class FakeWalletService : WalletServicing {
     var snapshot = WalletSnapshot()
+    var receiveReply: WalletResult<AdminReceiveResponse> = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", amount = 0))
+    /** (qr, amount, order id) per admin receive call. */
+    val received = mutableListOf<Triple<String, Long, String>>()
+    var receiptsReply: WalletResult<AdminReceiptsResponse> = WalletResult.Approved(AdminReceiptsResponse())
     var registerResult: (KeyRegisterRequest) -> WalletResult<KeyRegisterResponse> = {
         WalletResult.Approved(KeyRegisterResponse(kid = 42, walletId = WID, serverTimeMs = SERVER_MS))
     }
@@ -68,6 +75,17 @@ class FakeWalletService : WalletServicing {
         calls += "complete $topupId"
         snapshot = snapshot.copy(balance = snapshot.balance + 500, lots = snapshot.lots.map { it.copy(remaining = it.remaining + 500) })
         return WalletResult.Approved(TopupCompleteResponse(status = "credited", balance = 2_000))
+    }
+
+    override suspend fun adminReceive(request: AdminReceiveRequest): WalletResult<AdminReceiveResponse> {
+        calls += "admin receive ${request.amount}"
+        received += Triple(request.qr, request.amount, request.orderId)
+        return receiveReply
+    }
+
+    override suspend fun adminReceipts(): WalletResult<AdminReceiptsResponse> {
+        calls += "admin receipts"
+        return receiptsReply
     }
 
     companion object {
