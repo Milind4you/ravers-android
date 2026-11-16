@@ -1,5 +1,9 @@
 package com.ravers.app.features.checkout
 
+import androidx.compose.ui.platform.LocalContext
+import com.ravers.app.core.components.RaveTokens
+import com.ravers.app.features.wallet.confirmDeviceCredential
+import com.ravers.app.features.wallet.findFragmentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
@@ -127,6 +131,42 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
     val selectedTier = tiers.firstOrNull { it.id == selectedTierID }
+    val tokenOption = rememberTokenOption(selectedTier?.price ?: 0)
+    var tokensSelected by rememberSaveable { mutableStateOf(false) }
+    val payingWithTokens = tokensSelected && tokenOption?.enabled == true
+    val wallet = LocalSession.current.wallet
+    val activity = LocalContext.current.findFragmentActivity()
+
+    // Rave Tokens: confirm with the screen lock, save the booking as today, then spend. A decline
+    // leaves the booking pending (a retry reuses the same request) and shows the message.
+    fun payWithTokens() {
+        val tier = selectedTier ?: return
+        if (isBooking || event.date <= Clock.System.now()) return
+        isBooking = true
+        errorMessage = null
+        writeScope.launch {
+            try {
+                val confirmed = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(tier.price.toLong())}") == true
+                if (!confirmed) return@launch
+                val booked = vault.bookTicket(requestID, event, tier, null)
+                val failure = tokenSpendError(wallet.payTicketWithTokens(booked.id))
+                if (failure != null) {
+                    haptics.reject()
+                    errorMessage = failure
+                } else {
+                    haptics.confirm()
+                    onBooked(booked)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                haptics.reject()
+                errorMessage = e.message ?: "We couldn't save your booking. Please try again."
+            } finally {
+                isBooking = false
+            }
+        }
+    }
 
     // Simulated payment: approve after a short "processing" beat, saving the booking meanwhile.
     fun pay() {
@@ -163,7 +203,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
 
     BackHandler { if (!isBooking) onFinish() }
     val enabled = !vault.isBusy && !payments.isBusy && selectedTier != null && !hasEnded &&
-        paymentIsValid(payments.methods, selectedMethodID, paymentDraft)
+        (payingWithTokens || paymentIsValid(payments.methods, selectedMethodID, paymentDraft))
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
         header = { CheckoutHeader("Book pass", "Pass · Payment", { if (!isBooking) onFinish() }, closeEnabled = !isBooking) },
@@ -173,8 +213,8 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 Price(selectedTier?.price ?: 0, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
             RvButton(
-                "PROCEED TO PAY · ${Fmt.rupees(selectedTier?.price ?: 0)}",
-                onClick = { if (!isBooking) gateway = TestPaymentPhase.Review },
+                if (payingWithTokens) "PAY ${RaveTokens.number((selectedTier?.price ?: 0).toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(selectedTier?.price ?: 0)}",
+                onClick = { if (!isBooking) { if (payingWithTokens) payWithTokens() else gateway = TestPaymentPhase.Review } },
                 enabled = enabled,
                 loading = isBooking,
                 leadingSymbol = "lock.fill",
@@ -202,8 +242,11 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 }
             }
         }
-        CheckoutPaymentChoice(selectedMethodID, { selectedMethodID = it }, paymentDraft) { paymentDraft = it }
-        Text(
+        CheckoutPaymentChoice(
+            selectedMethodID, { selectedMethodID = it; tokensSelected = false }, paymentDraft, { paymentDraft = it },
+            tokens = tokenOption, tokensSelected = payingWithTokens, onSelectTokens = { tokensSelected = true },
+        )
+        if (!payingWithTokens) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
             style = RvType.bodyS,
             color = Rv.TextDim,

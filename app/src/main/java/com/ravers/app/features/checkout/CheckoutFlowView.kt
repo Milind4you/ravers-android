@@ -1,5 +1,9 @@
 package com.ravers.app.features.checkout
 
+import androidx.compose.ui.platform.LocalContext
+import com.ravers.app.core.components.RaveTokens
+import com.ravers.app.features.wallet.confirmDeviceCredential
+import com.ravers.app.features.wallet.findFragmentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
@@ -228,7 +232,43 @@ private fun PaymentView(
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
     val total = items.sumOf { it.total }
+    val tokenOption = rememberTokenOption(total)
+    var tokensSelected by rememberSaveable { mutableStateOf(false) }
+    val payingWithTokens = tokensSelected && tokenOption?.enabled == true
+    val wallet = LocalSession.current.wallet
+    val activity = LocalContext.current.findFragmentActivity()
     BackHandler { if (!isPlacingOrder) onBack() }
+
+    // Rave Tokens: confirm with the screen lock, save the order as today, then spend. A decline
+    // leaves the order pending (a retry reuses the same request) and shows the message.
+    fun payWithTokens() {
+        if (isPlacingOrder) return
+        isPlacingOrder = true
+        errorMessage = null
+        writeScope.launch {
+            try {
+                val confirmed = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(total.toLong())}") == true
+                if (!confirmed) return@launch
+                val order = vault.placeOrder(requestID, items, address, paymentDraft.kind.raw, fromVault, null)
+                val result = wallet.payOrderWithTokens(order.id)
+                val failure = tokenSpendError(result)
+                if (failure != null) {
+                    haptics.reject()
+                    errorMessage = failure
+                } else {
+                    haptics.confirm()
+                    onPlaced(order)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                haptics.reject()
+                errorMessage = e.message ?: "We couldn't save your order. Please try again."
+            } finally {
+                isPlacingOrder = false
+            }
+        }
+    }
 
     // Simulated payment: approve after a short "processing" beat, saving the order meanwhile.
     fun pay() {
@@ -264,7 +304,7 @@ private fun PaymentView(
     }
 
     val enabled = items.isNotEmpty() && !vault.isBusy && !payments.isBusy &&
-        paymentIsValid(payments.methods, selectedMethodID, paymentDraft)
+        (payingWithTokens || paymentIsValid(payments.methods, selectedMethodID, paymentDraft))
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
         header = {
@@ -276,8 +316,8 @@ private fun PaymentView(
                 Price(total, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
             RvButton(
-                "PROCEED TO PAY · ${Fmt.rupees(total)}",
-                onClick = { if (!isPlacingOrder) gateway = TestPaymentPhase.Review },
+                if (payingWithTokens) "PAY ${RaveTokens.number(total.toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(total)}",
+                onClick = { if (!isPlacingOrder) { if (payingWithTokens) payWithTokens() else gateway = TestPaymentPhase.Review } },
                 enabled = enabled,
                 loading = isPlacingOrder,
                 leadingSymbol = "lock.fill",
@@ -298,8 +338,11 @@ private fun PaymentView(
                 }
             }
         }
-        CheckoutPaymentChoice(selectedMethodID, { selectedMethodID = it }, paymentDraft) { paymentDraft = it }
-        Text(
+        CheckoutPaymentChoice(
+            selectedMethodID, { selectedMethodID = it; tokensSelected = false }, paymentDraft, { paymentDraft = it },
+            tokens = tokenOption, tokensSelected = payingWithTokens, onSelectTokens = { tokensSelected = true },
+        )
+        if (!payingWithTokens) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
             style = RvType.bodyS,
             color = Rv.TextDim,

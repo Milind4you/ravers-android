@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.positionInParent
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.components.RvButtonVariant
+import com.ravers.app.core.components.RaveTokenSymbol
 import com.ravers.app.core.components.Chip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -562,6 +563,9 @@ fun CheckoutPaymentChoice(
     onSelect: (String?) -> Unit,
     draft: PaymentMethodDraft,
     onDraftChange: (PaymentMethodDraft) -> Unit,
+    tokens: TokenOption? = null,
+    tokensSelected: Boolean = false,
+    onSelectTokens: () -> Unit = {},
 ) {
     val store = LocalPayments.current
     val scope = rememberCoroutineScope()
@@ -571,13 +575,22 @@ fun CheckoutPaymentChoice(
 
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         SectionHeader("Payment preference")
+        if (tokens != null) {
+            ChoiceRow(selected = tokensSelected, enabled = enabled && tokens.enabled, onClick = onSelectTokens) {
+                RaveTokenSymbol(size = 22.dp)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                    Text("Rave Tokens", style = RvType.titleS, color = Rv.Text, maxLines = 1)
+                    Text(tokens.hint, style = RvType.bodyS, color = if (tokens.enabled) Rv.TextMuted else Rv.TextDim, maxLines = 2)
+                }
+            }
+        }
         if (store.isLoading && store.methods.isEmpty()) {
             Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) { RvLoader(height = 20.dp, barWidth = 3.dp) }
         }
         store.methods.forEach { method ->
             val valid = PaymentMethodDraft.from(method).isValid()
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                ChoiceRow(selected = selectedID == method.id, enabled = enabled, onClick = { onSelect(method.id) }) {
+                ChoiceRow(selected = !tokensSelected && selectedID == method.id, enabled = enabled, onClick = { onSelect(method.id) }) {
                     Icon(
                         RvIcons.of(if (method.kind == PaymentMethod.Kind.UPI) "indianrupeesign.circle" else "creditcard"),
                         null,
@@ -597,12 +610,12 @@ fun CheckoutPaymentChoice(
             }
         }
         if (store.methods.isNotEmpty()) {
-            ChoiceRow(selected = selectedID == null, enabled = enabled, onClick = { onSelect(null) }) {
+            ChoiceRow(selected = !tokensSelected && selectedID == null, enabled = enabled, onClick = { onSelect(null) }) {
                 Icon(RvIcons.of("plus"), null, tint = Rv.Red, modifier = Modifier.size(20.dp))
                 Text("Use a new UPI ID or card", style = RvType.titleS, color = Rv.Text, modifier = Modifier.weight(1f))
             }
         }
-        if (selectedID == null) {
+        if (selectedID == null && !tokensSelected) {
             PaymentMethodFields(draft, onChange = onDraftChange)
             Text(
                 "Saved to your account for your next checkout. You can edit or remove it in Accounts & Settings.",

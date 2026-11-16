@@ -2,6 +2,7 @@ package com.ravers.app.features.wallet
 
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
@@ -74,3 +75,33 @@ suspend fun FragmentActivity.authenticateWallet(
     }
     cont.invokeOnCancellation { runCatching { prompt.cancelAuthentication() } }
 }
+
+/**
+ * Asks for the phone's screen lock (biometric or PIN / pattern / password) to confirm a purchase.
+ * No Keystore signature is involved. True only when the user authenticated.
+ */
+suspend fun FragmentActivity.confirmDeviceCredential(title: String, subtitle: String): Boolean =
+    suspendCancellableCoroutine { cont ->
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                if (cont.isActive) cont.resume(true)
+            }
+
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                if (cont.isActive) cont.resume(false)
+            }
+        }
+        val prompt = BiometricPrompt(this, ContextCompat.getMainExecutor(this), callback)
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(title)
+            .setSubtitle(subtitle)
+            .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
+            .setConfirmationRequired(false)
+            .build()
+        try {
+            prompt.authenticate(info)
+        } catch (e: Exception) {
+            if (cont.isActive) cont.resume(false)
+        }
+        cont.invokeOnCancellation { runCatching { prompt.cancelAuthentication() } }
+    }
