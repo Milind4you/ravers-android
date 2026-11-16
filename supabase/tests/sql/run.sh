@@ -96,6 +96,7 @@ snapshot_objects > "$WORK/baseline.txt" || { fail "baseline snapshot"; summary; 
 [ "$(wc -l < "$WORK/baseline.txt")" -gt 20 ] || { fail "baseline snapshot looks empty"; summary; exit 1; }
 must "up: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.sql"
 must "up: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.sql"
+must "up: 202611170001_universal_tokens" sql -f "$MIG/202611170001_universal_tokens.sql"
 must "owner auth user" sql -c "insert into auth.users (id, email, email_confirmed_at) values ('0000000f-0000-4000-8000-000000000001', '$OWNER_EMAIL', now())"
 must "seed: wallet_sandbox.sql" sql -v owner_email="$OWNER_EMAIL" -f "$SUPA/seed/wallet_sandbox.sql"
 must "seed: re-run is idempotent" sql -v owner_email="$OWNER_EMAIL" -f "$SUPA/seed/wallet_sandbox.sql"
@@ -134,6 +135,7 @@ run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()
 
 # ---------------------------------------------------------------- down, verify, up again
 run_step "drop test helpers" sql -c 'drop schema tst cascade'
+run_step "down: 202611170001_universal_tokens" sql -f "$MIG/202611170001_universal_tokens.down.sql"
 run_step "down: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.down.sql"
 run_step "down: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.down.sql"
 
@@ -159,10 +161,11 @@ fi
 
 run_step "re-apply up: 202611050001_wallet_core" sql -f "$MIG/202611050001_wallet_core.sql"
 run_step "re-apply up: 202611050002_wallet_functions" sql -f "$MIG/202611050002_wallet_functions.sql"
+run_step "re-apply up: 202611170001_universal_tokens" sql -f "$MIG/202611170001_universal_tokens.sql"
 run_step "re-applied schema works" sql -c "
     do \$\$ begin
       if (public.wallet_svc_open_events()->>'ok') <> 'true' then raise exception 'open_events failed'; end if;
-      if (select count(*) from wallet.app_config) <> 10 then raise exception 'app_config not seeded'; end if;
+      if (select count(*) from wallet.app_config) <> 11 then raise exception 'app_config not seeded'; end if;
     end \$\$"
 
 summary

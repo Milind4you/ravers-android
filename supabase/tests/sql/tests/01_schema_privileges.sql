@@ -7,14 +7,14 @@ declare
     v_readable text[] := array['wallets', 'purses', 'device_keys', 'topups', 'payments'];
 begin
     select count(*) into n from pg_tables where schemaname = 'wallet';
-    perform tst.eq(n, 17, 'wallet has 17 tables');
+    perform tst.eq(n, 20, 'wallet has 20 tables');
     select count(*) into n from pg_class c where c.relnamespace = 'wallet'::regnamespace and c.relkind = 'r' and not c.relrowsecurity;
     perform tst.eq(n, 0, 'RLS enabled on every wallet.* table');
     select count(*) into n from pg_class c where c.relnamespace = 'wallet_private'::regnamespace and c.relkind = 'r' and not c.relrowsecurity;
     perform tst.eq(n, 0, 'RLS enabled on every wallet_private table');
 
     select count(*) into n from wallet.app_config;
-    perform tst.eq(n, 10, 'app_config rows');
+    perform tst.eq(n, 11, 'app_config rows');
     perform tst.eq(wallet_private.cfg_int('min_topup'), 100::bigint, 'min_topup');
     perform tst.eq(wallet_private.cfg_int('max_topup'), 10000::bigint, 'max_topup');
     perform tst.eq(wallet_private.cfg_int('max_payment'), 5000::bigint, 'max_payment');
@@ -71,7 +71,7 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 36, 'wallet_private function count (34 + 2 trigger functions)');
+    perform tst.eq(n, 37, 'wallet_private function count (35 + 2 trigger functions)');
 
     -- public wrappers.
     select count(*) into n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%';

@@ -231,7 +231,7 @@ if printf '%s' "$out" | grep -q 'unbalanced'; then
 else
     bad "txn with no entries rejected at commit" "$out"
 fi
-check "rejected txns were not persisted" 0 "$("${QV[@]}" -c "select count(*) from wallet.ledger_txns where kind = 'adjustment'")"
+check "rejected txns were not persisted" 0 "$("${QV[@]}" -c "select count(*) from wallet.ledger_txns where kind = 'adjustment' and eid is null")"
 if "${Q[@]}" -c "
 do \$\$
 declare t uuid;

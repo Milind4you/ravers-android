@@ -77,6 +77,13 @@ create function tst.balance(p_user uuid, p_eid int) returns bigint language sql 
      where w.user_id = p_user and p.eid = p_eid;
 $$;
 
+-- A wallet's lots (universal tokens), soonest expiry first.
+create function tst.lots_of(p_wallet uuid) returns table (remaining bigint, expires_at timestamptz, status text)
+language sql stable as $$
+    select l.remaining, l.expires_at, l.status from wallet.lots l
+     where l.wallet_id = p_wallet order by l.expires_at, l.created_at;
+$$;
+
 create function tst.eq(p_actual anyelement, p_expected anyelement, p_msg text) returns void
 language plpgsql as $$
 begin
