@@ -27,6 +27,21 @@ The model is in `docs/wallet-plan.md` §0/§0a: the payer is offline, the receiv
 | Phone clock 10 min off still pays | ServerClock tests, integration "clock skew" | M8 |
 | ~~Offline till caps / late uploads~~ | Not applicable: receivers are always online (decision 5 Nov 2026) | — |
 
+### v1.1 acceptance: universal Rave Tokens + admin / test tokens
+
+| Acceptance test | Check |
+|---|---|
+| One balance per user (no event picker); old per-event purses moved into one lot, 3-month expiry | SQL: `wallet.lots` (owner 1,400 lot, expires +3 months); Tokens tab shows balance + next expiry |
+| Load 500 → balance +500 with a 3-month date | Emulator (release build) |
+| Pay QR has no event; any open till accepts it (eid 0) | Emulator / till |
+| Buy SIN-1 with tokens when balance ≥ 4,999 (order paid, balance drops); disabled with hint when short | Emulator; price from `wallet.catalog_prices` only |
+| Book a Bassment pass with tokens → ticket Confirmed | Emulator |
+| Lot past `expires_at` disappears after refresh; history shows "Expired"; nightly `wallet_expire_lots` cron | SQL + emulator |
+| Admin (wallet.admins) sees Receive Tokens; receiving a Pay QR debits the payer once, never the admin; replay = same receipt, other code = CODE_USED | Emulator as ADMIN + USER |
+| Only an admin can grant / revoke admin; the last admin cannot remove themself | `wallet_assign_admin` RPC |
+| Sandbox only: every non-anonymous user has exactly one 10,000 test-token grant; new sign-ups get it at once; test tokens never count as revenue / payable | SQL: `wallet.test_grants`, `test_reclass` |
+| `wallet_private.balance_drift` empty; unbalanced txns 0 | SQL after every step |
+
 ### Live verification already done (5 Nov 2026, emulator, account milind1342003)
 - Wallet flag reached the app; the Vault shows the WALLET segment.
 - Payer key created in Keystore, screen-lock prompt shown, proof of possession accepted (`device_keys.kid = 1`).
