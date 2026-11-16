@@ -116,7 +116,7 @@ begin
        and exists (select 1 from wallet.ledger_txns x where x.kind = 'order' and x.ref_id = r_order.id) then
         return wallet_private.token_paid_result(v_user, 'order', r_order.id);
     end if;
-    if r_order.payment_status <> 'pending' or r_order.status <> 'Placed' then
+    if r_order.payment_status is distinct from 'pending' or r_order.status is distinct from 'Placed' then
         return wallet_private.err('BAD_REQUEST');
     end if;
 
@@ -174,8 +174,8 @@ begin
        and exists (select 1 from wallet.ledger_txns x where x.kind = 'ticket' and x.ref_id = r_ticket.id) then
         return wallet_private.token_paid_result(v_user, 'ticket', r_ticket.id);
     end if;
-    if r_ticket.payment_status <> 'pending' or r_ticket.status <> 'Pending'
-       or r_ticket.quantity is null or r_ticket.quantity < 1 then
+    if r_ticket.payment_status is distinct from 'pending' or r_ticket.status is distinct from 'Pending'
+       or r_ticket.quantity is null or r_ticket.quantity < 1 or r_ticket.quantity > 20 then
         return wallet_private.err('BAD_REQUEST');
     end if;
 
@@ -196,7 +196,8 @@ $$;
 
 revoke all on function wallet_private.charge_tokens(uuid, bigint, text, uuid, text) from public, anon, authenticated, service_role;
 revoke all on function wallet_private.token_paid_result(uuid, text, uuid)           from public, anon, authenticated, service_role;
-grant execute on function wallet_private.charge_tokens(uuid, bigint, text, uuid, text) to service_role;
+-- charge_tokens moves tokens for an order / ticket the caller has locked and checked: only the definer RPCs
+-- above call it (as the owner), so nobody gets EXECUTE.
 grant execute on function wallet_private.token_paid_result(uuid, text, uuid)           to service_role;
 
 revoke all on function public.spend_tokens_for_order(uuid)  from public, anon, authenticated, service_role;

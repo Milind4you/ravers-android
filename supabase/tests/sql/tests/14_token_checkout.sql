@@ -48,6 +48,11 @@ begin
         perform tst.eq(exists (select 1 from pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
                                 where p.oid = f::regprocedure and a.grantee = 0), false, f || ' not granted to PUBLIC');
     end loop;
+    perform tst.eq(has_function_privilege('service_role', 'wallet_private.charge_tokens(uuid, bigint, text, uuid, text)', 'EXECUTE'),
+                   false, 'charge_tokens: no EXECUTE for service_role');
+    perform tst.eq((select count(*) from pg_proc p, aclexplode(p.proacl) a
+                     where p.oid = 'wallet_private.charge_tokens(uuid, bigint, text, uuid, text)'::regprocedure
+                       and a.grantee <> p.proowner), 0::bigint, 'charge_tokens: granted to nobody but its owner');
     perform tst.eq(pg_get_constraintdef((select oid from pg_constraint where conname = 'orders_payment_method_check')) like '%tokens%',
                    true, 'orders_payment_method_check allows tokens');
     -- the seed carries the app catalog (11 + 10 rows checked in 00/below)

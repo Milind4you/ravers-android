@@ -115,6 +115,9 @@ begin
     -- a second top-up adds up
     perform tst.eq(tst.topup(u, 250), 750::bigint, 'second top-up accumulates');
     perform tst.eq((select count(*) from wallet.lots where wallet_id = v_wid), 2::bigint, 'one lot per top-up');
+    -- Both lots were credited in this transaction (same now()), so give the second a later expiry: spend /
+    -- display order (expires_at, created_at, id) is then fixed instead of decided by the random lot id.
+    update wallet.lots set expires_at = expires_at + interval '1 day' where wallet_id = v_wid and amount = 250;
 
     -- get_wallet
     j := public.wallet_svc_get_wallet(u);
