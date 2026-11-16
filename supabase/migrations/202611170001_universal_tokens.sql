@@ -32,6 +32,9 @@ create table wallet.lot_spends (
 create index lot_spends_lot_idx on wallet.lot_spends (lot_id);
 create index lot_spends_ref_idx on wallet.lot_spends (kind, ref_id);
 
+-- Records which purses this migration closed, so the down script restores exactly those.
+alter table wallet.purses add column migrated_to_lots boolean not null default false;
+
 create table wallet.catalog_prices (
     kind  text not null check (kind in ('product', 'pass')),
     ref   text not null,
@@ -114,7 +117,6 @@ declare
     w       record;
     p       record;
     v_total bigint;
-    v_lot   uuid;
     v_n     int := 0;
 begin
     for w in
@@ -135,25 +137,15 @@ begin
                 'purse', wallet_private.purse_account(w.wallet_id, p.eid),
                 'purse', w.wallet_id::text, p.balance);
             update wallet.purses
-               set balance = 0, status = 'closed'
+               set balance = 0, status = 'closed', migrated_to_lots = true
              where wallet_id = w.wallet_id and eid = p.eid;
             v_total := v_total + p.balance;
         end loop;
 
         if v_total > 0 then
-            select l.id into v_lot
-              from wallet.lots l
-             where l.wallet_id = w.wallet_id and l.topup_id is null and l.status = 'open'
-             order by l.created_at
-             limit 1
-               for update;
-            if found then
-                update wallet.lots set amount = amount + v_total, remaining = remaining + v_total where id = v_lot;
-            else
-                insert into wallet.lots (wallet_id, topup_id, amount, remaining, expires_at)
-                values (w.wallet_id, null, v_total, v_total,
-                        now() + make_interval(months => wallet_private.cfg_int('token_lot_months')::int));
-            end if;
+            insert into wallet.lots (wallet_id, topup_id, amount, remaining, expires_at)
+            values (w.wallet_id, null, v_total, v_total,
+                    now() + make_interval(months => wallet_private.cfg_int('token_lot_months')::int));
             v_n := v_n + 1;
         end if;
     end loop;

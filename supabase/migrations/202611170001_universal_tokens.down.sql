@@ -1,6 +1,6 @@
 -- Reverses 202611170001_universal_tokens.sql. Lot balances go back to per-event purses (the
--- latest-ending event the wallet has a purse for) via adjustment txns; purses closed by the
--- migration on still-open events are reopened. Refuses if a null-eid top-up or a store/ticket
+-- latest-ending purse the migration closed for that wallet) via adjustment txns; exactly the purses
+-- the migration closed (migrated_to_lots) are reopened. Refuses if a null-eid top-up or a store/ticket
 -- revenue ledger entry exists (they cannot be represented in the old schema).
 
 do $$
@@ -24,23 +24,23 @@ begin
         select pu.eid into v_eid
           from wallet.purses pu
           join wallet.events ev on ev.eid = pu.eid
-         where pu.wallet_id = r.wallet_id
+         where pu.wallet_id = r.wallet_id and pu.migrated_to_lots
          order by ev.ends_at desc, pu.eid desc
          limit 1;
         if v_eid is null then
-            raise exception 'cannot reverse: wallet % has lot balance but no purse', r.wallet_id;
+            raise exception 'cannot reverse: wallet % has lot balance but no purse closed by the migration to return it to', r.wallet_id;
         end if;
         perform wallet_private.ledger_post('adjustment', null, v_eid,
             'purse', r.wallet_id::text, 'purse', wallet_private.purse_account(r.wallet_id, v_eid), r.total);
-        update wallet.purses set balance = balance + r.total, status = 'open'
+        update wallet.purses set balance = balance + r.total
          where wallet_id = r.wallet_id and eid = v_eid;
     end loop;
 
-    update wallet.purses pu set status = 'open'
-      from wallet.events ev
-     where ev.eid = pu.eid and ev.status = 'open' and pu.status = 'closed';
+    update wallet.purses set status = 'open' where migrated_to_lots;
 end;
 $$;
+
+alter table wallet.purses drop column migrated_to_lots;
 
 -- The legacy-only view (as created by 202611050001_wallet_core).
 create or replace view wallet_private.balance_drift as

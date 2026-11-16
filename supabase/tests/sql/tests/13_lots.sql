@@ -29,8 +29,8 @@ begin
     perform tst.eq(r.remaining, 1000::bigint, 'lot remaining');
     perform tst.eq(r.status, 'open', 'lot open');
     perform tst.eq(abs(extract(epoch from (r.expires_at - (now() + interval '3 months')))) < 60, true, 'expiry = now + 3 months');
-    perform tst.eq((select amount from wallet.lots where wallet_id = wid), 1000::bigint, 'lot amount');
-    perform tst.eq((select topup_id from wallet.lots where wallet_id = wid), null::uuid, 'migrated lot has no topup');
+    perform tst.eq((select amount from wallet.lots where wallet_id = wid and amount = 1000), 1000::bigint, 'lot amount');
+    perform tst.eq((select topup_id from wallet.lots where wallet_id = wid and amount = 1000), null::uuid, 'migrated lot has no topup');
 
     -- purses closed, forfeited unchanged, balance moved
     perform tst.eq((select count(*) from wallet.purses where wallet_id = wid and status = 'closed' and balance = 0 and forfeited = 0),
@@ -43,6 +43,7 @@ begin
 
     -- idempotent: nothing left to move
     perform tst.eq(wallet_private.migrate_purses_to_lots(), 0, 'second run is a no-op');
+    perform tst.eq((select count(*) from wallet.purses where wallet_id = wid and migrated_to_lots), 2::bigint, 'migrated purses flagged');
     perform tst.eq((select remaining from tst.lots_of(wid)), 1000::bigint, 'lot unchanged after re-run');
 
     -- constraints
@@ -62,7 +63,7 @@ begin
     exception when check_violation then v_bad := true; end;
     perform tst.eq(v_bad, true, 'bad lot status rejected');
     begin
-        insert into wallet.lot_spends (lot_id, kind, amount) values ((select id from wallet.lots where wallet_id = wid), 'payment', 0);
+        insert into wallet.lot_spends (lot_id, kind, amount) values ((select id from wallet.lots where wallet_id = wid limit 1), 'payment', 0);
         v_bad := false;
     exception when check_violation then v_bad := true; end;
     perform tst.eq(v_bad, true, 'zero lot_spend rejected');
@@ -85,8 +86,26 @@ begin
     perform tst.eq(wallet_private.cfg_int('token_lot_months'), 3::bigint, 'token_lot_months = 3');
 
     -- drift view detects a lot with no ledger backing
-    update wallet.lots set remaining = remaining - 1 where wallet_id = wid;
+    update wallet.lots set remaining = remaining - 1 where wallet_id = wid and amount = 1000;
     perform tst.eq((select count(*) from wallet_private.balance_drift), 1::bigint, 'lot/ledger drift detected');
-    update wallet.lots set remaining = remaining + 1 where wallet_id = wid;
+    update wallet.lots set remaining = remaining + 1 where wallet_id = wid and amount = 1000;
     perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'drift cleared');
+end $$;
+
+-- Separate transaction (now() differs): a later migration run gets its own lot and expiry.
+do $$
+declare
+    u   uuid := '00000013-0000-4000-8000-000000000001';
+    wid uuid := tst.wallet_of(u);
+    ec  int;
+begin
+    ec := tst.mk_event('t13-c');
+    perform tst.topup(u, ec, 400);
+    perform tst.eq(wallet_private.migrate_purses_to_lots() >= 1, true, 'second migration creates a lot');
+    perform tst.eq((select count(*) from tst.lots_of(wid)), 2::bigint, 'two lots after second migration');
+    perform tst.eq((select remaining from tst.lots_of(wid) order by expires_at limit 1), 1000::bigint, 'first lot untouched');
+    perform tst.eq((select remaining from tst.lots_of(wid) order by expires_at desc limit 1), 400::bigint, 'second lot 400');
+    perform tst.eq((select max(expires_at) > min(expires_at) from tst.lots_of(wid)), true, 'second lot expires later');
+    perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'no drift after second migration');
+
 end $$;
