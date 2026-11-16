@@ -95,7 +95,7 @@ echo "wallet SQL suite: db=$DB host=$PGHOST:$PGPORT"
 # ---------------------------------------------------------------- setup
 # Up migrations in numeric (= Supabase apply) order; downs run in reverse.
 UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_universal_tokens
-     202611170002_universal_tokens_functions 202611170004_lot_expiry_cron)
+     202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -136,9 +136,23 @@ if [ "$conc_status" -ne 0 ]; then fail "concurrency.sh exited with $conc_status"
 
 run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()'
 
+# ---------------------------------------------------------------- down refuses token-paid orders / tickets
+# 202611170003's guard must raise (14_token_checkout paid orders and tickets with tokens); rolled back.
+out="$("${PSQL[@]}" -1 -f "$MIG/202611170004_lot_expiry_cron.down.sql" -f "$MIG/202611170003_token_checkout.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: orders or tickets paid with tokens exist'; then
+    pass "down: 202611170003 refuses token-paid orders/tickets (rolled back)"
+else
+    fail "down: 202611170003 refuses token-paid orders/tickets (rolled back)" "$out"
+fi
+run_step "refused 0003 down left the spend functions in place" sql -c "
+    do \$\$ begin
+      if to_regprocedure('public.spend_tokens_for_order(uuid)') is null then raise exception 'rolled back too little'; end if;
+    end \$\$"
+
 # ---------------------------------------------------------------- down refuses universal-only data
-# All three downs in ONE transaction: 202611170001's guard must raise (top-ups without an event exist) and
-# everything is rolled back, leaving the test database as it was.
+# The downs in ONE transaction: 202611170001's guard must raise (top-ups without an event exist) and
+# everything is rolled back, leaving the test database as it was. 202611170003's down is left out: its own
+# guard (checked above) would fire first.
 out="$("${PSQL[@]}" -1 -f "$MIG/202611170004_lot_expiry_cron.down.sql" -f "$MIG/202611170002_universal_tokens_functions.down.sql" \
         -f "$MIG/202611170001_universal_tokens.down.sql" 2>&1)"
 if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: topups without an event exist'; then
@@ -174,7 +188,8 @@ must "rev: legacy per-event balance (old functions)" sql -c "
         raise exception 'legacy top-up failed';
       end if;
     end \$\$"
-for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170004_lot_expiry_cron; do
+for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
+         202611170004_lot_expiry_cron; do
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
 run_step "rev: legacy balance now a lot, no drift" sql -c "

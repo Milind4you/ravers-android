@@ -7,6 +7,7 @@
 -- with start/end times in the future, creates 1 organizer and 2 vendors (bar + food stall) with menus
 -- for each event, and makes owner_email an admin plus organizer (supervisor PIN 1234) for all 3 events.
 -- Adds the owner to wallet_beta_users. wallet_enabled stays as it is (false by default).
+-- Seeds wallet.catalog_prices (token checkout prices) from the app catalog.
 -- Re-runnable: fixed ids and ON CONFLICT everywhere.
 
 \if :{?owner_email}
@@ -89,5 +90,40 @@ begin
        and not (c.value ? v_owner::text);
 
     raise notice 'wallet sandbox seeded for % (%)', current_setting('wallet_seed.owner_email'), v_owner;
+end;
+$$;
+
+-- Token checkout prices (wallet.catalog_prices), from the app catalog: products in
+-- features/home/HomeStore.kt, passes ('<event_ref>:<pass id>') in features/party/PartyStore.kt. The server
+-- table is the source of truth for spend_tokens_for_order / _ticket; an app price change needs a matching row.
+-- Skipped on a database where 202611170001 (which creates the table) has not been applied yet.
+do $$
+begin
+    if to_regclass('wallet.catalog_prices') is null then
+        raise notice 'wallet.catalog_prices missing: catalog prices not seeded';
+        return;
+    end if;
+    insert into wallet.catalog_prices (kind, ref, price) values
+        ('product', 'sin-1',     4999),
+        ('product', 'drop-a',    4499),
+        ('product', 'drop-b',    5499),
+        ('product', 'drop-c',    7199),
+        ('product', 'catalog-a', 1999),
+        ('product', 'catalog-b', 2499),
+        ('product', 'catalog-c', 3499),
+        ('product', 'catalog-d', 5499),
+        ('product', 'catalog-e', 3599),
+        ('product', 'catalog-f', 7199),
+        ('pass', 'evt-void-frequency:p1',    799),
+        ('pass', 'evt-void-frequency:p2',    999),
+        ('pass', 'evt-void-frequency:pit',  1299),
+        ('pass', 'evt-void-frequency:deck', 2499),
+        ('pass', 'evt-bassment-004:p1',      899),
+        ('pass', 'evt-bassment-004:pit',    1399),
+        ('pass', 'evt-bassment-004:deck',   2799),
+        ('pass', 'evt-bassment-005:p1',      899),
+        ('pass', 'evt-bassment-005:pit',    1399),
+        ('pass', 'evt-bassment-005:deck',   2799)
+    on conflict (kind, ref) do update set price = excluded.price;
 end;
 $$;

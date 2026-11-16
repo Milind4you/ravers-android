@@ -45,3 +45,73 @@ grant usage on schema public to anon, authenticated, service_role;
 alter default privileges for role postgres grant all on tables    to anon, authenticated, service_role;
 alter default privileges for role postgres grant all on sequences to anon, authenticated, service_role;
 alter default privileges for role postgres grant all on functions to anon, authenticated, service_role;
+
+-- ---------------------------------------------------------------------------------------------------
+-- public.orders / public.tickets: stubs of the live app tables (columns, checks, RLS policies and grants
+-- as on the real project, 16 Nov 2026). They are not created by any wallet migration; the token checkout
+-- migration (202611170003) only widens orders_payment_method_check and adds the spend RPCs. The
+-- payment_method check here is the ORIGINAL ('upi','card') so that widening is exercised.
+create table if not exists public.orders (
+    id               uuid primary key default gen_random_uuid(),
+    user_id          uuid not null references auth.users (id) on delete cascade,
+    items            jsonb not null,
+    shipping_address jsonb not null,
+    total            integer not null,
+    currency         text not null default 'INR',
+    payment_method   text not null,
+    payment_status   text not null default 'pending',
+    status           text not null default 'Placed',
+    checkout_source  text,
+    placed_at        timestamptz not null default now(),
+    constraint orders_checkout_source_check check (checkout_source in ('direct', 'vault')),
+    constraint orders_currency_check check (currency = 'INR'),
+    constraint orders_items_check check (jsonb_typeof(items) = 'array' and jsonb_array_length(items) between 1 and 100),
+    constraint orders_payment_method_check check (payment_method in ('upi', 'card')),
+    constraint orders_payment_status_check check (payment_status in ('pending', 'paid', 'failed', 'refunded')),
+    constraint orders_shipping_address_check check (jsonb_typeof(shipping_address) = 'object'),
+    constraint orders_status_check check (status in ('Placed', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled')),
+    constraint orders_total_check check (total between 0 and 1000000000)
+);
+alter table public.orders enable row level security;
+drop policy if exists orders_insert_own on public.orders;
+create policy orders_insert_own on public.orders for insert to authenticated
+    with check (user_id = auth.uid() and payment_status = 'pending' and status = 'Placed');
+drop policy if exists orders_select_own on public.orders;
+create policy orders_select_own on public.orders for select to authenticated using (user_id = auth.uid());
+revoke all on public.orders from public, anon, authenticated;
+grant select on public.orders to authenticated;
+grant all on public.orders to service_role;
+
+create table if not exists public.tickets (
+    id             uuid primary key default gen_random_uuid(),
+    user_id        uuid not null references auth.users (id) on delete cascade,
+    event_id       text not null,
+    event          jsonb not null,
+    tier           jsonb not null,
+    quantity       integer not null,
+    total          integer not null,
+    currency       text not null default 'INR',
+    payment_status text not null default 'pending',
+    status         text not null default 'Pending',
+    code           text unique,
+    booked_at      timestamptz not null default now(),
+    constraint tickets_event_id_check check (coalesce(event->>'id', '') <> '' and event->>'id' = event_id),
+    constraint tickets_tier_price_check check (jsonb_typeof(tier->'price') = 'number'
+                                               and (tier->>'price')::numeric * quantity = total),
+    constraint tickets_currency_check check (currency = 'INR'),
+    constraint tickets_event_check check (jsonb_typeof(event) = 'object'),
+    constraint tickets_tier_check check (jsonb_typeof(tier) = 'object'),
+    constraint tickets_payment_status_check check (payment_status in ('pending', 'paid', 'failed', 'refunded')),
+    constraint tickets_quantity_check check (quantity between 1 and 20),
+    constraint tickets_status_check check (status in ('Pending', 'Confirmed', 'Used', 'Cancelled')),
+    constraint tickets_user_id_event_id_key unique (user_id, event_id)
+);
+alter table public.tickets enable row level security;
+drop policy if exists tickets_insert_own on public.tickets;
+create policy tickets_insert_own on public.tickets for insert to authenticated
+    with check (user_id = auth.uid() and payment_status = 'pending' and code is null);
+drop policy if exists tickets_select_own on public.tickets;
+create policy tickets_select_own on public.tickets for select to authenticated using (user_id = auth.uid());
+revoke all on public.tickets from public, anon, authenticated;
+grant select on public.tickets to authenticated;
+grant all on public.tickets to service_role;

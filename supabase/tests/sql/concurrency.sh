@@ -222,6 +222,45 @@ check "(f) no SQL errors" 0 "$(count f 'ERROR')"
 check "(f) exactly one burst alert per till" "1,1,1" \
     "$("${QV[@]}" -c "select string_agg(n::text, ',') from (select (select count(*) from wallet.alerts a where a.kind = 'till_decline_burst' and a.subject = t.id::text) as n from wallet.tills t where t.device_id like 'conc-burst-%' order by t.device_id) x")"
 
+# ---------------------------------------------------------------- (g) a till redeem races a store spend
+# Balance 1000: one redeem of 700 and one spend_tokens_for_order costing 700 at the same instant. Both
+# draw the same lots, so exactly one may succeed; the balance ends at 300 with no drift. x5 rounds.
+PAYER_G=000000c0-0000-4000-8000-0000000000e1
+"${Q[@]}" -c "
+insert into wallet.catalog_prices (kind, ref, price) values ('product', 'conc-race-700', 700) on conflict do nothing;
+do \$\$ begin
+    perform tst.mk_user('$PAYER_G', 'conc-g@test');
+    perform tst.mk_key('$PAYER_G', 'conc-key-g');
+end \$\$" > "$OUT/g_setup.txt" 2>&1 || bad "(g) setup" "$(cat "$OUT/g_setup.txt")"
+KID_G="$(kid_of "$PAYER_G")"
+for round in 1 2 3 4 5; do
+    "${QV[@]}" -c "select tst.topup('$PAYER_G', 1000 - (select coalesce(sum(remaining), 0) from wallet.lots l join wallet.wallets w on w.id = l.wallet_id where w.user_id = '$PAYER_G' and l.status = 'open')::bigint)" \
+        > "$OUT/g_top_$round.txt" 2>&1 || bad "(g) round $round top-up" "$(cat "$OUT/g_top_$round.txt")"
+    WID_G="$(wid_of "$PAYER_G")"
+    ORDER_G="$("${QV[@]}" -c "insert into public.orders (user_id, items, shipping_address, total, payment_method, checkout_source)
+        values ('$PAYER_G', '[{\"id\": \"l1\", \"product\": {\"id\": \"conc-race-700\", \"price\": 700}, \"quantity\": 1}]',
+                '{}', 700, 'upi', 'direct') returning id" | head -1)"
+    GO="$("${QV[@]}" -c "select (clock_timestamp() + interval '1 second')::text")"
+    redeem_bg "$OUT/g_redeem_$round.txt" "$(till_of 2)" "$KID_G" "$((100 + round))" "$WID_G" 700 "conc-g-order-$round" 0
+    "${QV[@]}" \
+        -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
+        -c "select set_config('request.jwt.claim.sub', '$PAYER_G', false)" \
+        -c "set role authenticated" \
+        -c "select public.spend_tokens_for_order('$ORDER_G')" \
+        > "$OUT/g_spend_$round.txt" 2>&1 &
+    wait
+    won="$(( $(grep -c '"status": "APPROVED"' "$OUT/g_redeem_$round.txt" || true) + $(grep -c '"ok": true' "$OUT/g_spend_$round.txt" || true) ))"
+    lost="$(( $(grep -c 'INSUFFICIENT_BALANCE' "$OUT/g_redeem_$round.txt" || true) + $(grep -c 'INSUFFICIENT_FUNDS' "$OUT/g_spend_$round.txt" || true) ))"
+    check "(g) round $round: exactly one of redeem / store spend wins" "1|1" "$won|$lost"
+    check "(g) round $round: balance 300" 300 "$(bal_of "$WID_G")"
+    check "(g) round $round: order paid iff the spend won" \
+        "$(grep -c '"ok": true' "$OUT/g_spend_$round.txt" || true)" \
+        "$("${QV[@]}" -c "select count(*) from public.orders where id = '$ORDER_G' and payment_status = 'paid' and payment_method = 'tokens'")"
+done
+check "(g) no SQL errors" 0 "$(count g 'ERROR')"
+check "(g) no drift, ledger balanced" "" "$("${QV[@]}" -c "select tst.check_ledger()" 2>&1)"
+"${Q[@]}" -c "delete from wallet.catalog_prices where ref = 'conc-race-700'" > /dev/null
+
 # ---------------------------------------------------------------- commit-time ledger checks
 out="$("${Q[@]}" -c "
 do \$\$
