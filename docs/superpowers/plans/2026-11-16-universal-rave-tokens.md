@@ -21,6 +21,7 @@
 - Every migration has a `.down.sql`; ledger txns stay balanced and `wallet_private.balance_drift` stays empty.
 - Copy: "1 Rave Token = ₹1"; load notice: "Rave Tokens can be used at any RAVERS.IN party and in the store. Each load expires 3 months after you load it and is not refundable."
 - Everything stays behind `BuildConfig.WALLET_ENABLED` && server `wallet_enabled`; sandbox gateway only.
+- Roles are enforced on the server; admin Receive posts to `platform_revenue` and never changes the admin's balance; test tokens (10,000 per account, `is_test` lots) never reach organizer settlement or revenue and exist only where `test_tokens_enabled` is true.
 - pg_cron job name `wallet_expire_lots`, schedule `30 21 * * *` (03:00 IST); migration skips creating it where pg_cron is unavailable (local test DB).
 
 ## Review Focus
@@ -179,12 +180,34 @@
 - [ ] **Step 4: Run** unit tests (flag on/off) → PASS.
 - [ ] **Step 5: Commit** `feat(app): pay orders and passes with Rave Tokens`.
 
+### Task 9: User & Admin access, Receive Tokens, test tokens
+
+Runs after Task 7 and before Task 8 (ships in v1.1). Spec: "Addendum: User & Admin access, test tokens".
+
+**Files:**
+- Create: `supabase/migrations/202611170005_admin_receive_test_tokens.sql` + `.down.sql`; `supabase/tests/sql/tests/14_admin_test_tokens.sql`
+- Modify: `supabase/functions/wallet/handler.ts` (+ `handler_test.ts`, integration test applies 0005); `supabase/seed/wallet_sandbox.sql` (`test_tokens_enabled` true)
+- App: `features/wallet/WalletStore.kt` (role + receive calls), new `features/wallet/AdminReceiveView.kt`, `features/profile/ProfileView.kt` (admin row), `Route.AdminReceive`; tests `app/src/test/java/com/ravers/app/wallet/AdminReceiveTest.kt`
+
+**Interfaces:**
+- Consumes: `consume_lots`, `restore_lots`, `universal_purse_account`, `ledger_post`, `ensure_wallet`, `is_admin`, `key_for_verify`, QR decode/verify in `_shared` (Tasks 1-4); `QrScanner(active, onCode)`; `WalletStore`, `walletVisible()` (Tasks 5-6).
+- Produces (SQL): tables `wallet.admin_receipts (id, admin_user, kid, ctr, wallet_id, order_id, amount, signed_ts, accepted_at, balance_after, unique(kid,ctr), unique(admin_user, order_id))`, `wallet.admin_role_log`, `wallet.test_grants (wallet_id pk, lot_id, granted_at)`; `wallet.lots.is_test boolean not null default false`; account types `platform_revenue`, `test_funding`; ledger kinds `admin_receipt`, `test_grant`, `test_reclass`; config `test_tokens_enabled` (false in migration), `test_token_grant` = 10000; functions `wallet_private.assign_admin(p_actor uuid, p_target uuid, p_grant boolean) returns jsonb`, `wallet_private.admin_receive(p_admin uuid, p_kid bigint, p_ctr bigint, p_wid uuid, p_eid bigint, p_amount bigint, p_order_id text, p_signed_ts bigint) returns jsonb` (`{ok, status APPROVED|DECLINED, code?, receipt_id, amount, balance, replay}`), `wallet_private.grant_test_tokens(p_wallet uuid) returns boolean`, `wallet_private.grant_test_tokens_all() returns int`; `public.wallet_role()` and `public.wallet_assign_admin(p_target uuid, p_grant boolean)` (authenticated, use `auth.uid()`), `public.wallet_svc_admin_receive(...)`, `public.wallet_svc_admin_receipts(p_admin uuid)` (service_role). `ensure_wallet` grants test tokens to a new wallet when enabled; `redeem` takes the same per-key lock and treats a `(kid,ctr)` in `admin_receipts` as `CODE_USED`; `get_wallet` history adds types `admin_receipt` (label "Paid to RAVERS.IN") and `test_grant` (label "Test tokens").
+- Produces (edge): `POST /wallet/admin/receive {qr, amount, order_id}` → 403 `NOT_ADMIN` for non-admins; `GET /wallet/admin/receipts`.
+- Produces (app): `WalletStore.isAdmin: Boolean` (state, from `wallet_role()` on wallet load, false on error/sign-out), `suspend fun receive(qr: String, amount: Long): ReceiveResult` (`Approved(amount)` / `Declined(message)`), `fun receiveAmountProblem(text: String, maxPayment: Long): String?`.
+
+- [ ] **Step 1: SQL tests first** (`14_admin_test_tokens.sql`, run → FAIL): (a) non-admin `assign_admin` → `NOT_ADMIN`, admin grants then revokes, log rows written, last admin cannot revoke self; (b) admin_receive by non-admin → `NOT_ADMIN`, nothing debited; (c) admin receive 300 from a payer with 1,000 → payer 700, admin balance unchanged, `platform_revenue` +300, drift empty; (d) same `(kid,ctr)` again at a till → `CODE_USED`, and a till-used code at admin receive → `CODE_USED`; same admin+order+amount → replay, no second debit; (e) QR `eid` ≠ 0 → `WRONG_EVENT`; insufficient → `INSUFFICIENT_FUNDS`; (f) `test_tokens_enabled` false → `ensure_wallet` grants nothing; true → new wallet has 10,000 in one `is_test` lot; `grant_test_tokens_all()` gives every existing user exactly one grant (twice → no second grant) and keeps their earlier balance; (g) a 12,000 till payment from 2,000 real + 10,000 test leaves `organizer_payable` +2,000 and `test_funding` net 0 for that wallet's test tokens spent; reversal restores both lots and undoes the reclass; store order paid half-test: `store_revenue` counts only the real part; (h) `wallet_role()` returns `admin`/`user`; down/up reversibility.
+- [ ] **Step 2: Implement** the migration (+ down) until the SQL suite passes; update the sandbox seed.
+- [ ] **Step 3: Edge tests first** (`handler_test.ts`): receive by non-admin → 403; bad signature → `BAD_SIGNATURE`; `amt` ≠ amount → `AMOUNT_MISMATCH`; expired QR → `EXPIRED`; approved passes decoded fields to `wallet_svc_admin_receive`. Implement; run unit + integration → PASS.
+- [ ] **Step 4: App tests first** (`AdminReceiveTest`): `receiveAmountProblem("", 5000)` → "Enter an amount", `"0"` → "Enter an amount", `"6000"` with max 5000 → "Up to 5,000 tokens at a time", `"300"` → null; Profile shows the admin row only when `isAdmin && walletVisible()` (pure helper `showReceiveTokens(isAdmin, walletVisible)`); decline codes map via `WalletMessages.forCode` (`CODE_USED` → existing copy, `NOT_ADMIN` → "Only RAVERS.IN admins can receive tokens."). Implement `AdminReceiveView` (amount → scan → result, existing dark components) and the Profile row "Receive Tokens" / "Take Rave Tokens by QR". Run unit tests flag on/off + `assembleDebug` → PASS.
+- [ ] **Step 5: Commit** (one separate commit for the feature, fixes may follow) `feat(wallet): admin Receive Tokens, server roles and test tokens`.
+- [ ] **Step 6 (Task 8 does it on the emulator):** sign in as USER → 10,000 test tokens visible, no Receive row; pay SIN-1 with tokens; sign in as ADMIN → Receive row; receive 300 from the USER's Pay QR → USER balance −300, ADMIN balance unchanged, both histories show it.
+
 ### Task 8: Ship and verify
 
 **Files:** none new (deploy + release build); update `docs/wallet-test-plan.md` acceptance list for universal tokens.
 
-- [ ] **Step 1: Apply** migrations `202611170001` → `0004` to project `kxbvrkociwrhfiifkvru` (Supabase MCP `apply_migration`), seed `catalog_prices`, deploy `wallet` and `till` edge functions.
+- [ ] **Step 1: Apply** migrations `202611170001` → `0005`, set `test_tokens_enabled` = true and run `grant_test_tokens_all()`, to project `kxbvrkociwrhfiifkvru` (Supabase MCP `apply_migration`), seed `catalog_prices`, deploy `wallet` and `till` edge functions.
 - [ ] **Step 2: Verify server** with SQL: owner wallet shows one open lot with the migrated balance (1,400) expiring 3 months out; `select * from wallet_private.balance_drift` empty; `select * from cron.job where jobname = 'wallet_expire_lots'` returns 1 row.
 - [ ] **Step 3: Build** `./gradlew :app:testDebugUnitTest :app:assembleRelease -PWALLET_ENABLED=true`, install on the emulator.
-- [ ] **Step 4: Emulator checks** (release build): Tokens tab shows one balance + next expiry; Load 500 (no event picker) → balance +500 with a 3-month date; Pay screen has no event; buy SIN-1 with tokens when balance ≥ 4,999 (order paid, balance drops) and option disabled with the hint when short; book a Bassment pass with tokens (ticket Confirmed); set one lot's `expires_at` to the past via SQL → after refresh it is gone and history shows "Expired".
+- [ ] **Step 4: Emulator checks** (release build), including Task 9 Step 6 (USER and ADMIN): Tokens tab shows one balance + next expiry; Load 500 (no event picker) → balance +500 with a 3-month date; Pay screen has no event; buy SIN-1 with tokens when balance ≥ 4,999 (order paid, balance drops) and option disabled with the hint when short; book a Bassment pass with tokens (ticket Confirmed); set one lot's `expires_at` to the past via SQL → after refresh it is gone and history shows "Expired".
 - [ ] **Step 5: Commit** docs update; copy the APK to `../RAVERS-v1.1.apk` and send it.
