@@ -68,6 +68,8 @@ import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
 import com.ravers.app.features.wallet.LivePayBar
 import com.ravers.app.features.wallet.LivePayShortcut
+import com.ravers.app.features.wallet.PayRequestAction
+import com.ravers.app.features.wallet.payRequestAction
 import com.ravers.app.features.wallet.rememberLiveEvent
 import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.launch
@@ -230,6 +232,20 @@ private fun LiveWallet(session: AppSession, selection: AppTab) {
     val hidden = top == Route.WalletPay || top == Route.Till
     LivePayBar(live, hidden = hidden, onPay = { nav.push(Route.WalletPay) })
     LivePayShortcut(live?.event)
+
+    // Shortcut launch: open Pay once the session is up and the wallet is visible. Dropped if the
+    // flags load and the wallet turns out to be off for this user (a failed load keeps it waiting).
+    val visible = walletVisible()
+    val flagsLoaded = session.flags.hasLoaded && session.flags.lastError == null
+    LaunchedEffect(session.pendingPay, visible, flagsLoaded) {
+        val current = session.navigators.getValue(session.selectedTab)
+        val onTop = current.entries.lastOrNull()?.route == Route.WalletPay
+        when (payRequestAction(session.pendingPay, visible, flagsLoaded, onTop)) {
+            PayRequestAction.Push -> { session.pendingPay = false; current.push(Route.WalletPay) }
+            PayRequestAction.Drop -> session.pendingPay = false
+            PayRequestAction.Wait -> Unit
+        }
+    }
 }
 
 /** The app's tab bar: a fluid curved bar whose bump springs to the selected tab. See [FluidTabBar]. */

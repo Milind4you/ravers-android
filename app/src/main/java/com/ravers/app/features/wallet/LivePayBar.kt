@@ -82,6 +82,21 @@ internal val LIVE_LEAD = 2.hours
 
 /** Shortcut id (it just opens the app, where the LIVE bar waits). */
 const val PAY_SHORTCUT_ID = "wallet_pay"
+/** Boolean MainActivity extra on the shortcut intent: open Pay once the wallet is ready. */
+const val EXTRA_OPEN_PAY = "ravers.open_pay"
+
+enum class PayRequestAction { Wait, Push, Drop }
+
+/**
+ * What to do with a pending shortcut pay request: push Pay once the wallet is visible (unless Pay is
+ * already on top), drop it when the flags have loaded with the wallet off, else keep waiting.
+ */
+fun payRequestAction(pending: Boolean, walletVisible: Boolean, flagsLoaded: Boolean, payAlreadyOnTop: Boolean): PayRequestAction = when {
+    !pending -> PayRequestAction.Wait
+    walletVisible -> if (payAlreadyOnTop) PayRequestAction.Drop else PayRequestAction.Push
+    flagsLoaded -> PayRequestAction.Drop
+    else -> PayRequestAction.Wait
+}
 
 private fun parseIso(iso: String): Instant? = runCatching { Instant.parse(iso) }.getOrNull()
 
@@ -214,8 +229,7 @@ private fun LiveDot() {
 
 /**
  * A6: publishes "Pay · <EVENT>" while [event] is live; removes it otherwise (and whenever the
- * wallet is not visible, since [event] is null then). The shortcut just opens the app, where the
- * LIVE bar is one tap from Pay.
+ * wallet is not visible, since [event] is null then). Tapping it opens Pay.
  */
 @Composable
 fun LivePayShortcut(event: OpenEvent?) {
@@ -231,7 +245,7 @@ fun LivePayShortcut(event: OpenEvent?) {
 }
 
 private fun publishPayShortcut(context: Context, event: OpenEvent) {
-    val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW)
+    val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra(EXTRA_OPEN_PAY, true)
     val label = "Pay · ${event.name}"
     val shortcut = ShortcutInfoCompat.Builder(context, PAY_SHORTCUT_ID)
         .setShortLabel(label)
@@ -242,7 +256,7 @@ private fun publishPayShortcut(context: Context, event: OpenEvent) {
     ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
 }
 
-/** Removes the pay shortcut (no live purse, wallet off, or sign-out). Safe to call any time. */
+/** Removes the pay shortcut (no live event, wallet off, or sign-out). Safe to call any time. */
 fun removePayShortcut(context: Context) {
     ShortcutManagerCompat.removeDynamicShortcuts(context, listOf(PAY_SHORTCUT_ID))
 }

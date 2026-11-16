@@ -13,6 +13,7 @@ import com.ravers.app.app.AppViewModel
 import com.ravers.app.app.RootView
 import com.ravers.app.core.theme.RaversTheme
 import com.ravers.app.features.auth.AuthViewModel
+import com.ravers.app.features.wallet.EXTRA_OPEN_PAY
 
 /**
  * A [FragmentActivity] (still an androidx.activity ComponentActivity underneath, so setContent,
@@ -36,6 +37,7 @@ class MainActivity : FragmentActivity() {
         )
         super.onCreate(savedInstanceState)
         // A recreated activity (rotation, process restore) has already handled its launch intent.
+        if (savedInstanceState == null) handlePayShortcut(intent)
         setContent {
             RaversTheme { RootView(vm) }
         }
@@ -44,5 +46,13 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handlePayShortcut(intent)
+    }
+
+    /** A6: the "Pay · <EVENT>" app shortcut asks to open Pay; RootView does it once the wallet is ready. */
+    private fun handlePayShortcut(intent: Intent?) {
+        if (!BuildConfig.WALLET_ENABLED || intent == null || !intent.getBooleanExtra(EXTRA_OPEN_PAY, false)) return
+        intent.removeExtra(EXTRA_OPEN_PAY)
+        vm.requestPay()
     }
 }

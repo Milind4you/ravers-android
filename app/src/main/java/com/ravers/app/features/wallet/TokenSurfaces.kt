@@ -27,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.ravers.app.app.LocalSession
-import com.ravers.app.app.LocalVault
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
@@ -54,10 +53,9 @@ import kotlin.time.Duration.Companion.hours
  */
 
 /**
- * The wallet side of one app event: the user's universal [balance] (spendable tokens), whether they
- * hold a pass for it, and the open wallet event (if any). Tokens are not tied to an event any more.
+ * The wallet side of one app event: the user's universal [balance] (spendable tokens) and the open wallet event. Tokens are not tied to an event.
  */
-data class EventKicks(val balance: Long, val holdsPass: Boolean, val openEvent: OpenEvent) {
+data class EventKicks(val balance: Long, val openEvent: OpenEvent) {
     /** The user has tokens to spend. */
     val canPay: Boolean get() = balance > 0
 
@@ -66,8 +64,8 @@ data class EventKicks(val balance: Long, val holdsPass: Boolean, val openEvent: 
 }
 
 /** The wallet state for [eventRef], or null when it isn't an open wallet event. Pure, for tests. */
-fun kicksFor(eventRef: String, balance: Long, holdsPass: Boolean, openEvents: List<OpenEvent>): EventKicks? =
-    openEvents.firstOrNull { it.eventRef == eventRef }?.let { EventKicks(balance, holdsPass, it) }
+fun kicksFor(eventRef: String, balance: Long, openEvents: List<OpenEvent>): EventKicks? =
+    openEvents.firstOrNull { it.eventRef == eventRef }?.let { EventKicks(balance, it) }
 
 /** The Vault pill's amount: the whole universal balance across lots. */
 fun pillTokens(snapshot: WalletSnapshot?): Long = snapshot?.balance ?: 0L
@@ -87,11 +85,9 @@ private fun parseIso(iso: String): Instant? = runCatching { Instant.parse(iso) }
 fun rememberEventKicks(eventRef: String): EventKicks? {
     if (!walletVisible()) return null
     val store = LocalSession.current.wallet
-    val tickets = LocalVault.current.tickets
     val balance = rememberReadiness().available
     val events = store.events
-    val holds = remember(tickets, eventRef) { tickets.any { it.isActive && it.event.id == eventRef } }
-    return remember(eventRef, balance, holds, events) { kicksFor(eventRef, balance, holds, events) }
+    return remember(eventRef, balance, events) { kicksFor(eventRef, balance, events) }
 }
 
 /**

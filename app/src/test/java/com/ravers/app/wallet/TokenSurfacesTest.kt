@@ -29,16 +29,15 @@ class TokenSurfacesTest {
     }
 
     @Test fun matchesByEventRef() {
-        assertNull(kicksFor("evt-other", 100, true, listOf(open)))
-        val k = kicksFor("evt-void-frequency", 0, true, listOf(open))!!
-        assertTrue(k.holdsPass)
+        assertNull(kicksFor("evt-other", 100, listOf(open)))
+        val k = kicksFor("evt-void-frequency", 0, listOf(open))!!
+        assertEquals(7L, k.openEvent.eid)
         assertFalse(k.canPay)
     }
 
     @Test fun balanceDecidesPay() {
-        assertTrue(kicksFor("evt-void-frequency", 100, true, listOf(open))!!.canPay)
-        assertFalse(kicksFor("evt-void-frequency", 0, true, listOf(open))!!.canPay)
-        assertFalse(kicksFor("evt-void-frequency", 100, false, listOf(open))!!.holdsPass)
+        assertTrue(kicksFor("evt-void-frequency", 100, listOf(open))!!.canPay)
+        assertFalse(kicksFor("evt-void-frequency", 0, listOf(open))!!.canPay)
     }
 
     @Test fun liveWindowStartsTwoHoursEarly() {
