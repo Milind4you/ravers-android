@@ -25,6 +25,7 @@ export const CODES = [
   "NOT_FOUND",
   "TOPUP_INVALID",
   "NOT_ADMIN",
+  "PARTY_CLOSED",
   "INSUFFICIENT_FUNDS",
   "INTERNAL",
 ] as const;
@@ -93,6 +94,7 @@ const MESSAGES: Record<Code, string> = {
   NOT_FOUND: "Not found",
   TOPUP_INVALID: "Top-up not valid",
   NOT_ADMIN: "Only RAVERS.IN admins can receive tokens.",
+  PARTY_CLOSED: "This party is closed for payments.",
   INSUFFICIENT_FUNDS: "Not enough Rave Tokens",
   INTERNAL: "Something went wrong",
 };

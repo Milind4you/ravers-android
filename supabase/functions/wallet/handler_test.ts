@@ -359,9 +359,9 @@ const RECEIPT = "55555555-5555-4555-8555-555555555555";
 const payerKey = await TestKey.generate();
 const strangerKey = await TestKey.generate();
 
-function adminSetup(handlers: Record<string, (a: Record<string, unknown>) => unknown> = {}, isAdmin = true) {
+function adminSetup(handlers: Record<string, (a: Record<string, unknown>) => unknown> = {}, isAdmin = true, partyAdmin = false) {
   return setup({
-    flags_for: () => ({ wallet_enabled: true, staff: [], is_admin: isAdmin }),
+    flags_for: () => ({ wallet_enabled: true, staff: [], is_admin: isAdmin, party_admin: partyAdmin }),
     key_for_verify: () => ({ ok: true, public_key_b64: payerKey.publicB64, wallet_id: WID, status: "active", wallet_status: "active" }),
     admin_receive: (a) => ({ ok: true, status: "APPROVED", receipt_id: RECEIPT, amount: a.p_amount, balance: 700, replay: false }),
     admin_receipts: () => ({ ok: true, receipts: [{ id: RECEIPT, amount: 300, order_id: "rcv-1", accepted_at: "2026-11-16T12:00:00+00:00" }] }),
@@ -376,7 +376,7 @@ async function receiveBody(
   key = payerKey,
 ) {
   const f = { eid: 0, wid: WID, kid: KID, ctr: 5, amt: 300, ts: NOW_S - 2, ...over };
-  return { qr: await key.qr(f), amount: 300, order_id: "rcv-1", ...extra };
+  return { qr: await key.qr(f), amount: 300, order_id: "rcv-1", eid: 7, ...extra };
 }
 
 Deno.test("wallet/admin/receive: non-admin -> 403 NOT_ADMIN before any QR work", async () => {
@@ -389,6 +389,45 @@ Deno.test("wallet/admin/receive: non-admin -> 403 NOT_ADMIN before any QR work",
   assertEquals(g.status, 403);
   assertMatch(g.body, { ok: false, code: "NOT_ADMIN" });
   assertEquals(db.called("admin_receipts").length, 0);
+});
+
+Deno.test("wallet/admin/receive: receive passes eid as p_party", async () => {
+  const { call, db } = adminSetup();
+  await call("POST", "/wallet/admin/receive", { body: await receiveBody({}, { eid: 42 }) });
+  assertEquals(db.called("admin_receive")[0].args.p_party, 42);
+  assertEquals(db.called("admin_receive")[0].args.p_eid, 0, "p_eid stays the QR's signed eid");
+});
+
+Deno.test("wallet/admin/receive: receive without eid is BAD_REQUEST", async () => {
+  const { call, db } = adminSetup();
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody({}, { eid: undefined }) });
+  assertEquals(r.status, 400);
+  assertMatch(r.body, { ok: false, code: "BAD_REQUEST" });
+  assertEquals(db.called("admin_receive").length, 0);
+});
+
+Deno.test("wallet/admin/receive: party admin (is_admin false) is allowed on receive and receipts", async () => {
+  const { call, db } = adminSetup({}, false, true);
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r.status, 200);
+  assertMatch(r.body, { ok: true, status: "APPROVED" });
+  assertEquals(db.called("admin_receive").length, 1);
+  assertEquals((await call("GET", "/wallet/admin/receipts")).status, 200);
+});
+
+Deno.test("wallet/admin/receive: plain user (neither flag) is refused 403", async () => {
+  const { call, db } = adminSetup({}, false, false);
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r.status, 403);
+  assertMatch(r.body, { ok: false, code: "NOT_ADMIN" });
+  assertEquals(db.called("admin_receive").length, 0);
+});
+
+Deno.test("wallet/admin/receive: PARTY_CLOSED from SQL is a 200 DECLINED with the closed message", async () => {
+  const { call } = adminSetup({ admin_receive: () => ({ ok: false, status: "DECLINED", code: "PARTY_CLOSED" }) });
+  const r = await call("POST", "/wallet/admin/receive", { body: await receiveBody() });
+  assertEquals(r.status, 200);
+  assertMatch(r.body, { ok: true, status: "DECLINED", code: "PARTY_CLOSED", message: "This party is closed for payments." });
 });
 
 Deno.test("wallet/admin/receive: approved passes the decoded QR fields to wallet_svc_admin_receive", async () => {
@@ -406,6 +445,7 @@ Deno.test("wallet/admin/receive: approved passes the decoded QR fields to wallet
     p_amount: 300,
     p_order_id: "rcv-1",
     p_signed_ts: NOW_S - 2,
+    p_party: 7,
   });
   assert(!("balance" in r.body), "the payer's balance is not shown to the admin");
 });
@@ -420,7 +460,7 @@ Deno.test("wallet/admin/receive: replay reads 'Already paid'", async () => {
 
 Deno.test("wallet/admin/receive: QR declines (BAD_QR, BAD_SIGNATURE, AMOUNT_MISMATCH, EXPIRED, WRONG_EVENT, WALLET_FROZEN)", async () => {
   const cases: [string, () => Promise<unknown>, string, Record<string, (a: Record<string, unknown>) => unknown>?][] = [
-    ["garbage", () => Promise.resolve({ qr: "RVR1:nope", amount: 300, order_id: "rcv-1" }), "BAD_QR"],
+    ["garbage", () => Promise.resolve({ qr: "RVR1:nope", amount: 300, order_id: "rcv-1", eid: 7 }), "BAD_QR"],
     ["signed by another key", () => receiveBody({}, {}, strangerKey), "BAD_SIGNATURE"],
     ["amt != amount", () => receiveBody({ amt: 299 }), "AMOUNT_MISMATCH"],
     ["older than the window", () => receiveBody({ ts: NOW_S - 181 }), "EXPIRED"],
@@ -451,6 +491,12 @@ Deno.test("wallet/admin/receive: body validation -> 400", async () => {
     { ...(await receiveBody()), amount: "300" },
     { ...(await receiveBody()), order_id: "bad order!" },
     { ...(await receiveBody()), order_id: undefined },
+    { ...(await receiveBody()), eid: undefined },
+    { ...(await receiveBody()), eid: 0 },
+    { ...(await receiveBody()), eid: -3 },
+    { ...(await receiveBody()), eid: 1.5 },
+    { ...(await receiveBody()), eid: "7" },
+    { ...(await receiveBody()), eid: 2147483648 },
   ]) {
     const r = await call("POST", "/wallet/admin/receive", { body });
     assertEquals(r.status, 400, JSON.stringify(body));

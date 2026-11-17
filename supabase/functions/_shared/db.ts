@@ -74,6 +74,7 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
     ["p_amount", "bigint"],
     ["p_order_id", "text"],
     ["p_signed_ts", "bigint"],
+    ["p_party", "int"], // 202611170007_organizer_roles.sql
   ],
   admin_find_replay: [
     ["p_admin", "uuid"],

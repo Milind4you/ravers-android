@@ -5,14 +5,14 @@
 //   GET  /wallet/events
 //   POST /wallet/topups                 {eid, amount}
 //   POST /wallet/topups/{id}/complete   dummy gateway only
-//   POST /wallet/admin/receive          {qr, amount, order_id}  admin only -> 200 APPROVED / DECLINED
-//   GET  /wallet/admin/receipts         admin only: the admin's own receipts, newest 50
+//   POST /wallet/admin/receive          {qr, amount, order_id, eid}  admin or party admin -> 200 APPROVED / DECLINED
+//   GET  /wallet/admin/receipts         admin or party admin: own receipts, newest 50
 //
-// Admin routes answer 403 NOT_ADMIN unless flags_for(user).is_admin; SQL re-checks. Logs carry only
+// Admin routes answer 403 NOT_ADMIN unless flags_for(user).is_admin or .party_admin; SQL re-checks. Logs carry only
 // receipt_id / kid / ctr / code, never the QR string.
 
 import { b64decode, requirePop, requirePublicKey, requireUser, requireWalletEnabled } from "../_shared/auth.ts";
-import { byteaArg } from "../_shared/db.ts";
+import { byteaArg, PG_INT4_MAX } from "../_shared/db.ts";
 import { APPROVED_MESSAGE, type Code, HttpError, isCode, messageFor, REPLAY_MESSAGE } from "../_shared/errors.ts";
 import { gatewayFromEnv, type GatewayAdapter } from "../_shared/gateway.ts";
 import {
@@ -45,6 +45,8 @@ interface Ctx {
   body: Uint8Array;
   /** flags_for(user).is_admin; the SQL admin functions check again. */
   isAdmin: boolean;
+  /** flags_for(user).party_admin: may receive for the party it is an admin of; SQL checks again. */
+  partyAdmin: boolean;
 }
 
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -56,7 +58,7 @@ function requireGateway(deps: Deps): GatewayAdapter {
 }
 
 function requireAdmin(ctx: Ctx): void {
-  if (!ctx.isAdmin) throw new HttpError("NOT_ADMIN");
+  if (!ctx.isAdmin && !ctx.partyAdmin) throw new HttpError("NOT_ADMIN");
 }
 
 function declined(code: Code): Response {
@@ -67,8 +69,8 @@ function declined(code: Code): Response {
  * Admin Receive Tokens: an admin charges a payer's normal Pay QR (v1, eid 0) for RAVERS.IN. Mirrors the
  * till's redeem checks; business outcomes are 200.
  *
- *   0. caller is an admin                       -> 403 NOT_ADMIN
- *   1. body: qr, amount (integer >= 1), order_id -> 400
+ *   0. caller is an admin or party admin                       -> 403 NOT_ADMIN
+ *   1. body: qr, amount (integer >= 1), order_id, eid (the party, integer >= 1) -> 400
  *   2. decode                                   -> BAD_QR
  *   3. key_for_verify(kid), missing             -> WALLET_FROZEN
  *   4. signature                                -> BAD_SIGNATURE
@@ -78,7 +80,7 @@ function declined(code: Code): Response {
  *      for this admin and order keeps its original approval (AMOUNT_MISMATCH if amt != amount, as inside
  *      the window); a code charged otherwise is CODE_USED. So a late retry is never told "expired".
  *   7. amt != amount                            -> AMOUNT_MISMATCH
- *   8. wallet_svc_admin_receive (NOT_ADMIN from SQL -> 403)
+ *   8. wallet_svc_admin_receive with p_party = body eid (NOT_ADMIN from SQL -> 403; PARTY_CLOSED -> declined)
  *
  * The payer's balance is not returned to the admin.
  */
@@ -104,6 +106,7 @@ async function adminReceive(ctx: Ctx): Promise<Response> {
     throw new HttpError("BAD_REQUEST", "order_id must be 1-64 characters [A-Za-z0-9_-]");
   }
   const orderId = b.order_id;
+  const party = requireInt(b.eid, "eid", 1, PG_INT4_MAX);
   const decline = (code: Code, ids: { kid?: number; ctr?: number } = {}) => {
     log("info", "admin_receive_declined", { ...ids, code });
     return declined(code);
@@ -163,6 +166,7 @@ async function adminReceive(ctx: Ctx): Promise<Response> {
     p_amount: amount,
     p_order_id: orderId,
     p_signed_ts: q.ts,
+    p_party: party,
   });
   const res = (r !== null && typeof r === "object" ? r : {}) as Record<string, unknown>;
   if (res.ok === true && res.status === "APPROVED") return receiveApproved(res, ids);
@@ -253,6 +257,6 @@ export function handle(req: Request, deps: Deps): Promise<Response> {
     const body = await readBody(req);
     const user = await requireUser(req, deps);
     const flags = await requireWalletEnabled(deps, user.id);
-    return await r.run({ req, deps, user, body, isAdmin: flags.is_admin === true }, params);
+    return await r.run({ req, deps, user, body, isAdmin: flags.is_admin === true, partyAdmin: flags.party_admin === true }, params);
   });
 }
