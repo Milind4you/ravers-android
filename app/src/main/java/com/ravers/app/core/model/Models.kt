@@ -156,7 +156,8 @@ data class Order(
     val status: String,
     @SerialName("payment_method_id") val paymentMethodID: String? = null,
 ) {
-    val paymentLabel: String get() = if (paymentMethod == "card") "Card" else "UPI"
+    val paidWithTokens: Boolean get() = paymentMethod == "tokens"
+    val paymentLabel: String get() = when (paymentMethod) { "card" -> "Card"; "tokens" -> "Rave Tokens"; else -> "UPI" }
     val isPaid: Boolean get() = paymentStatus == "paid" && status != "Cancelled"
 
     /** Partner membership starts when the order is saved, independently of payment collection. */
@@ -186,6 +187,7 @@ data class Ticket(
     val isActive: Boolean get() = (paymentStatus == "paid" && status == "Confirmed") || isTestPaid
     val grantsEventChat: Boolean get() = paymentStatus == "paid" && (status == "Confirmed" || status == "Used")
     val statusLabel: String get() = if (paymentStatus == "pending") (if (PaymentMode.TEST) "Test payment" else "Payment pending") else status
+    val paidWithTokens: Boolean get() = paymentMethod == "tokens"
 }
 
 // endregion

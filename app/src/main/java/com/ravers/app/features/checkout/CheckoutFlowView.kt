@@ -273,7 +273,8 @@ private fun PaymentView(
                     errorMessage = failure
                 } else {
                     haptics.confirm()
-                    onPlaced(order)
+                    // The order was saved before the charge; show it as the server now holds it.
+                    onPlaced(order.copy(paymentMethod = "tokens", paymentStatus = "paid"))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -401,7 +402,8 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                 Eyebrow("// Order placed", color = Rv.Red)
                 Text("ORDER PLACED", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Test payment approved. No money was charged. Track your items and delivery under Vault → Orders.",
+                    if (order.paidWithTokens) "Paid with Rave Tokens. Track your items and delivery under Vault → Orders."
+                    else "Test payment approved. No money was charged. Track your items and delivery under Vault → Orders.",
                     style = RvType.body,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
@@ -413,7 +415,9 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                         SelectionContainer { Text(order.id.takeLast(8).uppercase(), style = RvType.mono, color = Rv.Text) }
                     }
                     RvDivider()
-                    ReceiptRow("Payment") { Text("TEST · APPROVED", style = RvType.monoS, color = Rv.Success) }
+                    ReceiptRow("Payment") {
+                        Text(if (order.paidWithTokens) "PAID · ${RaveTokens.number(order.total.toLong())} TOKENS" else "TEST · APPROVED", style = RvType.monoS, color = Rv.Success)
+                    }
                     RvDivider()
                     ReceiptRow("Total") { Price(order.total) }
                 }

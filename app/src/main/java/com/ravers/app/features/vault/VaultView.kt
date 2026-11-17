@@ -692,7 +692,7 @@ private fun OrderCard(order: Order, modifier: Modifier = Modifier) {
             }
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
                 Text("${order.address.name} · ${order.address.oneLine}", style = RvType.bodyS, color = Rv.TextMuted)
-                Text("${order.paymentLabel} preference".uppercase(), style = RvType.monoS, color = Rv.TextDim)
+                Text((if (order.paidWithTokens) "Paid with Rave Tokens" else "${order.paymentLabel} preference").uppercase(), style = RvType.monoS, color = Rv.TextDim)
             }
         }
     }

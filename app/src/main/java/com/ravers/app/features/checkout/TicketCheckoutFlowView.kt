@@ -167,7 +167,8 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                     errorMessage = failure
                 } else {
                     haptics.confirm()
-                    onBooked(booked)
+                    // The booking was saved before the charge; show it as the server now holds it.
+                    onBooked(booked.copy(paymentMethod = "tokens", paymentStatus = "paid", status = "Confirmed"))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -301,7 +302,8 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
                 Eyebrow("// Booking confirmed", color = Rv.Red)
                 Text("YOU'RE ON THE LIST", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Test payment approved. No money was charged. Your booking is saved in Vault → Passes.",
+                    if (saved.paidWithTokens) "Paid with Rave Tokens. Your pass is saved in Vault → Passes."
+                    else "Test payment approved. No money was charged. Your booking is saved in Vault → Passes.",
                     style = RvType.body,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
@@ -321,8 +323,8 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
                     saved.paymentMethod?.let { method ->
                         RvDivider()
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Eyebrow("Preference", modifier = Modifier.weight(1f))
-                            Text(if (method == "card") "CARD" else "UPI", style = RvType.monoS, color = Rv.Text)
+                            Eyebrow(if (method == "tokens") "Payment" else "Preference", modifier = Modifier.weight(1f))
+                            Text(when (method) { "card" -> "CARD"; "tokens" -> "RAVE TOKENS"; else -> "UPI" }, style = RvType.monoS, color = Rv.Text)
                         }
                     }
                 }
