@@ -8,6 +8,8 @@ import com.ravers.app.features.home.ProductDetailView
 import com.ravers.app.features.match.ChatView
 import com.ravers.app.features.match.EventChatView
 import com.ravers.app.features.match.MatchesInboxView
+import com.ravers.app.features.organizer.OrganizerPartyView
+import com.ravers.app.features.organizer.OrganizerView
 import com.ravers.app.features.party.EventDetailView
 import com.ravers.app.features.profile.AccountSettingsView
 import com.ravers.app.features.profile.EditProfileView
@@ -37,8 +39,12 @@ sealed interface Route {
     data object Till : Route
     /** Pay with Rave Tokens (wallet flag only). */
     data object WalletPay : Route
-    /** Receive Tokens by QR (RAVERS.IN admins, wallet flag only). */
-    data object AdminReceive : Route
+    /** Organizer: party list or an admin's only party (admins / super admins, wallet flag only). */
+    data object Organizer : Route
+    /** One party's takings and team (from the Organizer list). */
+    data class OrganizerParty(val eid: Int) : Route
+    /** Take payment at party [eid]: the Receive Tokens scan + amount flow with the party fixed. */
+    data class OrganizerTake(val eid: Int) : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -62,6 +68,8 @@ fun RouteContent(route: Route) {
         Route.AccountSettings -> AccountSettingsView()
         Route.Till -> TillEntry()
         is Route.WalletPay -> WalletPayEntry()
-        Route.AdminReceive -> AdminReceiveView()
+        Route.Organizer -> OrganizerView()
+        is Route.OrganizerParty -> OrganizerPartyView(route.eid)
+        is Route.OrganizerTake -> AdminReceiveView(route.eid)
     }
 }

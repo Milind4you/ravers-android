@@ -74,13 +74,16 @@ object OrganizerMessages {
         "NO_SUCH_USER" -> NO_SUCH_USER
         "NOT_ADMIN" -> "Only RAVERS.IN organizers can see this."
         "NOT_FOUND" -> "That party wasn't found."
-        "BAD_REQUEST" -> "Check the email and try again."
         else -> WalletMessages.forCode(code, message)
     }
 
-    /** `party_admin_set` refusals: as [forCode], but only a super admin may change a party's admins. */
+    /**
+     * `party_admin_set` refusals: as [forCode], but only a super admin may change a party's admins, and a bad
+     * request there means the email (overview refreshes never get the email hint).
+     */
     fun forSetCode(code: String, message: String? = null): String = when (code) {
         "NOT_ADMIN" -> "Only RAVERS.IN super admins can change a party's admins."
+        "BAD_REQUEST" -> "Check the email and try again."
         else -> forCode(code, message)
     }
 }

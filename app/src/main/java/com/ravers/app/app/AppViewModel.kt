@@ -17,6 +17,7 @@ import com.ravers.app.features.checkout.PaymentMethodStore
 import com.ravers.app.features.match.MatchStore
 import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
+import com.ravers.app.features.organizer.OrganizerStore
 import com.ravers.app.features.till.TillStore
 import com.ravers.app.features.vault.VaultStore
 import com.ravers.app.features.vault.VaultTab
@@ -109,6 +110,9 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     private val walletLazy = lazy { WalletStore.create(appContext, userID) }
     val wallet: WalletStore by walletLazy
     val till by lazy { TillStore.create(appContext, userID) }
+    private val organizerLazy = lazy { OrganizerStore.create(userID) }
+    /** Organizer screens (admins / super admins); created only when an Organizer screen opens. */
+    val organizer: OrganizerStore by organizerLazy
 
     var selectedTab by mutableStateOf(AppTab.Home)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
@@ -138,6 +142,7 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     fun close() {
         // Sign-out (or the app going away) forgets the server role; never creates the store just for that.
         if (walletLazy.isInitialized()) wallet.signedOut()
+        if (organizerLazy.isInitialized()) organizer.signedOut()
         scope.cancel()
     }
 }

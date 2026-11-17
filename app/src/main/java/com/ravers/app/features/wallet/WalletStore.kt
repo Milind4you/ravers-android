@@ -229,8 +229,6 @@ class WalletStore(
     var role by mutableStateOf(WalletRole.User)
         private set
 
-    /** Same as `role.isOrganizer`; kept for the current Profile menu until the Organizer row replaces it. */
-    val isAdmin: Boolean get() = role.isOrganizer
     // Admin Receive Tokens flow. Kept here (the session outlives screen recreation) rather than in the
     // composable, so rotation / theme changes never lose an in-flight or unconfirmed receive. Memory only:
     // the scanned code is never saved or logged, and a process restart forgets it (restoreReceive).
@@ -672,7 +670,8 @@ class WalletStore(
                     }
                 }
                 is WalletResult.Declined -> {
-                    if (result.code == "NOT_ADMIN") role = WalletRole.User
+                    // Not an admin of this party, or revoked meanwhile: let the server decide the role again.
+                    if (result.code == "NOT_ADMIN") refreshRole()
                     ReceiveResult.Declined(WalletMessages.forReceiveCode(result.code, result.message))
                 }
                 is WalletResult.Failure -> when (result.kind) {
@@ -756,7 +755,7 @@ class WalletStore(
             WalletResult.Approved(r.value.receipts)
         }
         is WalletResult.Declined -> {
-            if (r.code == "NOT_ADMIN") role = WalletRole.User
+            if (r.code == "NOT_ADMIN") refreshRole()
             r
         }
         is WalletResult.Failure -> r

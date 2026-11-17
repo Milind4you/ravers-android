@@ -91,9 +91,10 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.core.wallet.WalletRole
+import com.ravers.app.features.organizer.organizerMenuVisible
 import com.ravers.app.features.party.scheduledDate
 import com.ravers.app.features.vault.VaultTab
-import com.ravers.app.features.wallet.showReceiveTokens
 import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
@@ -109,14 +110,13 @@ fun ProfileView() {
     val scope = rememberCoroutineScope()
     var openTicketID by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
-    // Wallet staff till: the compile flag short-circuits, so with it off flags are never touched.
-    val showStaffTill = BuildConfig.WALLET_ENABLED && LocalSession.current.flags.showStaffTill
-    // Admin Receive Tokens: the role comes from the server (wallet_role()); the wallet store is only
-    // touched when the wallet is visible at all.
+    // Organizer (party admins and super admins): the role comes from the server (wallet_role()); the wallet
+    // store is only touched when the wallet is visible at all. The Staff till and Receive Tokens screens stay
+    // in the app but have no menu entry.
     val walletShown = BuildConfig.WALLET_ENABLED && walletVisible()
     val walletStore = if (walletShown) LocalSession.current.wallet else null
     LaunchedEffect(walletStore) { walletStore?.refreshRole() }
-    val showReceive = showReceiveTokens(isAdmin = walletStore?.isAdmin == true, walletVisible = walletShown)
+    val showOrganizer = organizerMenuVisible(walletStore?.role ?: WalletRole.User, walletVisible = walletShown)
 
     // Silent refresh: the current profile stays on screen until the new one arrives.
     LaunchedEffect(Unit) { model.load(forceRefresh = true) }
@@ -212,14 +212,10 @@ fun ProfileView() {
                 MenuCard(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l)) {
                     MenuRow("ticket", "Your Passes", "Event tickets and entry QR codes") { appNav.showVault(VaultTab.Passes) }
                     MenuDivider()
-                    if (showStaffTill) {
-                        MenuRow("qrcode", "Staff till", "Take token payments at your event", icon = Icons.Outlined.Badge) {
-                            nav.push(Route.Till)
+                    if (showOrganizer) {
+                        MenuRow("qrcode", "Organizer", "Take payments and see your team's totals", icon = Icons.Outlined.Badge) {
+                            nav.push(Route.Organizer)
                         }
-                        MenuDivider()
-                    }
-                    if (showReceive) {
-                        MenuRow("qrcode", "Receive Tokens", "Take Rave Tokens by QR") { nav.push(Route.AdminReceive) }
                         MenuDivider()
                     }
                     MenuRow("questionmark.circle", "Help & Support", "FAQs and how to reach us") { nav.push(Route.HelpSupport) }

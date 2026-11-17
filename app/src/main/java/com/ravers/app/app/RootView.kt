@@ -229,7 +229,7 @@ private fun LiveWallet(session: AppSession, selection: AppTab) {
     val nav = session.navigators.getValue(selection)
     val top = nav.entries.lastOrNull()?.route
     // Hidden on Pay itself and during the till.
-    val hidden = top == Route.WalletPay || top == Route.Till || top == Route.AdminReceive
+    val hidden = top == Route.WalletPay || top == Route.Till || top is Route.OrganizerTake
     LivePayBar(live, hidden = hidden, onPay = { nav.push(Route.WalletPay) })
     LivePayShortcut(live?.event)
 

@@ -17,7 +17,6 @@ import com.ravers.app.features.wallet.WalletMessages
 import com.ravers.app.features.wallet.WalletStore
 import com.ravers.app.features.wallet.receiveAmountProblem
 import com.ravers.app.features.wallet.receiveOrderId
-import com.ravers.app.features.wallet.showReceiveTokens
 import com.ravers.app.services.WalletRoles
 import com.ravers.app.walletcore.FakeClockSources
 import com.ravers.app.walletcore.FakeKv
@@ -58,15 +57,6 @@ class AdminReceiveTest {
         assertEquals("Up to 5,000 tokens at a time", receiveAmountProblem("99999999999999999999", 5_000))
         assertNull(receiveAmountProblem("300", 5_000))
         assertNull(receiveAmountProblem("5000", 5_000))
-    }
-
-    // -- Profile row --------------------------------------------------------------------------------
-
-    @Test fun receiveRowOnlyForAdminsWithTheWalletVisible() {
-        assertTrue(showReceiveTokens(isAdmin = true, walletVisible = true))
-        assertFalse(showReceiveTokens(isAdmin = false, walletVisible = true))
-        assertFalse(showReceiveTokens(isAdmin = true, walletVisible = false))
-        assertFalse(showReceiveTokens(isAdmin = false, walletVisible = false))
     }
 
     // -- copy ---------------------------------------------------------------------------------------
@@ -140,10 +130,25 @@ class AdminReceiveTest {
         assertEquals(ReceiveResult.Declined("This code was already used"), s.receive("RVR1:qr", 300, eid = 1))
         service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "DECLINED", code = "WALLET_FROZEN"))
         assertEquals(ReceiveResult.Declined("This wallet is blocked."), s.receive("RVR1:qr", 300, eid = 1))
-        // the server says this account is not an admin (revoked meanwhile): the row goes away
+        // NOT_ADMIN (revoked meanwhile, or not an admin of this party): the server decides the role again
         service.receiveReply = WalletResult.Declined("NOT_ADMIN", "Only RAVERS.IN admins can receive tokens.", 403)
+        val before = roles.calls
         assertEquals(ReceiveResult.Declined("Only RAVERS.IN admins can receive tokens."), s.receive("RVR1:qr", 300, eid = 1))
+        assertEquals("role re-read from the server", before + 1, roles.calls)
+        assertEquals("still an admin of other parties", WalletRole.Admin, s.role)
+        roles.reply = WalletResult.Approved("user")
+        s.receive("RVR1:qr", 300, eid = 1)
         assertEquals(WalletRole.User, s.role)
+    }
+
+    @Test fun receiptsNotAdminRereadsTheRole() = runBlocking {
+        val s = store()
+        s.load()
+        service.receiptsReply = WalletResult.Declined("NOT_ADMIN", null, 403)
+        val before = roles.calls
+        s.loadReceipts()
+        assertEquals(before + 1, roles.calls)
+        assertEquals(WalletRole.Admin, s.role)
     }
 
     @Test fun aLostReplyIsOutcomeUnknownNeverNothingTaken() = runBlocking {

@@ -22,9 +22,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,15 +60,17 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.wallet.AdminReceipt
+import com.ravers.app.features.organizer.organizerMenuVisible
 import com.ravers.app.features.till.QrScanner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Instant
 import java.security.MessageDigest
 
 /*
- * Admin Receive Tokens (Task 9): a RAVERS.IN admin takes Rave Tokens from anyone's normal Pay QR, with
- * no party or till. Amount → scan → result. The tokens go to RAVERS.IN; the admin's own balance never
- * changes. Reachable only from the Profile row, which shows only to admins with the wallet visible.
+ * Take payment (Organizer): a party admin or super admin takes Rave Tokens from anyone's normal Pay QR at
+ * one party, with no till. Amount → scan → result. The tokens go to RAVERS.IN for that party; the admin's
+ * own balance never changes. Reachable only from an Organizer party view (Route.OrganizerTake).
  */
 
 /**
@@ -74,9 +78,6 @@ import java.security.MessageDigest
  * config default; the server enforces the real value (AMOUNT_MISMATCH).
  */
 const val RECEIVE_MAX_PAYMENT = 5_000L
-
-/** The Profile "Receive Tokens" row: admins only, and only while the wallet is visible. */
-fun showReceiveTokens(isAdmin: Boolean, walletVisible: Boolean): Boolean = isAdmin && walletVisible
 
 /** Why [text] can't be received yet, or null when it is a whole amount from 1 to [maxPayment]. */
 fun receiveAmountProblem(text: String, maxPayment: Long): String? {
@@ -123,18 +124,22 @@ fun receiveLook(result: ReceiveResult?, hasQr: Boolean): ReceiveLook = when (res
     null -> ReceiveLook.Unconfirmed(WalletMessages.RECEIVE_CHECK_RECEIVED, canRetry = false)
 }
 
-/** Route.AdminReceive. */
+/** How long the approved result shows before returning to the party view. */
+private const val APPROVED_RETURN_MS = 1_500L
+
+/** Route.OrganizerTake: take a payment at party [eid]; an approved payment returns to the party view. */
 @Composable
-fun AdminReceiveView() {
+fun AdminReceiveView(eid: Int) {
     val nav = LocalNavigator.current
     val session = LocalSession.current
     val visible = walletVisible()
     val store = if (visible) session.wallet else null
     LaunchedEffect(store) { store?.refreshRole() }
+    val partyName = if (visible) session.organizer.overview?.parties?.firstOrNull { it.eid == eid }?.name else null
 
-    if (store == null || !showReceiveTokens(store.isAdmin, visible)) {
+    if (store == null || !organizerMenuVisible(store.role, visible)) {
         Column(Modifier.fillMaxSize().background(Rv.Background)) {
-            RvTopBar(onBack = { nav.pop() }, title = "Receive Tokens")
+            RvTopBar(onBack = { nav.pop() }, title = "Take payment")
             RvEmptyState(
                 symbol = "lock.fill",
                 title = "Admins only",
@@ -157,6 +162,16 @@ fun AdminReceiveView() {
 
     LaunchedEffect(store) { store.loadReceipts() }
 
+    // An approved payment goes back to the party view (which refreshes) after a beat, or on DONE. The flow
+    // is reset once this screen has gone (so the exit animation still shows the result), and only once.
+    var left by remember { mutableStateOf(false) }
+    fun backToParty() {
+        if (left) return
+        left = true
+        nav.pop()
+    }
+    DisposableEffect(store) { onDispose { if (left) store.resetReceive() } }
+
     /** Runs in the session scope: the outcome lands in the store even if this screen is recreated. */
     fun submit(block: suspend () -> Unit) {
         session.scope.launch {
@@ -168,15 +183,16 @@ fun AdminReceiveView() {
 
     when (step) {
         ReceiveStep.Amount -> Column(Modifier.fillMaxSize().background(Rv.Background)) {
-            RvTopBar(onBack = { nav.pop() }, title = "Receive Tokens")
+            RvTopBar(onBack = { nav.pop() }, title = "Take payment")
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = RvSpace.gutter),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.l),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                    Eyebrow("RAVERS.IN")
+                    Eyebrow(partyName ?: "RAVERS.IN")
                     Text(
-                        "Enter the amount, then scan the payer's Pay code. The tokens go to RAVERS.IN.",
+                        "Enter the amount, then scan the payer's Pay code. The tokens go to RAVERS.IN" +
+                            (partyName?.let { " for $it." } ?: "."),
                         style = RvType.bodyS,
                         color = Rv.TextMuted,
                     )
@@ -222,7 +238,7 @@ fun AdminReceiveView() {
         ReceiveStep.Scan -> Box(Modifier.fillMaxSize().background(Rv.Background)) {
             QrScanner(
                 active = true,
-                onCode = { code -> submit { store.submitReceive(code, eid = 0) } }, // Task 5 passes the fixed party
+                onCode = { code -> submit { store.submitReceive(code, eid = eid) } },
             )
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(RvSpace.gutter), verticalAlignment = Alignment.CenterVertically) {
                 CircleIconButton("xmark", contentDescription = "Close scanner") { store.showReceiveStep(ReceiveStep.Amount) }
@@ -241,20 +257,27 @@ fun AdminReceiveView() {
             Text("CHECKING CODE…", style = RvType.eyebrow, color = Rv.Text)
         }
 
-        ReceiveStep.Done -> ReceiveResultView(
-            receiveLook(store.receiveResult, store.hasReceiveQr),
-            receipts = store.receipts,
-            onRetry = { submit { store.retryReceive() } },
-            onCheckReceived = {
-                store.resetReceive()
-                session.scope.launch { store.loadReceipts() }
-            },
-            onScanAgain = {
-                store.resetReceive()
-                if (amountText.isNotEmpty()) store.showReceiveStep(ReceiveStep.Scan)
-            },
-            onDone = { store.resetReceive() },
-        )
+        ReceiveStep.Done -> {
+            val look = receiveLook(store.receiveResult, store.hasReceiveQr)
+            if (look is ReceiveLook.Approved) LaunchedEffect(look) {
+                delay(APPROVED_RETURN_MS)
+                backToParty()
+            }
+            ReceiveResultView(
+                look,
+                receipts = store.receipts,
+                onRetry = { submit { store.retryReceive() } },
+                onCheckReceived = {
+                    store.resetReceive()
+                    session.scope.launch { store.loadReceipts() }
+                },
+                onScanAgain = {
+                    store.resetReceive()
+                    if (amountText.isNotEmpty()) store.showReceiveStep(ReceiveStep.Scan)
+                },
+                onDone = { if (look is ReceiveLook.Approved) backToParty() else store.resetReceive() },
+            )
+        }
     }
 }
 
