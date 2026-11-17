@@ -6,10 +6,10 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 
-    <!-- Launch theme: the AV mark on near-black, then hands over to Theme.Ravers. -->
+    <!-- Launch theme: plain black (the intro video takes over), then hands over to Theme.Ravers. -->
     <style name="Theme.Ravers.Starting" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@color/rv_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_brand_mark</item>
+        <item name="windowSplashScreenBackground">@android:color/black</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
         <item name="postSplashScreenTheme">@style/Theme.Ravers</item>
     </style>
 </resources>

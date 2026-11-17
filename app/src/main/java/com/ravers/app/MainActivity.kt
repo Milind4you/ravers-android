@@ -2,17 +2,24 @@ package com.ravers.app
 
 import android.content.Intent
 import android.os.Bundle
-import android.os.SystemClock
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import com.ravers.app.app.AppViewModel
+import com.ravers.app.app.IntroGate
+import com.ravers.app.app.IntroVideo
 import com.ravers.app.app.RootView
 import com.ravers.app.core.theme.RaversTheme
-import com.ravers.app.features.auth.AuthViewModel
 import com.ravers.app.features.wallet.EXTRA_OPEN_PAY
 
 /**
@@ -24,13 +31,7 @@ class MainActivity : FragmentActivity() {
     private val vm: AppViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val splash = installSplashScreen()
-        // Hold the splash while the stored session is restored (at most ~1.2 s),
-        // so a signed-in raver goes straight from the mark to their Home tab.
-        val started = SystemClock.uptimeMillis()
-        splash.setKeepOnScreenCondition {
-            vm.auth.step == AuthViewModel.Step.Launching && SystemClock.uptimeMillis() - started < 1200
-        }
+        installSplashScreen()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -39,7 +40,13 @@ class MainActivity : FragmentActivity() {
         // A recreated activity (rotation, process restore) has already handled its launch intent.
         if (savedInstanceState == null) handlePayShortcut(intent)
         setContent {
-            RaversTheme { RootView(vm) }
+            RaversTheme {
+                var showIntro by rememberSaveable { mutableStateOf(IntroGate.shouldShow()) }
+                Box(Modifier.fillMaxSize()) {
+                    RootView(vm)
+                    if (showIntro) IntroVideo(onDone = { showIntro = false })
+                }
+            }
         }
     }
 

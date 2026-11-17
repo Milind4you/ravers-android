@@ -373,17 +373,6 @@ private fun OtpCell(digit: Char?, active: Boolean, isError: Boolean, modifier: M
 
 @Composable
 fun LoadingScreen() {
-    SignalBackground(Modifier.fillMaxSize().background(Rv.Background)) {
-        Column(
-            Modifier.fillMaxSize().systemBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.weight(1f))
-            Wordmark(width = 240.dp)
-            Spacer(Modifier.height(RvSpace.xxxl))
-            RvLoader(color = Rv.Red, height = 32.dp)
-            Spacer(Modifier.weight(1f))
-            Eyebrow("TUNING IN", color = Rv.TextDim, modifier = Modifier.padding(bottom = RvSpace.xxl))
-        }
-    }
+    // Plain background: the launch intro video covers the session restore.
+    Box(Modifier.fillMaxSize().background(Rv.Background))
 }
