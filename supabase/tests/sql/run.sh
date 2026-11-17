@@ -255,7 +255,9 @@ snapshot_0007() {
         from pg_proc p
        where p.oid in ('wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)'::regprocedure,
                        'public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)'::regprocedure,
-                       'public.wallet_role()'::regprocedure, 'wallet_private.flags_for(uuid)'::regprocedure)
+                       'public.wallet_role()'::regprocedure, 'wallet_private.flags_for(uuid)'::regprocedure,
+                       'wallet_private.admin_find_replay(uuid, bigint, bigint, text, bigint)'::regprocedure,
+                       'wallet_private.admin_receipts(uuid)'::regprocedure)
       union all
       select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
        where conrelid in ('wallet.admin_receipts'::regclass, 'wallet.admin_role_log'::regclass)

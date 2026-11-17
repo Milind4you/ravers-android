@@ -147,6 +147,37 @@ begin
     perform tst.approved(public.wallet_svc_admin_receive(pa1, v_kid, 6, wid, 0, 100, 'p17-o3', ts, e1), false, 'pa1 100');
     perform tst.approved(public.wallet_svc_admin_receive(pa2, v_kid, 7, wid, 0, 50, 'p17-r2', ts, e1), false, 'pa2 50');
 
+    -- replay_after_party_closed: the exact retry keeps its approval; a new receipt is refused
+    update wallet.events set status = 'closed', closed_at = now() where eid = e1;
+    j := public.wallet_svc_admin_receive(pa2, v_kid, 5, wid, 0, 400, 'p17-r1', ts, e1);
+    perform tst.approved(j, true, 'replay_after_party_closed');
+    perform tst.code(public.wallet_svc_admin_receive(pa2, v_kid, 8, wid, 0, 10, 'p17-r3', ts, e1), 'PARTY_CLOSED',
+                     'new receipt at a closed party');
+    perform tst.eq(tst.balance(payer), 950::bigint, 'closed party: nothing charged');
+    update wallet.events set status = 'open', closed_at = null where eid = e1;
+
+    -- party admin replay lookup finds its own receipt
+    j := public.wallet_svc_admin_find_replay(pa2, v_kid, 5, 'p17-r1', 400);
+    perform tst.ok(j, 'party admin find_replay');
+    perform tst.eq(j->>'status', 'APPROVED', 'find_replay: approved');
+    perform tst.eq((j->>'found')::boolean, true, 'find_replay: found');
+    perform tst.eq(public.wallet_svc_admin_find_replay(pa1, v_kid, 5, 'p17-r1', 400)->>'status', 'CODE_USED',
+                   'find_replay: another admin''s receipt is CODE_USED');
+    perform tst.code(public.wallet_svc_admin_find_replay(usr, v_kid, 5, 'p17-r1', 400), 'NOT_ADMIN', 'find_replay: user');
+
+    -- party admin receipts list: its own rows, with the party
+    j := public.wallet_svc_admin_receipts(pa2);
+    perform tst.ok(j, 'party admin receipts');
+    perform tst.eq(jsonb_array_length(j->'receipts'), 2, 'pa2 has two receipts');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'receipts') x
+                     where (x->>'eid')::int = e1 and x->>'party_name' = 'T17 ONE'), 2::bigint, 'rows carry eid and party name');
+    perform tst.eq((select count(*) from jsonb_array_elements(j->'receipts') x
+                     where x->>'order_id' in ('p17-r1', 'p17-r2')), 2::bigint, 'only pa2''s own receipts');
+    perform tst.code(public.wallet_svc_admin_receipts(usr), 'NOT_ADMIN', 'receipts: user');
+    j := public.wallet_svc_admin_receipts(sup);
+    perform tst.eq((select (x->>'eid')::int from jsonb_array_elements(j->'receipts') x where x->>'order_id' = 'p17-s1'), e2,
+                   'super admin receipts carry eid');
+
     -- wallet_role_values
     perform tst.eq(pg_temp.as_user(usr, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb, 'wallet_role user');
     perform tst.eq(pg_temp.as_user(pa1, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb, 'wallet_role party admin');

@@ -16,8 +16,13 @@
 -- removes a party admin by email; each change is logged in wallet.admin_role_log ('party_add' /
 -- 'party_remove'). flags_for() gains party_admin (the edge gate: is_admin or party_admin).
 --
+-- Party admins also use the replay lookup (admin_find_replay) and their own receipts list (admin_receipts,
+-- whose rows now carry eid and party_name). A retry of a committed receipt keeps its original approval even
+-- if the party has closed since (the replay lookup runs before the party checks).
+--
 -- Replaced: wallet_private.admin_receive and public.wallet_svc_admin_receive (8 args -> 9 args, the 8-arg
--- versions dropped), public.wallet_role, wallet_private.flags_for, the admin_role_log action check.
+-- versions dropped), wallet_private.admin_find_replay, wallet_private.admin_receipts, public.wallet_role,
+-- wallet_private.flags_for, the admin_role_log action check.
 -- Reverse with 202611170007_organizer_roles.down.sql.
 
 -- ===========================================================================
@@ -129,23 +134,14 @@ begin
         return wallet_private.err('BAD_REQUEST') || c_declined;
     end if;
 
-    -- 1. Super admins (any party) and this party's admins only.
-    if not wallet_private.is_party_admin(p_admin, p_party) then
-        return wallet_private.err('NOT_ADMIN') || c_declined;
-    end if;
-
-    -- 1b. The party exists and is open.
-    if not exists (select 1 from wallet.events e where e.eid = p_party and e.status = 'open') then
-        return wallet_private.err('PARTY_CLOSED') || c_declined;
-    end if;
-
     -- 2. The normal Pay QR is universal (eid 0); a QR signed for an event belongs to that event's tills.
     if p_eid <> 0 then
         return wallet_private.err('WRONG_EVENT') || c_declined;
     end if;
 
     -- 3. A retry of a committed receipt keeps its original approval, even if the wallet or key has been
-    --    blocked since (only the same admin, order and amount; anything else is checked below).
+    --    blocked, the party closed or the admin's role changed since (only the same admin, order and amount;
+    --    anything else is checked below).
     select a.id, a.amount, a.balance_after into r_rec
       from wallet.admin_receipts a
      where a.kid = p_kid and a.ctr = p_ctr and a.admin_user = p_admin and a.order_id = p_order_id
@@ -153,6 +149,16 @@ begin
     if found then
         return jsonb_build_object('ok', true, 'status', 'APPROVED', 'receipt_id', r_rec.id,
                                   'amount', r_rec.amount, 'balance', r_rec.balance_after, 'replay', true);
+    end if;
+
+    -- 3a. Super admins (any party) and this party's admins only.
+    if not wallet_private.is_party_admin(p_admin, p_party) then
+        return wallet_private.err('NOT_ADMIN') || c_declined;
+    end if;
+
+    -- 3c. The party exists and is open.
+    if not exists (select 1 from wallet.events e where e.eid = p_party and e.status = 'open') then
+        return wallet_private.err('PARTY_CLOSED') || c_declined;
     end if;
 
     -- 3b. Wallet active (FOR SHARE serialises with freeze; lots are locked after it), key active and
@@ -239,6 +245,75 @@ $$;
 
 drop function public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint);
 drop function wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint);
+
+-- Read-only replay lookup for the edge (as find_replay for tills): before declining a signature-valid QR
+-- as EXPIRED or WALLET_FROZEN, the edge asks whether this exact receipt (same admin, kid, ctr, order and
+-- amount) was already taken, so a late retry gets its original approval. Open to super admins and party
+-- admins (any party): the lookup only ever returns the caller's own receipt.
+--   {ok:true, found:false}
+--   {ok:true, found:true, status:'APPROVED', receipt_id, amount, balance, replay:true}
+--   {ok:true, found:true, status:'CODE_USED'}   (the code was charged otherwise: at a till or another receipt)
+create or replace function wallet_private.admin_find_replay(
+    p_admin uuid, p_kid bigint, p_ctr bigint, p_order_id text, p_amount bigint)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    r_rec record;
+begin
+    if not (wallet_private.is_admin(p_admin)
+            or exists (select 1 from wallet.party_admins pa where pa.user_id = p_admin)) then
+        return wallet_private.err('NOT_ADMIN');
+    end if;
+    if p_kid is null or p_ctr is null or p_order_id is null or p_amount is null then
+        return wallet_private.err('BAD_REQUEST');
+    end if;
+    select a.id, a.admin_user, a.order_id, a.amount, a.balance_after into r_rec
+      from wallet.admin_receipts a
+     where a.kid = p_kid and a.ctr = p_ctr;
+    if found then
+        if r_rec.admin_user = p_admin and r_rec.order_id = p_order_id and r_rec.amount = p_amount then
+            return jsonb_build_object('ok', true, 'found', true, 'status', 'APPROVED', 'receipt_id', r_rec.id,
+                                      'amount', r_rec.amount, 'balance', r_rec.balance_after, 'replay', true);
+        end if;
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    if exists (select 1 from wallet.payments p where p.kid = p_kid and p.ctr = p_ctr) then
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    return jsonb_build_object('ok', true, 'found', false);
+end;
+$$;
+
+-- The caller's own receipts, newest 50, for super admins and party admins (any party). Each row carries the
+-- party (eid, party_name; null for receipts taken before parties).
+create or replace function wallet_private.admin_receipts(p_admin uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+    if not (wallet_private.is_admin(p_admin)
+            or exists (select 1 from wallet.party_admins pa where pa.user_id = p_admin)) then
+        return wallet_private.err('NOT_ADMIN');
+    end if;
+    return jsonb_build_object('ok', true, 'receipts', coalesce((
+        select jsonb_agg(jsonb_build_object('id', x.id, 'amount', x.amount, 'order_id', x.order_id,
+                                            'accepted_at', x.accepted_at, 'eid', x.eid, 'party_name', x.party_name)
+                         order by x.accepted_at desc, x.id desc)
+          from (select a.id, a.amount, a.order_id, a.accepted_at, a.eid, e.name as party_name
+                  from wallet.admin_receipts a
+                  left join wallet.events e on e.eid = a.eid
+                 where a.admin_user = p_admin
+                 order by a.accepted_at desc, a.id desc
+                 limit 50) x), '[]'::jsonb));
+end;
+$$;
 
 -- ===========================================================================
 -- Organizer overview and party admin management

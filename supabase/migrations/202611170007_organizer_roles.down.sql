@@ -1,6 +1,7 @@
 -- Reverses 202611170007_organizer_roles.sql: drops party admins, organizer_overview, party_admin_set,
 -- is_party_admin, the party column on admin receipts and the 9-arg admin_receive / wallet_svc_admin_receive;
--- restores admin_receive and wallet_svc_admin_receive (8 args), wallet_role (202611170005), flags_for
+-- restores admin_receive and wallet_svc_admin_receive (8 args), admin_find_replay, admin_receipts,
+-- wallet_role (202611170005), flags_for
 -- (202611050002) and the admin_role_log action check exactly as they were. Refuses while party admins,
 -- party role changes or party-tagged receipts exist (the old schema cannot hold them; the audit trail and
 -- per-party takings are not thrown away).
@@ -200,6 +201,70 @@ as $$
                         join wallet.events e on e.eid = s.eid
                        where s.user_id = p_user), '[]'::jsonb),
         'is_admin', wallet_private.is_admin(p_user));
+$$;
+
+-- Read-only replay lookup for the edge (as find_replay for tills): before declining a signature-valid QR
+-- as EXPIRED or WALLET_FROZEN, the edge asks whether this exact receipt (same admin, kid, ctr, order and
+-- amount) was already taken, so a late retry gets its original approval.
+--   {ok:true, found:false}
+--   {ok:true, found:true, status:'APPROVED', receipt_id, amount, balance, replay:true}
+--   {ok:true, found:true, status:'CODE_USED'}   (the code was charged otherwise: at a till or another receipt)
+create or replace function wallet_private.admin_find_replay(
+    p_admin uuid, p_kid bigint, p_ctr bigint, p_order_id text, p_amount bigint)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    r_rec record;
+begin
+    if not wallet_private.is_admin(p_admin) then
+        return wallet_private.err('NOT_ADMIN');
+    end if;
+    if p_kid is null or p_ctr is null or p_order_id is null or p_amount is null then
+        return wallet_private.err('BAD_REQUEST');
+    end if;
+    select a.id, a.admin_user, a.order_id, a.amount, a.balance_after into r_rec
+      from wallet.admin_receipts a
+     where a.kid = p_kid and a.ctr = p_ctr;
+    if found then
+        if r_rec.admin_user = p_admin and r_rec.order_id = p_order_id and r_rec.amount = p_amount then
+            return jsonb_build_object('ok', true, 'found', true, 'status', 'APPROVED', 'receipt_id', r_rec.id,
+                                      'amount', r_rec.amount, 'balance', r_rec.balance_after, 'replay', true);
+        end if;
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    if exists (select 1 from wallet.payments p where p.kid = p_kid and p.ctr = p_ctr) then
+        return jsonb_build_object('ok', true, 'found', true, 'status', 'CODE_USED');
+    end if;
+    return jsonb_build_object('ok', true, 'found', false);
+end;
+$$;
+
+-- The admin's own receipts, newest 50.
+create or replace function wallet_private.admin_receipts(p_admin uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+    if not wallet_private.is_admin(p_admin) then
+        return wallet_private.err('NOT_ADMIN');
+    end if;
+    return jsonb_build_object('ok', true, 'receipts', coalesce((
+        select jsonb_agg(jsonb_build_object('id', x.id, 'amount', x.amount, 'order_id', x.order_id,
+                                            'accepted_at', x.accepted_at)
+                         order by x.accepted_at desc, x.id desc)
+          from (select a.id, a.amount, a.order_id, a.accepted_at
+                  from wallet.admin_receipts a
+                 where a.admin_user = p_admin
+                 order by a.accepted_at desc, a.id desc
+                 limit 50) x), '[]'::jsonb));
+end;
 $$;
 
 drop function if exists wallet_private.is_party_admin(uuid, int);
