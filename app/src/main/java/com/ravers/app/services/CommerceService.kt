@@ -53,8 +53,9 @@ interface TokenSpending {
 }
 
 /**
- * The signed-in user's wallet role from `public.wallet_role()` ('admin' | 'user'), called as that user.
- * The app only shows admin UI for 'admin'; the server re-checks on every admin call.
+ * The signed-in user's wallet role from `public.wallet_role()` ('super_admin' | 'admin' | 'user'), called as
+ * that user (see [com.ravers.app.core.wallet.WalletRole.parse]). The app only shows organizer UI for admins and
+ * super admins; the server re-checks on every admin call.
  */
 interface WalletRoles {
     suspend fun walletRole(): WalletResult<String>
@@ -81,13 +82,7 @@ class CommerceException(message: String) : Exception(message) {
  */
 class CommerceService(private val expectedUserID: String? = null) : CommerceServicing, TokenSpending, WalletRoles {
 
-    private suspend fun authenticatedClient(): Pair<SupabaseClient, String> {
-        val client = SupabaseProvider.client()
-        val user = client.auth.currentSessionOrNull()?.user ?: client.auth.retrieveUserForCurrentSession()
-        if (!SupabaseProvider.isVerifiedEmailUser(user)) throw CommerceException.notAuthenticated()
-        if (expectedUserID != null && !sameUuid(user.id, expectedUserID)) throw CommerceException.notAuthenticated()
-        return client to user.id
-    }
+    private suspend fun authenticatedClient(): Pair<SupabaseClient, String> = verifiedClient(expectedUserID)
 
     private fun checkOwner(userID: String, client: SupabaseClient) {
         if (client.auth.currentUserOrNull()?.id != userID) throw CommerceException.notAuthenticated()
@@ -221,20 +216,7 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
     }
 
     /** Runs a wallet RPC: transport and auth problems become [WalletResult.Failure]. */
-    private suspend inline fun <T> rpcResult(call: () -> T): WalletResult<T> = try {
-        WalletResult.Approved(call())
-    } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-    } catch (e: CommerceException) {
-        WalletResult.Failure(FailureKind.Auth, "not signed in")
-    } catch (e: HttpRequestException) {
-        WalletResult.Failure(FailureKind.Network, e.javaClass.simpleName)
-    } catch (e: IOException) {
-        WalletResult.Failure(FailureKind.Network, e.javaClass.simpleName)
-    } catch (e: Exception) {
-        if (BuildConfig.DEBUG) Log.w(TAG, e.message ?: e.toString())
-        WalletResult.Failure(FailureKind.Server, e.javaClass.simpleName)
-    }
+    private suspend inline fun <T> rpcResult(call: () -> T): WalletResult<T> = walletRpcResult(TAG, call)
 
     private inline fun <T> guarded(block: () -> T): T = try {
         block()
@@ -266,6 +248,37 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
     private companion object {
         const val TAG = "CommerceService"
     }
+}
+
+/**
+ * The signed-in user's client, as the PostgREST RPCs run (only a verified-email user; [expectedUserID], when
+ * given, must still be the signed-in account). Throws [CommerceException.notAuthenticated] otherwise.
+ */
+internal suspend fun verifiedClient(expectedUserID: String?): Pair<SupabaseClient, String> {
+    val client = SupabaseProvider.client()
+    val user = client.auth.currentSessionOrNull()?.user ?: client.auth.retrieveUserForCurrentSession()
+    if (!SupabaseProvider.isVerifiedEmailUser(user)) throw CommerceException.notAuthenticated()
+    if (expectedUserID != null && !sameUuid(user.id, expectedUserID)) throw CommerceException.notAuthenticated()
+    return client to user.id
+}
+
+/**
+ * Runs a wallet RPC: a missing / switched session becomes [FailureKind.Auth], transport problems
+ * [FailureKind.Network] and anything else (HTTP errors, unreadable replies) [FailureKind.Server].
+ */
+internal suspend inline fun <T> walletRpcResult(tag: String, call: () -> T): WalletResult<T> = try {
+    WalletResult.Approved(call())
+} catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+} catch (e: CommerceException) {
+    WalletResult.Failure(FailureKind.Auth, "not signed in")
+} catch (e: HttpRequestException) {
+    WalletResult.Failure(FailureKind.Network, e.javaClass.simpleName)
+} catch (e: IOException) {
+    WalletResult.Failure(FailureKind.Network, e.javaClass.simpleName)
+} catch (e: Exception) {
+    if (BuildConfig.DEBUG) Log.w(tag, e.message ?: e.toString())
+    WalletResult.Failure(FailureKind.Server, e.javaClass.simpleName)
 }
 
 @Serializable

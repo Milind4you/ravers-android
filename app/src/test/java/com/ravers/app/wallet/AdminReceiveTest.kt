@@ -8,6 +8,7 @@ import com.ravers.app.core.wallet.PendingReconciler
 import com.ravers.app.core.wallet.ServerClock
 import com.ravers.app.core.wallet.WalletLocalState
 import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.features.wallet.ReceiveLook
 import com.ravers.app.features.wallet.ReceiveResult
 import com.ravers.app.features.wallet.ReceiveStep
@@ -83,28 +84,32 @@ class AdminReceiveTest {
 
     // -- role ---------------------------------------------------------------------------------------
 
-    @Test fun isAdminComesFromWalletRoleOnLoad() = runBlocking {
+    @Test fun roleComesFromWalletRoleOnLoad() = runBlocking {
         val s = store()
-        assertFalse("false until loaded", s.isAdmin)
+        assertEquals("a user until loaded", WalletRole.User, s.role)
         s.load()
-        assertTrue(s.isAdmin)
+        assertEquals(WalletRole.Admin, s.role)
         assertEquals(1, roles.calls)
+        roles.reply = WalletResult.Approved("super_admin")
+        s.load()
+        assertEquals(WalletRole.SuperAdmin, s.role)
+        assertTrue(s.role.isOrganizer)
         roles.reply = WalletResult.Approved("user")
         s.load()
-        assertFalse(s.isAdmin)
+        assertEquals(WalletRole.User, s.role)
         roles.reply = WalletResult.Approved("admin")
         s.load()
         roles.reply = WalletResult.Failure(FailureKind.Network)
         s.load()
-        assertFalse("false on error", s.isAdmin)
+        assertEquals("a user on error", WalletRole.User, s.role)
     }
 
-    @Test fun signOutResetsIsAdmin() = runBlocking {
+    @Test fun signOutResetsTheRole() = runBlocking {
         val s = store()
         s.load()
-        assertTrue(s.isAdmin)
+        assertEquals(WalletRole.Admin, s.role)
         s.signedOut()
-        assertFalse(s.isAdmin)
+        assertEquals(WalletRole.User, s.role)
     }
 
     // -- receive ------------------------------------------------------------------------------------
@@ -113,8 +118,9 @@ class AdminReceiveTest {
         val s = store()
         s.load()
         service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", receiptId = "r-1", amount = 300))
-        assertEquals(ReceiveResult.Approved(300), s.receive("RVR1:qr", 300))
+        assertEquals(ReceiveResult.Approved(300), s.receive("RVR1:qr", 300, eid = 2))
         val (qr, amount, orderId) = service.received.single()
+        assertEquals("receive sends eid", listOf(2), service.receivedEids)
         assertEquals("RVR1:qr", qr)
         assertEquals(300L, amount)
         assertEquals(receiveOrderId("RVR1:qr"), orderId)
@@ -131,13 +137,13 @@ class AdminReceiveTest {
         val s = store()
         s.load()
         service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "DECLINED", code = "CODE_USED", message = "This code was already used"))
-        assertEquals(ReceiveResult.Declined("This code was already used"), s.receive("RVR1:qr", 300))
+        assertEquals(ReceiveResult.Declined("This code was already used"), s.receive("RVR1:qr", 300, eid = 1))
         service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "DECLINED", code = "WALLET_FROZEN"))
-        assertEquals(ReceiveResult.Declined("This wallet is blocked."), s.receive("RVR1:qr", 300))
+        assertEquals(ReceiveResult.Declined("This wallet is blocked."), s.receive("RVR1:qr", 300, eid = 1))
         // the server says this account is not an admin (revoked meanwhile): the row goes away
         service.receiveReply = WalletResult.Declined("NOT_ADMIN", "Only RAVERS.IN admins can receive tokens.", 403)
-        assertEquals(ReceiveResult.Declined("Only RAVERS.IN admins can receive tokens."), s.receive("RVR1:qr", 300))
-        assertFalse(s.isAdmin)
+        assertEquals(ReceiveResult.Declined("Only RAVERS.IN admins can receive tokens."), s.receive("RVR1:qr", 300, eid = 1))
+        assertEquals(WalletRole.User, s.role)
     }
 
     @Test fun aLostReplyIsOutcomeUnknownNeverNothingTaken() = runBlocking {
@@ -146,18 +152,18 @@ class AdminReceiveTest {
         // offline / timeout and 5xx: the receipt may have committed
         for (failure in listOf(FailureKind.Network, FailureKind.Server)) {
             service.receiveReply = WalletResult.Failure(failure)
-            val r = s.receive("RVR1:qr", 300)
+            val r = s.receive("RVR1:qr", 300, eid = 1)
             assertEquals(failure.name, ReceiveResult.Unknown(WalletMessages.RECEIVE_UNCONFIRMED), r)
         }
         assertTrue(WalletMessages.RECEIVE_UNCONFIRMED.contains("Received"))
         assertFalse(WalletMessages.RECEIVE_UNCONFIRMED.contains("Nothing was taken"))
         // a retry sends the same QR with the same order id, so a committed receipt replays
         service.receiveReply = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", receiptId = "r-1", amount = 300, replay = true))
-        assertEquals(ReceiveResult.Approved(300, replay = true), s.receive("RVR1:qr", 300))
+        assertEquals(ReceiveResult.Approved(300, replay = true), s.receive("RVR1:qr", 300, eid = 1))
         assertEquals(1, service.received.map { it.third }.distinct().size)
         // a rejected session never reached the server
         service.receiveReply = WalletResult.Failure(FailureKind.Auth)
-        assertEquals(ReceiveResult.Declined(WalletMessages.forFailure(FailureKind.Auth)), s.receive("RVR1:qr", 300))
+        assertEquals(ReceiveResult.Declined(WalletMessages.forFailure(FailureKind.Auth)), s.receive("RVR1:qr", 300, eid = 1))
     }
 
     // -- result screen ------------------------------------------------------------------------------
@@ -184,7 +190,7 @@ class AdminReceiveTest {
         s.setReceiveAmount("300")
         s.showReceiveStep(ReceiveStep.Scan)
         service.receiveReply = WalletResult.Failure(FailureKind.Network)
-        s.submitReceive("RVR1:qr")
+        s.submitReceive("RVR1:qr", eid = 3)
         // a recreated screen reads all of this back from the store
         assertEquals(ReceiveStep.Done, s.receiveStep)
         assertEquals(ReceiveResult.Unknown(WalletMessages.RECEIVE_UNCONFIRMED), s.receiveResult)
@@ -196,6 +202,7 @@ class AdminReceiveTest {
         assertEquals(ReceiveResult.Approved(300, replay = true), s.receiveResult)
         assertFalse("the code is dropped once the outcome is known", s.hasReceiveQr)
         assertEquals(listOf("RVR1:qr", "RVR1:qr"), service.received.map { it.first })
+        assertEquals("RETRY keeps the party", listOf(3, 3), service.receivedEids)
         assertEquals("", s.receiveAmountText)
         // a process restart lands here: the screen was past the scan but the store is fresh
         val fresh = store()
@@ -215,7 +222,8 @@ class AdminReceiveTest {
 
     @Test fun receiveRefusesABadAmountWithoutACall() = runBlocking {
         val s = store()
-        assertEquals(ReceiveResult.Declined("Enter an amount"), s.receive("RVR1:qr", 0))
+        assertEquals(ReceiveResult.Declined("Enter an amount"), s.receive("RVR1:qr", 0, eid = 1))
+        assertEquals(ReceiveResult.Declined(WalletMessages.RECEIVE_NO_PARTY), s.receive("RVR1:qr", 300, eid = 0))
         assertTrue(service.received.isEmpty())
     }
 

@@ -29,6 +29,7 @@ import com.ravers.app.core.wallet.TopupResponse
 import com.ravers.app.core.wallet.WalletKeyInvalidatedException
 import com.ravers.app.core.wallet.WalletLocalState
 import com.ravers.app.core.wallet.WalletResult
+import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.core.wallet.WalletSnapshot
 import com.ravers.app.features.till.TillMessages
 import com.ravers.app.services.CommerceService
@@ -222,12 +223,14 @@ class WalletStore(
     var activeQr by mutableStateOf<PaymentQr?>(null)
         private set
     /**
-     * True when the server says this account is a RAVERS.IN admin (`wallet_role()`), refreshed on every
-     * wallet load; false until then, on any error and after sign-out. Only gates admin UI: the server
-     * re-checks every admin call.
+     * This account's role from the server (`wallet_role()`), refreshed on every wallet load; [WalletRole.User]
+     * until then, on any error and after sign-out. Only gates organizer UI: the server re-checks every admin call.
      */
-    var isAdmin by mutableStateOf(false)
+    var role by mutableStateOf(WalletRole.User)
         private set
+
+    /** Same as `role.isOrganizer`; kept for the current Profile menu until the Organizer row replaces it. */
+    val isAdmin: Boolean get() = role.isOrganizer
     // Admin Receive Tokens flow. Kept here (the session outlives screen recreation) rather than in the
     // composable, so rotation / theme changes never lose an in-flight or unconfirmed receive. Memory only:
     // the scanned code is never saved or logged, and a process restart forgets it (restoreReceive).
@@ -240,6 +243,8 @@ class WalletStore(
         private set
     /** The scanned code, kept only while its outcome is unconfirmed (for RETRY). */
     private var receiveQr: String? = null
+    /** The party of [receiveQr]'s receive, so RETRY charges the same party. */
+    private var receiveEid: Int = 0
     var hasReceiveQr by mutableStateOf(false)
         private set
     /** This admin's recent receipts (GET /wallet/admin/receipts), newest first. */
@@ -256,7 +261,7 @@ class WalletStore(
 
     /**
      * GET /wallet: balances, history, clock sync, pending reconciliation and freeze handling, then the
-     * role ([isAdmin]) unless [refreshRole] is false (the pay screen's charge polling).
+     * role ([role]) unless [refreshRole] is false (the pay screen's charge polling).
      */
     suspend fun load(refreshRole: Boolean = true): WalletResult<WalletSnapshot> {
         isLoading = true
@@ -275,17 +280,17 @@ class WalletStore(
         }
     }
 
-    /** `public.wallet_role()`: [isAdmin] is true only for an 'admin' answer. */
+    /** `public.wallet_role()` into [role]; any error reads as [WalletRole.User]. */
     suspend fun refreshRole() {
-        isAdmin = when (val r = roles.walletRole()) {
-            is WalletResult.Approved -> r.value == "admin"
-            else -> false
+        role = when (val r = roles.walletRole()) {
+            is WalletResult.Approved -> WalletRole.parse(r.value)
+            else -> WalletRole.User
         }
     }
 
     /** Sign-out: forget the role (the next account starts as a user until its own load). */
     fun signedOut() {
-        isAdmin = false
+        role = WalletRole.User
         receipts = emptyList()
         resetReceive()
     }
@@ -642,15 +647,18 @@ class WalletStore(
     // -- admin Receive Tokens ----------------------------------------------------------------------
 
     /**
-     * Admins only: charges the payer's Pay QR [qr] (scanned, never logged) for [amount] tokens to
-     * RAVERS.IN. The order id comes from the QR itself, so re-scanning the same code after a lost reply
-     * replays the first result instead of reading as used. The admin's own balance never changes.
+     * Organizers only: charges the payer's Pay QR [qr] (scanned, never logged) for [amount] tokens to
+     * RAVERS.IN at party [eid] (the server refuses a party the caller does not admin, or one not open; a
+     * non-positive [eid] is refused here without a call). The order id comes from the QR itself, so re-scanning
+     * the same code after a lost reply replays the first result instead of reading as used. The admin's own
+     * balance never changes.
      */
-    suspend fun receive(qr: String, amount: Long): ReceiveResult {
+    suspend fun receive(qr: String, amount: Long, eid: Int): ReceiveResult {
         if (amount <= 0) return ReceiveResult.Declined("Enter an amount")
+        if (eid <= 0) return ReceiveResult.Declined(WalletMessages.RECEIVE_NO_PARTY)
         isWorking = true
         try {
-            val result = service.adminReceive(AdminReceiveRequest(qr = qr, amount = amount, orderId = receiveOrderId(qr)))
+            val result = service.adminReceive(AdminReceiveRequest(qr = qr, amount = amount, orderId = receiveOrderId(qr), eid = eid))
             return when (result) {
                 is WalletResult.Approved -> {
                     val r = result.value
@@ -664,7 +672,7 @@ class WalletStore(
                     }
                 }
                 is WalletResult.Declined -> {
-                    if (result.code == "NOT_ADMIN") isAdmin = false
+                    if (result.code == "NOT_ADMIN") role = WalletRole.User
                     ReceiveResult.Declined(WalletMessages.forReceiveCode(result.code, result.message))
                 }
                 is WalletResult.Failure -> when (result.kind) {
@@ -702,16 +710,17 @@ class WalletStore(
     }
 
     /**
-     * Charges the scanned [qr] for [receiveAmountText] and records the outcome in the store (the caller runs
-     * this in the session scope, so a recreated screen still sees it). The code is kept only while the
-     * outcome is unknown.
+     * Charges the scanned [qr] for [receiveAmountText] at party [eid] and records the outcome in the store (the
+     * caller runs this in the session scope, so a recreated screen still sees it). The code (and its party) is
+     * kept only while the outcome is unknown.
      */
-    suspend fun submitReceive(qr: String) {
+    suspend fun submitReceive(qr: String, eid: Int) {
         val amount = receiveAmountText.toLongOrNull() ?: 0L
         keepReceiveQr(qr)
+        receiveEid = eid
         receiveResult = null
         receiveStep = ReceiveStep.Working
-        val r = receive(qr, amount)
+        val r = receive(qr, amount, eid)
         receiveResult = r
         when (r) {
             is ReceiveResult.Approved -> { receiveAmountText = ""; keepReceiveQr(null) }
@@ -722,10 +731,10 @@ class WalletStore(
         loadReceipts()
     }
 
-    /** RETRY after an unconfirmed outcome: the same code (so the same order id) and amount. */
+    /** RETRY after an unconfirmed outcome: the same code (so the same order id), amount and party. */
     suspend fun retryReceive() {
         val qr = receiveQr ?: return
-        submitReceive(qr)
+        submitReceive(qr, receiveEid)
     }
 
     /**
@@ -747,7 +756,7 @@ class WalletStore(
             WalletResult.Approved(r.value.receipts)
         }
         is WalletResult.Declined -> {
-            if (r.code == "NOT_ADMIN") isAdmin = false
+            if (r.code == "NOT_ADMIN") role = WalletRole.User
             r
         }
         is WalletResult.Failure -> r
@@ -782,6 +791,8 @@ object WalletMessages {
         "Not confirmed. Check Received for this payment before asking for a new code."
     const val RECEIVE_UNCONFIRMED =
         "Not confirmed. It may have gone through: retry with the same code, or check Received before asking for a new one."
+    /** A receive with no party chosen (never sent). */
+    const val RECEIVE_NO_PARTY = "Choose a party first."
 
     fun forFailure(kind: FailureKind): String = when (kind) {
         FailureKind.Network -> NETWORK
@@ -801,6 +812,7 @@ object WalletMessages {
         "FROZEN" -> "Your wallet is blocked. Contact support."
         "NOT_ADMIN" -> "Only RAVERS.IN admins can receive tokens."
         "NOT_ELIGIBLE" -> "That account can't be made an admin."
+        "PARTY_CLOSED" -> "This party isn't taking payments."
         // Pay QR declines (admin Receive Tokens): the till's wording.
         "CODE_USED", "EXPIRED", "AMOUNT_MISMATCH", "BAD_QR", "BAD_SIGNATURE", "WRONG_EVENT", "ORDER_ALREADY_PAID" ->
             TillMessages.forCode(code)

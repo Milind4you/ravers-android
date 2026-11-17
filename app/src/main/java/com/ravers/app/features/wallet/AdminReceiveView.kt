@@ -222,7 +222,7 @@ fun AdminReceiveView() {
         ReceiveStep.Scan -> Box(Modifier.fillMaxSize().background(Rv.Background)) {
             QrScanner(
                 active = true,
-                onCode = { code -> submit { store.submitReceive(code) } },
+                onCode = { code -> submit { store.submitReceive(code, eid = 0) } }, // Task 5 passes the fixed party
             )
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(RvSpace.gutter), verticalAlignment = Alignment.CenterVertically) {
                 CircleIconButton("xmark", contentDescription = "Close scanner") { store.showReceiveStep(ReceiveStep.Amount) }

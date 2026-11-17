@@ -197,9 +197,11 @@ data class AdminReceiveRequest(
     val qr: String,
     val amount: Long,
     @SerialName("order_id") val orderId: String,
+    /** The party (wallet event id) the tokens are taken for; the caller must be its admin or a super admin. */
+    val eid: Int,
 ) {
     /** Never log the QR string. */
-    override fun toString(): String = "AdminReceiveRequest(amount=$amount, orderId=$orderId)"
+    override fun toString(): String = "AdminReceiveRequest(amount=$amount, orderId=$orderId, eid=$eid)"
 }
 
 /** 200 reply: `status` APPROVED (receipt_id, amount, replay) or DECLINED (code, message). */

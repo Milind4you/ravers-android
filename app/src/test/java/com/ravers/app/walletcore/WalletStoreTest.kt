@@ -43,6 +43,8 @@ class FakeWalletService : WalletServicing {
     var receiveReply: WalletResult<AdminReceiveResponse> = WalletResult.Approved(AdminReceiveResponse(status = "APPROVED", amount = 0))
     /** (qr, amount, order id) per admin receive call. */
     val received = mutableListOf<Triple<String, Long, String>>()
+    /** The party (`eid`) of each admin receive call. */
+    val receivedEids = mutableListOf<Int>()
     var receiptsReply: WalletResult<AdminReceiptsResponse> = WalletResult.Approved(AdminReceiptsResponse())
     var registerResult: (KeyRegisterRequest) -> WalletResult<KeyRegisterResponse> = {
         WalletResult.Approved(KeyRegisterResponse(kid = 42, walletId = WID, serverTimeMs = SERVER_MS))
@@ -80,6 +82,7 @@ class FakeWalletService : WalletServicing {
     override suspend fun adminReceive(request: AdminReceiveRequest): WalletResult<AdminReceiveResponse> {
         calls += "admin receive ${request.amount}"
         received += Triple(request.qr, request.amount, request.orderId)
+        receivedEids += request.eid
         return receiveReply
     }
 

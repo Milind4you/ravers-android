@@ -1,0 +1,42 @@
+package com.ravers.app.services
+
+import com.ravers.app.core.wallet.OrganizerOverview
+import com.ravers.app.core.wallet.PartyAdminSetRequest
+import com.ravers.app.core.wallet.SpendResult
+import com.ravers.app.core.wallet.WalletJson
+import com.ravers.app.core.wallet.WalletResult
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
+
+/**
+ * Organizer data for admins and super admins, through PostgREST RPCs called as the signed-in user (the server
+ * decides what each caller may see or change). `{ok:false, code}` replies come back as
+ * [WalletResult.Approved] with `ok = false`; transport and auth problems are [WalletResult.Failure].
+ */
+interface OrganizerServicing {
+    /** `public.organizer_overview()`: the caller's parties with their admins' totals. */
+    suspend fun overview(): WalletResult<OrganizerOverview>
+
+    /** `public.party_admin_set(p_eid, p_email, p_add)` (super admin only): add or remove a party admin. */
+    suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean): WalletResult<SpendResult>
+}
+
+class OrganizerService(private val expectedUserID: String? = null) : OrganizerServicing {
+
+    override suspend fun overview(): WalletResult<OrganizerOverview> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("organizer_overview").data
+        WalletJson.decodeFromString(OrganizerOverview.serializer(), body)
+    }
+
+    override suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean): WalletResult<SpendResult> =
+        walletRpcResult(TAG) {
+            val (client, _) = verifiedClient(expectedUserID)
+            val body = client.postgrest.rpc("party_admin_set", PartyAdminSetRequest(eid, email, add)).data
+            WalletJson.decodeFromString(SpendResult.serializer(), body)
+        }
+
+    private companion object {
+        const val TAG = "OrganizerService"
+    }
+}

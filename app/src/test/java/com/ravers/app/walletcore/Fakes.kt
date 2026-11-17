@@ -5,14 +5,18 @@ import com.ravers.app.core.net.WireResponse
 import com.ravers.app.core.net.WireTransport
 import com.ravers.app.core.wallet.ClockSources
 import com.ravers.app.core.wallet.EcdsaLowS
+import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.EcdsaP256
 import com.ravers.app.core.wallet.PayerAuthMode
 import com.ravers.app.core.wallet.PayerKeyStore
 import com.ravers.app.core.wallet.PayerSigningSession
 import com.ravers.app.core.wallet.RawSigner
+import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletKeyInvalidatedException
 import com.ravers.app.core.wallet.WalletKv
+import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.services.AccessTokenProvider
+import com.ravers.app.services.OrganizerServicing
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -126,3 +130,19 @@ class FakeTransport : WireTransport {
 }
 
 fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+/** [OrganizerServicing] with canned replies; records each `party_admin_set` call. */
+class FakeOrganizerService : OrganizerServicing {
+    var overviewReply: WalletResult<OrganizerOverview> =
+        WalletResult.Approved(OrganizerOverview(ok = true))
+    var setReply: WalletResult<SpendResult> =
+        WalletResult.Approved(SpendResult(ok = true))
+    var overviewCalls = 0
+    /** (eid, email, add) per call. */
+    val sets = mutableListOf<Triple<Int, String, Boolean>>()
+
+    override suspend fun overview() = overviewReply.also { overviewCalls++ }
+
+    override suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean) =
+        setReply.also { sets += Triple(eid, email, add) }
+}
