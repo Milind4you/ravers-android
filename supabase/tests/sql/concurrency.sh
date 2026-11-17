@@ -281,7 +281,7 @@ for round in 1 2 3; do
         "${QV[@]}" \
             -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
             -c "set role service_role" \
-            -c "select public.wallet_svc_admin_receive('$ADMIN_H', $KID_H, $((200 + round)), '$WID_H', 0, 100, 'conc-h-adm-$round-$i', $TS)" \
+            -c "select public.wallet_svc_admin_receive('$ADMIN_H', $KID_H, $((200 + round)), '$WID_H', 0, 100, 'conc-h-adm-$round-$i', $TS, $EID)" \
             > "$OUT/h_${round}_adm_$i.txt" 2>&1 &
     done
     wait

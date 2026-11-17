@@ -26,7 +26,7 @@ begin
     select value into v_beta_before from wallet.app_config where key = 'wallet_beta_users';
 
     j := public.wallet_svc_flags_for(u);
-    perform tst.eq(j, '{"wallet_enabled": false, "staff": [], "is_admin": false}'::jsonb, 'default flags');
+    perform tst.eq(j, '{"wallet_enabled": false, "staff": [], "is_admin": false, "party_admin": false}'::jsonb, 'default flags');
     perform tst.eq(j ? 'ok', false, 'same shape as get_wallet_flags (no ok key)');
 
     -- beta list
@@ -84,7 +84,7 @@ $$;
 select set_config('request.jwt.claim.sub', '', false);
 do $$
 begin
-    perform tst.eq(public.get_wallet_flags(), '{"wallet_enabled": false, "staff": [], "is_admin": false}'::jsonb,
+    perform tst.eq(public.get_wallet_flags(), '{"wallet_enabled": false, "staff": [], "is_admin": false, "party_admin": false}'::jsonb,
                    'get_wallet_flags without a user');
 end;
 $$;

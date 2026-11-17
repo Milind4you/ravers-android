@@ -96,7 +96,8 @@ echo "wallet SQL suite: db=$DB host=$PGHOST:$PGPORT"
 # Up migrations in numeric (= Supabase apply) order; downs run in reverse.
 UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_universal_tokens
      202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
-     202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer)
+     202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
+     202611170007_organizer_roles)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -146,6 +147,19 @@ if [ "$conc_status" -ne 0 ]; then fail "concurrency.sh exited with $conc_status"
 
 run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()'
 
+# ---------------------------------------------------------------- down refuses party admins / party receipts
+# 202611170007's guard must raise (17_organizer_roles made party admins, party log rows and party receipts).
+out="$("${PSQL[@]}" -1 -f "$MIG/202611170007_organizer_roles.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: party admins, party role changes or party receipts exist'; then
+    pass "down: 202611170007 refuses party admins / party receipts (rolled back)"
+else
+    fail "down: 202611170007 refuses party admins / party receipts (rolled back)" "$out"
+fi
+run_step "refused 0007 down left organizer_overview in place" sql -c "
+    do \$\$ begin
+      if to_regprocedure('public.organizer_overview()') is null then raise exception 'rolled back too little'; end if;
+    end \$\$"
+
 # ---------------------------------------------------------------- down refuses admin receipts / test tokens
 # 202611170005's guard must raise (15_admin_test_tokens made receipts and test grants); rolled back.
 out="$("${PSQL[@]}" -1 -f "$MIG/202611170005_admin_receive_test_tokens.down.sql" 2>&1)"
@@ -156,7 +170,7 @@ else
 fi
 run_step "refused 0005 down left admin_receive in place" sql -c "
     do \$\$ begin
-      if to_regprocedure('wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)') is null then
+      if to_regprocedure('wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint, int)') is null then
         raise exception 'rolled back too little';
       end if;
     end \$\$"
@@ -234,10 +248,33 @@ snapshot_0005() {
       select 'config ' || key || '=' || value::text from wallet.app_config
       order by 1"
 }
+# What 202611170007 replaces, so its down can be checked to put back exactly the previous versions.
+snapshot_0007() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid in ('wallet_private.admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)'::regprocedure,
+                       'public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)'::regprocedure,
+                       'public.wallet_role()'::regprocedure, 'wallet_private.flags_for(uuid)'::regprocedure)
+      union all
+      select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+       where conrelid in ('wallet.admin_receipts'::regclass, 'wallet.admin_role_log'::regclass)
+      union all
+      select 'column ' || table_name || '.' || column_name || ' ' || data_type from information_schema.columns
+       where table_schema = 'wallet' and table_name in ('admin_receipts', 'admin_role_log')
+      union all
+      select 'index ' || indexname || ' ' || indexdef from pg_indexes
+       where schemaname = 'wallet' and tablename in ('admin_receipts', 'admin_role_log')
+      order by 1"
+}
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
-         202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer; do
+         202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer \
+         202611170007_organizer_roles; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
+    fi
+    if [ "$m" = 202611170007_organizer_roles ]; then
+        snapshot_0007 > "$WORK/before_0007.txt" || fail "snapshot before 0007"
     fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
@@ -259,6 +296,14 @@ run_step "rev: legacy balance now a lot, no drift" sql -c "
 for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
     m="${UPS[$i]}"
     run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202611170007_organizer_roles ]; then
+        snapshot_0007 > "$WORK/after_0007_down.txt" || fail "snapshot after 0007 down"
+        if diff -u "$WORK/before_0007.txt" "$WORK/after_0007_down.txt" > "$WORK/diff_0007.txt"; then
+            pass "down: 202611170007 restores the replaced functions, checks and columns exactly"
+        else
+            fail "down: 202611170007 restores the replaced functions, checks and columns exactly" "$(cat "$WORK/diff_0007.txt")"
+        fi
+    fi
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/after_0005_down.txt" || fail "snapshot after 0005 down"
         if diff -u "$WORK/before_0005.txt" "$WORK/after_0005_down.txt" > "$WORK/diff_0005.txt"; then

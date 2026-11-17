@@ -66,7 +66,7 @@ begin
         perform tst.eq(has_function_privilege('service_role', f, 'EXECUTE'), false, 'service_role cannot execute ' || f);
     end loop;
     perform tst.eq(has_function_privilege('authenticated',
-                   'public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint)', 'EXECUTE'),
+                   'public.wallet_svc_admin_receive(uuid, bigint, bigint, uuid, bigint, bigint, text, bigint, integer)', 'EXECUTE'),
                    false, 'admin_receive wrapper is service_role only');
     perform tst.eq((select count(*) from pg_proc p, aclexplode(p.proacl) a
                      where p.oid = 'wallet_private.test_reclass(text, uuid, integer, text, text)'::regprocedure
@@ -134,7 +134,7 @@ begin
     perform tst.eq((select count(*) from wallet.admins) > 1, true, 'other admins restored by the rollback');
 
     -- public wrappers use auth.uid(); u and t are not in the beta list, so the wallet is off for them
-    perform tst.eq(pg_temp.as_user(owner_u, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb, 'wallet_role admin');
+    perform tst.eq(pg_temp.as_user(owner_u, 'select to_jsonb(public.wallet_role())'), '"super_admin"'::jsonb, 'wallet_role super admin');
     perform tst.code(pg_temp.as_user(u, format('select public.wallet_assign_admin(%L, true)', t)), 'WALLET_DISABLED',
                      'wallet_assign_admin with the wallet off');
     perform tst.cfg('wallet_enabled', 'true');
@@ -142,7 +142,7 @@ begin
     perform tst.code(pg_temp.as_user(u, format('select public.wallet_assign_admin(%L, true)', t)), 'NOT_ADMIN',
                      'wallet_assign_admin by a user');
     perform tst.ok(pg_temp.as_user(owner_u, format('select public.wallet_assign_admin(%L, true)', t)), 'wallet_assign_admin by admin');
-    perform tst.eq(pg_temp.as_user(t, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb, 'wallet_role after grant');
+    perform tst.eq(pg_temp.as_user(t, 'select to_jsonb(public.wallet_role())'), '"super_admin"'::jsonb, 'wallet_role after grant');
     perform tst.cfg('wallet_enabled', 'false');
     perform tst.eq(pg_temp.as_user(t, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb, 'wallet_role: wallet off for t');
     perform tst.ok(pg_temp.as_user(owner_u, format('select public.wallet_assign_admin(%L, false)', t)), 'wallet_assign_admin revoke');
@@ -179,8 +179,8 @@ begin
     perform tst.eq(pg_temp.as_user(anon_c, 'select to_jsonb(public.wallet_role())'), '"user"'::jsonb, 'anonymous caller is a user');
     perform tst.code(pg_temp.as_user(anon_c, format('select public.wallet_assign_admin(%L, true)', tgt)), 'NOT_ADMIN',
                      'anonymous caller cannot assign');
-    perform tst.eq(pg_temp.as_user(off_adm, 'select to_jsonb(public.wallet_role())'), '"admin"'::jsonb,
-                   'wallet on for everyone: the admin reads admin');
+    perform tst.eq(pg_temp.as_user(off_adm, 'select to_jsonb(public.wallet_role())'), '"super_admin"'::jsonb,
+                   'wallet on for everyone: the admin reads super_admin');
     perform tst.cfg('wallet_enabled', 'false');
     delete from wallet.admins where user_id = anon_c;
 
@@ -228,13 +228,13 @@ begin
     rev0 := (select coalesce(sum(e2.amount), 0)::bigint from wallet.ledger_entries e2 where e2.account_type = 'platform_revenue');
 
     -- (b) non-admin -> NOT_ADMIN, nothing debited
-    perform tst.code(public.wallet_svc_admin_receive(rando, v_kid, 1, wid, 0, 300, 'adm-o1', ts), 'NOT_ADMIN', 'non-admin receive');
-    perform tst.code(public.wallet_svc_admin_receive(null, v_kid, 1, wid, 0, 300, 'adm-o1', ts), 'BAD_REQUEST', 'no admin id');
+    perform tst.code(public.wallet_svc_admin_receive(rando, v_kid, 1, wid, 0, 300, 'adm-o1', ts, e), 'NOT_ADMIN', 'non-admin receive');
+    perform tst.code(public.wallet_svc_admin_receive(null, v_kid, 1, wid, 0, 300, 'adm-o1', ts, e), 'BAD_REQUEST', 'no admin id');
     perform tst.eq(tst.balance(payer), 1000::bigint, 'non-admin: payer untouched');
     perform tst.eq((select count(*) from wallet.admin_receipts where kid = v_kid), 0::bigint, 'non-admin: no receipt');
 
     -- (c) admin receives 300 from a payer with 1000
-    j := public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts);
+    j := public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts, e);
     perform tst.approved(j, false, 'admin receive 300');
     perform tst.eq((j->>'amount')::bigint, 300::bigint, 'receive: amount');
     perform tst.eq((j->>'balance')::bigint, 700::bigint, 'receive: payer balance in reply');
@@ -268,15 +268,15 @@ begin
     perform tst.eq(jsonb_array_length(public.wallet_svc_admin_receipts(adm2)->'receipts'), 0, 'other admin has no receipts');
 
     -- (d) replay: same admin + order + amount + (kid, ctr) -> APPROVED replay, no second debit
-    j := public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts);
+    j := public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts, e);
     perform tst.approved(j, true, 'receive replay');
     perform tst.eq((j->>'receipt_id')::uuid, rid, 'replay: same receipt');
     perform tst.eq(tst.balance(payer), 700::bigint, 'replay: no second debit');
     perform tst.eq((select count(*) from wallet.ledger_txns where kind = 'admin_receipt' and ref_id = rid), 1::bigint, 'replay: one txn');
     -- same (kid, ctr) otherwise -> CODE_USED
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o2', ts), 'CODE_USED', 'used code, other order');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 200, 'adm-o1', ts), 'CODE_USED', 'used code, other amount');
-    perform tst.code(public.wallet_svc_admin_receive(adm2, v_kid, 1, wid, 0, 300, 'adm-o1', ts), 'CODE_USED', 'used code, other admin');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o2', ts, e), 'CODE_USED', 'used code, other order');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 200, 'adm-o1', ts, e), 'CODE_USED', 'used code, other amount');
+    perform tst.code(public.wallet_svc_admin_receive(adm2, v_kid, 1, wid, 0, 300, 'adm-o1', ts, e), 'CODE_USED', 'used code, other admin');
     -- late retry lookup (edge, after the QR window): the original approval for the same admin, order and amount
     j := public.wallet_svc_admin_find_replay(adm, v_kid, 1, 'adm-o1', 300);
     perform tst.eq(j->>'status' || ':' || (j->>'receipt_id') || ':' || (j->>'replay'), 'APPROVED:' || rid || ':true',
@@ -288,8 +288,8 @@ begin
     perform tst.code(public.wallet_svc_admin_find_replay(rando, v_kid, 1, 'adm-o1', 300), 'NOT_ADMIN', 'find_replay: non-admin');
     -- a frozen wallet still replays a committed receipt (SQL checks the replay before wallet state)
     update wallet.wallets set status = 'frozen' where id = wid;
-    perform tst.approved(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts), true, 'replay while frozen');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o9', ts), 'WALLET_FROZEN', 'frozen, not a replay');
+    perform tst.approved(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o1', ts, e), true, 'replay while frozen');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 1, wid, 0, 300, 'adm-o9', ts, e), 'WALLET_FROZEN', 'frozen, not a replay');
     update wallet.wallets set status = 'active' where id = wid;
     -- a code used at an admin receive is CODE_USED at a till
     perform tst.code(public.wallet_svc_redeem(till, staff, v_kid, 1, wid, 0, 300, 'till-o1', ts), 'CODE_USED',
@@ -297,34 +297,34 @@ begin
     perform tst.eq(tst.balance(payer), 700::bigint, 'till refusal: no debit');
     -- a till-used code at an admin receive is CODE_USED
     perform tst.approved(public.wallet_svc_redeem(till, staff, v_kid, 2, wid, 0, 100, 'till-o2', ts), false, 'till pays ctr 2');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 2, wid, 0, 100, 'adm-o3', ts), 'CODE_USED', 'till-used code at admin');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 2, wid, 0, 100, 'adm-o3', ts, e), 'CODE_USED', 'till-used code at admin');
     perform tst.eq(tst.balance(payer), 600::bigint, 'payer 600 after the till payment');
     -- the same admin order id with another code -> ORDER_ALREADY_PAID
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 3, wid, 0, 300, 'adm-o1', ts), 'ORDER_ALREADY_PAID',
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 3, wid, 0, 300, 'adm-o1', ts, e), 'ORDER_ALREADY_PAID',
                      'admin order id reused');
     -- another admin may use the same order id
-    perform tst.approved(public.wallet_svc_admin_receive(adm2, v_kid, 3, wid, 0, 50, 'adm-o1', ts), false, 'other admin, same order id');
+    perform tst.approved(public.wallet_svc_admin_receive(adm2, v_kid, 3, wid, 0, 50, 'adm-o1', ts, e), false, 'other admin, same order id');
     perform tst.eq(tst.balance(payer), 550::bigint, 'payer 550');
 
     -- (e) declines, none of which writes anything
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 7, 100, 'adm-e1', ts), 'WRONG_EVENT', 'eid <> 0');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 3000000000, 100, 'adm-e1', ts), 'WRONG_EVENT', 'eid > int4');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 600, 'adm-e1', ts), 'INSUFFICIENT_FUNDS', 'insufficient');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 0, 'adm-e1', ts), 'AMOUNT_MISMATCH', 'amount 0');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 5001, 'adm-e1', ts), 'AMOUNT_MISMATCH', 'above max_payment');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, gen_random_uuid(), 0, 100, 'adm-e1', ts), 'WALLET_FROZEN',
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 7, 100, 'adm-e1', ts, e), 'WRONG_EVENT', 'eid <> 0');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 3000000000, 100, 'adm-e1', ts, e), 'WRONG_EVENT', 'eid > int4');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 600, 'adm-e1', ts, e), 'INSUFFICIENT_FUNDS', 'insufficient');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 0, 'adm-e1', ts, e), 'AMOUNT_MISMATCH', 'amount 0');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 5001, 'adm-e1', ts, e), 'AMOUNT_MISMATCH', 'above max_payment');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, gen_random_uuid(), 0, 100, 'adm-e1', ts, e), 'WALLET_FROZEN',
                      'key does not belong to the wid');
-    perform tst.code(public.wallet_svc_admin_receive(adm, 999999999, 4, wid, 0, 100, 'adm-e1', ts), 'WALLET_FROZEN', 'unknown kid');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 100, 'bad order!', ts), 'BAD_REQUEST', 'bad order id');
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, -1, wid, 0, 100, 'adm-e1', ts), 'BAD_REQUEST', 'negative ctr');
+    perform tst.code(public.wallet_svc_admin_receive(adm, 999999999, 4, wid, 0, 100, 'adm-e1', ts, e), 'WALLET_FROZEN', 'unknown kid');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 100, 'bad order!', ts, e), 'BAD_REQUEST', 'bad order id');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, -1, wid, 0, 100, 'adm-e1', ts, e), 'BAD_REQUEST', 'negative ctr');
     update wallet.wallets set status = 'frozen' where id = wid;
-    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 100, 'adm-e1', ts), 'WALLET_FROZEN', 'frozen wallet');
+    perform tst.code(public.wallet_svc_admin_receive(adm, v_kid, 4, wid, 0, 100, 'adm-e1', ts, e), 'WALLET_FROZEN', 'frozen wallet');
     update wallet.wallets set status = 'active' where id = wid;
     perform tst.eq(tst.balance(payer), 550::bigint, 'declines: no debit');
     perform tst.eq((select count(*) from wallet.admin_receipts where ctr = 4 and kid = v_kid), 0::bigint, 'declines: no receipt');
     -- a payer with nothing at all
     kid_p := tst.mk_key(poor, 't15-poor');
-    perform tst.code(public.wallet_svc_admin_receive(adm, kid_p, 1, tst.wallet_of(poor), 0, 100, 'adm-p1', ts),
+    perform tst.code(public.wallet_svc_admin_receive(adm, kid_p, 1, tst.wallet_of(poor), 0, 100, 'adm-p1', ts, e),
                      'INSUFFICIENT_FUNDS', 'empty wallet');
     perform tst.eq((select count(*) from wallet.lot_spends s join wallet.lots l on l.id = s.lot_id
                      where l.wallet_id = tst.wallet_of(poor)), 0::bigint, 'empty wallet: no lot_spends');
@@ -516,7 +516,7 @@ begin
 
     -- admin receipt from test tokens only: platform_revenue nets 0
     update wallet.lots set expires_at = now() + interval '5 months' where id = real_lot;
-    j := public.wallet_svc_admin_receive(adm, v_kid, 3, wid, 0, 300, 'g-adm', ts);
+    j := public.wallet_svc_admin_receive(adm, v_kid, 3, wid, 0, 300, 'g-adm', ts, e);
     perform tst.approved(j, false, 'g admin receipt from test tokens');
     perform tst.eq(pg_temp.net('admin_receipt', (j->>'receipt_id')::uuid, 'platform_revenue', 'ravers')
                    + pg_temp.net('test_reclass', (j->>'receipt_id')::uuid, 'platform_revenue', 'ravers'), 0::bigint,
