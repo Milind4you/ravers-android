@@ -39,6 +39,9 @@ object IntroGate {
 
 private const val FADE_MS = 300
 
+/** Safety net: if the video hasn't finished (stalled, slow decoder, no callback) the intro fades out anyway. */
+private const val SAFETY_TIMEOUT_MS = 6_000L
+
 /** Full-screen muted intro video on black; completion, error or tap fades out, then [onDone]. */
 @Composable
 fun IntroVideo(onDone: () -> Unit) {
@@ -52,6 +55,10 @@ fun IntroVideo(onDone: () -> Unit) {
             delay(FADE_MS.toLong())
             onDone()
         }
+    }
+    LaunchedEffect(Unit) {
+        delay(SAFETY_TIMEOUT_MS)
+        finishing = true
     }
 
     Box(

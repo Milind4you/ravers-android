@@ -97,7 +97,7 @@ echo "wallet SQL suite: db=$DB host=$PGHOST:$PGPORT"
 UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_universal_tokens
      202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
      202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
-     202611170007_organizer_roles)
+     202611170007_organizer_roles 202611170008_organizer_overview_admin_flag)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -269,14 +269,24 @@ snapshot_0007() {
        where schemaname = 'wallet' and tablename in ('admin_receipts', 'admin_role_log')
       order by 1"
 }
+# What 202611170008 replaces (0007's organizer_overview), so its down can be checked to put it back exactly.
+snapshot_0008() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid = 'public.organizer_overview()'::regprocedure"
+}
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
          202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer \
-         202611170007_organizer_roles; do
+         202611170007_organizer_roles 202611170008_organizer_overview_admin_flag; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
     fi
     if [ "$m" = 202611170007_organizer_roles ]; then
         snapshot_0007 > "$WORK/before_0007.txt" || fail "snapshot before 0007"
+    fi
+    if [ "$m" = 202611170008_organizer_overview_admin_flag ]; then
+        snapshot_0008 > "$WORK/before_0008.txt" || fail "snapshot before 0008"
     fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
@@ -298,6 +308,14 @@ run_step "rev: legacy balance now a lot, no drift" sql -c "
 for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
     m="${UPS[$i]}"
     run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202611170008_organizer_overview_admin_flag ]; then
+        snapshot_0008 > "$WORK/after_0008_down.txt" || fail "snapshot after 0008 down"
+        if [ -s "$WORK/before_0008.txt" ] && diff -u "$WORK/before_0008.txt" "$WORK/after_0008_down.txt" > "$WORK/diff_0008.txt"; then
+            pass "down: 202611170008 restores 202611170007's organizer_overview exactly"
+        else
+            fail "down: 202611170008 restores 202611170007's organizer_overview exactly" "$(cat "$WORK/diff_0008.txt" 2>/dev/null)"
+        fi
+    fi
     if [ "$m" = 202611170007_organizer_roles ]; then
         snapshot_0007 > "$WORK/after_0007_down.txt" || fail "snapshot after 0007 down"
         if diff -u "$WORK/before_0007.txt" "$WORK/after_0007_down.txt" > "$WORK/diff_0007.txt"; then

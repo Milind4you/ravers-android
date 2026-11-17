@@ -104,8 +104,25 @@ fun canManageAdmins(role: WalletRole): Boolean = role == WalletRole.SuperAdmin
 /** Whether [admin] is the signed-in account (user ids compare without case). */
 fun isYou(admin: AdminTotal, userID: String): Boolean = admin.userId.equals(userID, ignoreCase = true)
 
-/** The admin's name, or their email when they have none. */
-fun adminLabel(admin: AdminTotal): String = admin.name?.trim()?.takeIf { it.isNotEmpty() } ?: admin.email
+/** The admin's name, or their email when they have none, or "Deleted account" when neither is left. */
+fun adminLabel(admin: AdminTotal): String =
+    admin.name?.trim()?.takeIf { it.isNotEmpty() }
+        ?: admin.email?.trim()?.takeIf { it.isNotEmpty() }
+        ?: "Deleted account"
+
+/**
+ * Remove is offered only to a super admin ([manage]), only on a current party admin of the party (others are
+ * listed because they took payments there; removing them changes nothing) and only when there is an email to
+ * remove by.
+ */
+fun canRemoveAdmin(admin: AdminTotal, manage: Boolean): Boolean =
+    manage && admin.isPartyAdmin && !admin.email.isNullOrBlank()
+
+/**
+ * "Former" marks a row that is no longer a party admin of the party (listed for the payments they took). The
+ * signed-in account's own row shows only "You" (e.g. a super admin who took payments there).
+ */
+fun showFormerChip(admin: AdminTotal, you: Boolean): Boolean = !admin.isPartyAdmin && !you
 
 /** "last 9:42 PM" for the admin's latest payment, or null when there is none (or it can't be read). */
 fun lastPaymentLabel(lastAt: String?): String? =
@@ -359,7 +376,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                             rank = i + 1,
                             admin = admin,
                             you = isYou(admin, session.userID),
-                            onRemove = if (manage) ({ removing = admin }) else null,
+                            onRemove = if (canRemoveAdmin(admin, manage)) ({ removing = admin }) else null,
                         )
                     }
                 }
@@ -404,7 +421,10 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
             title = "Remove admin?",
             message = "${adminLabel(admin)} will no longer be able to take payments at ${party?.name ?: "this party"}.",
             confirmTitle = "REMOVE",
-            onConfirm = { setAdmin(admin.email, add = false) { removing = null } },
+            onConfirm = {
+                val address = admin.email
+                if (address.isNullOrBlank()) removing = null else setAdmin(address, add = false) { removing = null }
+            },
             onDismiss = { if (!busy) removing = null },
             loading = busy,
         )
@@ -414,6 +434,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
 @Composable
 private fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -> Unit)?) {
     val label = adminLabel(admin)
+    val former = showFormerChip(admin, you)
     val last = lastPaymentLabel(admin.lastAt)
     val payments = "${admin.receipts} ${if (admin.receipts == 1L) "payment" else "payments"}"
     Row(
@@ -424,7 +445,7 @@ private fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -
         Row(
             Modifier.weight(1f).clearAndSetSemantics {
                 contentDescription = listOfNotNull(
-                    "Number $rank", label, if (you) "you" else null, RaveTokens.label(admin.total), payments, last,
+                    "Number $rank", label, if (you) "you" else null, if (former) "former admin" else null, RaveTokens.label(admin.total), payments, last,
                 ).joinToString(", ")
             },
             verticalAlignment = Alignment.CenterVertically,
@@ -442,6 +463,7 @@ private fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (you) Chip("You", background = Rv.Red.copy(alpha = 0.18f))
+                    if (former) Chip("Former", color = Rv.TextMuted)
                 }
                 Text(
                     listOfNotNull(payments, last).joinToString(" · "),

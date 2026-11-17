@@ -372,6 +372,17 @@ private fun OtpCell(digit: Char?, active: Boolean, isError: Boolean, modifier: M
 
 @Composable
 fun LoadingScreen() {
-    // Plain background: the launch intro video covers the session restore.
-    Box(Modifier.fillMaxSize().background(Rv.Background))
+    // Plain background at first: the launch intro video usually covers the session restore. If it is still
+    // loading after LOADER_DELAY_MS (no intro, slow restore), the brand loader shows so it never looks stuck.
+    var showLoader by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(LOADER_DELAY_MS)
+        showLoader = true
+    }
+    Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.Center) {
+        if (showLoader) com.ravers.app.core.components.RvLoader(color = Rv.Red, height = 32.dp)
+    }
 }
+
+/** How long [LoadingScreen] stays a plain background before it shows the loader. */
+private const val LOADER_DELAY_MS = 800L

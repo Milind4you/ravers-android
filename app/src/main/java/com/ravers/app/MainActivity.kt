@@ -37,12 +37,17 @@ class MainActivity : FragmentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // Read before handlePayShortcut removes the extra: the Pay shortcut goes straight to Pay, no intro.
+        val fromPayShortcut = launchedFromPayShortcut(intent)
         // A recreated activity (rotation, process restore) has already handled its launch intent.
         if (savedInstanceState == null) handlePayShortcut(intent)
         setContent {
             RaversTheme {
-                // Recreation (rotation, process restore) never replays or restarts the intro.
-                var showIntro by remember { mutableStateOf(savedInstanceState == null && IntroGate.shouldShow()) }
+                // Recreation (rotation, process restore) never replays or restarts the intro. A Pay-shortcut
+                // launch still uses up the once-per-process intro, so a later launch doesn't play it either.
+                var showIntro by remember {
+                    mutableStateOf(savedInstanceState == null && IntroGate.shouldShow() && !fromPayShortcut)
+                }
                 Box(Modifier.fillMaxSize()) {
                     RootView(vm)
                     if (showIntro) IntroVideo(onDone = { showIntro = false })
@@ -57,9 +62,12 @@ class MainActivity : FragmentActivity() {
         handlePayShortcut(intent)
     }
 
+    private fun launchedFromPayShortcut(intent: Intent?): Boolean =
+        BuildConfig.WALLET_ENABLED && intent?.getBooleanExtra(EXTRA_OPEN_PAY, false) == true
+
     /** A6: the "Pay · <EVENT>" app shortcut asks to open Pay; RootView does it once the wallet is ready. */
     private fun handlePayShortcut(intent: Intent?) {
-        if (!BuildConfig.WALLET_ENABLED || intent == null || !intent.getBooleanExtra(EXTRA_OPEN_PAY, false)) return
+        if (intent == null || !launchedFromPayShortcut(intent)) return
         intent.removeExtra(EXTRA_OPEN_PAY)
         vm.requestPay()
     }

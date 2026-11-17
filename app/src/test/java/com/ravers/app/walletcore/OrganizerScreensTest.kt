@@ -12,11 +12,14 @@ import com.ravers.app.features.organizer.OrganizerStore
 import com.ravers.app.features.organizer.adminLabel
 import com.ravers.app.features.organizer.autoOpenParty
 import com.ravers.app.features.organizer.canManageAdmins
+import com.ravers.app.features.organizer.canRemoveAdmin
 import com.ravers.app.features.organizer.grandTotal
 import com.ravers.app.features.organizer.isYou
 import com.ravers.app.features.organizer.lastPaymentLabel
 import com.ravers.app.features.organizer.organizerMenuVisible
 import com.ravers.app.features.organizer.overviewRole
+import com.ravers.app.features.organizer.showFormerChip
+import com.ravers.app.core.wallet.WalletJson
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
 import org.junit.Assert.assertEquals
@@ -77,6 +80,52 @@ class OrganizerScreensTest {
         assertEquals("Milind", adminLabel(AdminTotal(userId = "u", email = "a@b.c", name = "Milind")))
         assertEquals("a@b.c", adminLabel(AdminTotal(userId = "u", email = "a@b.c", name = null)))
         assertEquals("a@b.c", adminLabel(AdminTotal(userId = "u", email = "a@b.c", name = "  ")))
+    }
+
+    @Test fun adminLabelFallsBackToDeletedAccount() {
+        assertEquals("Deleted account", adminLabel(AdminTotal(userId = "u", email = null, name = null)))
+        assertEquals("Deleted account", adminLabel(AdminTotal(userId = "u", email = " ", name = "")))
+        assertEquals("Milind", adminLabel(AdminTotal(userId = "u", email = null, name = "Milind")))
+    }
+
+    @Test fun anAdminWithANullEmailDecodes() {
+        val a = WalletJson.decodeFromString(
+            AdminTotal.serializer(),
+            """{"user_id":"u1","email":null,"name":null,"total":250,"receipts":2,"last_at":null,"is_party_admin":false}""",
+        )
+        assertNull(a.email)
+        assertEquals(250L, a.total)
+        assertFalse(a.isPartyAdmin)
+        assertEquals("Deleted account", adminLabel(a))
+        assertFalse("no email: nothing to remove by", canRemoveAdmin(a.copy(isPartyAdmin = true), manage = true))
+    }
+
+    @Test fun isPartyAdminDecodesAndDefaultsToFalse() {
+        val flagged = WalletJson.decodeFromString(
+            AdminTotal.serializer(), """{"user_id":"u1","email":"a@b.c","is_party_admin":true}""",
+        )
+        assertTrue(flagged.isPartyAdmin)
+        // an older server (202611170007) sends no flag: treated as not a party admin (no remove offered)
+        val old = WalletJson.decodeFromString(AdminTotal.serializer(), """{"user_id":"u1","email":"a@b.c"}""")
+        assertFalse(old.isPartyAdmin)
+    }
+
+    @Test fun removeOnlyOnCurrentPartyAdminsForSuperAdmins() {
+        val current = AdminTotal(userId = "u", email = "a@b.c", isPartyAdmin = true)
+        val former = AdminTotal(userId = "u", email = "a@b.c", total = 200, isPartyAdmin = false)
+        assertTrue(canRemoveAdmin(current, manage = true))
+        assertFalse("not a super admin", canRemoveAdmin(current, manage = false))
+        assertFalse("former admin with receipts: remove would change nothing", canRemoveAdmin(former, manage = true))
+        assertFalse(canRemoveAdmin(current.copy(email = null), manage = true))
+    }
+
+    @Test fun formerChipOnlyForOthersWhoAreNoLongerPartyAdmins() {
+        val current = AdminTotal(userId = "u", email = "a@b.c", isPartyAdmin = true)
+        val former = AdminTotal(userId = "u", email = "a@b.c", isPartyAdmin = false)
+        assertTrue(showFormerChip(former, you = false))
+        assertFalse(showFormerChip(current, you = false))
+        assertFalse("the signed-in super admin's own row shows You only", showFormerChip(former, you = true))
+        assertFalse(showFormerChip(current, you = true))
     }
 
     @Test fun lastPaymentLabelUsesTheTime() {

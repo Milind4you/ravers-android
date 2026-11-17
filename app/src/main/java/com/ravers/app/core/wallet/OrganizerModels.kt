@@ -47,15 +47,20 @@ data class PartyTotals(
     val admins: List<AdminTotal> = emptyList(),
 )
 
-/** One party admin's takings at a party. */
+/**
+ * One admin's takings at a party: a party admin, or someone else who took payments there (a removed party
+ * admin, a super admin). [isPartyAdmin] is true only while they are a party admin of it (202611170008).
+ * [email] is null when the account has been deleted.
+ */
 @Serializable
 data class AdminTotal(
     @SerialName("user_id") val userId: String,
-    val email: String,
+    val email: String? = null,
     val name: String? = null,
     val total: Long = 0,
     val receipts: Long = 0,
     @SerialName("last_at") val lastAt: String? = null,
+    @SerialName("is_party_admin") val isPartyAdmin: Boolean = false,
 )
 
 /** `public.party_admin_set(p_eid, p_email, p_add)` arguments (super admin only). */
