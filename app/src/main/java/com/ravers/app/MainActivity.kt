@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -41,7 +41,8 @@ class MainActivity : FragmentActivity() {
         if (savedInstanceState == null) handlePayShortcut(intent)
         setContent {
             RaversTheme {
-                var showIntro by rememberSaveable { mutableStateOf(IntroGate.shouldShow()) }
+                // Recreation (rotation, process restore) never replays or restarts the intro.
+                var showIntro by remember { mutableStateOf(savedInstanceState == null && IntroGate.shouldShow()) }
                 Box(Modifier.fillMaxSize()) {
                     RootView(vm)
                     if (showIntro) IntroVideo(onDone = { showIntro = false })

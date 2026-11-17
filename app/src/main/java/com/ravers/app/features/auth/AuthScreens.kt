@@ -66,7 +66,6 @@ import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.SignalBackground
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.theme.LocalReducedMotion

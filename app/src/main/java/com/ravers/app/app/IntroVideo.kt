@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,13 +20,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 
 /** Plays the logo intro once per process; survives rotation/recreation and background returns. */
 object IntroGate {
-    @Volatile private var shown = false
+    private var shown = false
 
     @Synchronized fun shouldShow(): Boolean {
         if (shown) return false
@@ -42,11 +43,13 @@ private const val FADE_MS = 300
 @Composable
 fun IntroVideo(onDone: () -> Unit) {
     var finishing by remember { mutableStateOf(false) }
-    val alpha by animateFloatAsState(if (finishing) 0f else 1f, tween(FADE_MS), label = "introFade")
+    // VideoView renders on its own surface, so fade by drawing a black scrim over it.
+    val scrim by animateFloatAsState(if (finishing) 1f else 0f, tween(FADE_MS), label = "introFade")
+    BackHandler { finishing = true }
 
     LaunchedEffect(finishing) {
         if (finishing) {
-            kotlinx.coroutines.delay(FADE_MS.toLong())
+            delay(FADE_MS.toLong())
             onDone()
         }
     }
@@ -54,7 +57,6 @@ fun IntroVideo(onDone: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .alpha(alpha)
             .background(Color.Black)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { finishing = true },
         contentAlignment = Alignment.Center,
@@ -77,5 +79,6 @@ fun IntroVideo(onDone: () -> Unit) {
             onRelease = { (it.getChildAt(0) as? VideoView)?.stopPlayback() },
             modifier = Modifier.fillMaxSize(),
         )
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = scrim)))
     }
 }
