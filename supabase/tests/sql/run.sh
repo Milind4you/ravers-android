@@ -96,7 +96,7 @@ echo "wallet SQL suite: db=$DB host=$PGHOST:$PGPORT"
 # Up migrations in numeric (= Supabase apply) order; downs run in reverse.
 UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_universal_tokens
      202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
-     202611170005_admin_receive_test_tokens)
+     202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -235,7 +235,7 @@ snapshot_0005() {
       order by 1"
 }
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
-         202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens; do
+         202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
     fi
