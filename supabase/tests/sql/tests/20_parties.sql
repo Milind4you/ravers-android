@@ -355,8 +355,12 @@ begin
                    'draft reprice reaches catalog_prices at once');
     perform tst.ok(pg_temp.save(sup, p), 'back to 900 before the sale');
     perform tst.eq((select name from wallet.events where eid = v_eid), 'T20 RENAMED', 'draft edit keeps the open events row in step');
+    -- a draft cannot be booked since 202611210011; a paid row can still arrive (e.g. a card capture of a
+    -- booking made while published), so the lock is checked on a row inserted past the booking gate
+    perform set_config('session_replication_role', 'replica', true);
     perform pg_temp.mk_ticket(tst.mk_user('00000020-0000-4000-8000-000000000006', 'buyer4.20@test'),
                               't20-party', 'xtra', 900, 1, 'paid');
+    perform set_config('session_replication_role', 'origin', true);
     -- the stored price drifts from what was sold (as if the catalog had lagged): publish must refuse
     update public.parties set passes = jsonb_set(passes, '{1,price}', '1100') where id = 't20-party';
     perform pg_temp.field(pg_temp.set_status(sup, 't20-party', 'published'), 'PASS_SOLD', 'passes.price',

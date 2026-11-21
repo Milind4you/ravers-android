@@ -7,7 +7,7 @@ declare
     v_readable text[] := array['wallets', 'purses', 'device_keys', 'topups', 'payments'];
 begin
     select count(*) into n from pg_tables where schemaname = 'wallet';
-    perform tst.eq(n, 24, 'wallet has 24 tables');
+    perform tst.eq(n, 25, 'wallet has 25 tables (ticket_refunds, 202611210011)');
     select count(*) into n from pg_class c where c.relnamespace = 'wallet'::regnamespace and c.relkind = 'r' and not c.relrowsecurity;
     perform tst.eq(n, 0, 'RLS enabled on every wallet.* table');
     select count(*) into n from pg_class c where c.relnamespace = 'wallet_private'::regnamespace and c.relkind = 'r' and not c.relrowsecurity;
@@ -72,7 +72,7 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 65, 'wallet_private function count (52 + 4 trigger functions, incl. 0009 extend_wallet_lots, + 9 party helpers of 0010)');
+    perform tst.eq(n, 68, 'wallet_private function count (52 + 4 trigger functions, incl. 0009 extend_wallet_lots, + 9 party helpers of 0010 + 3 of 0011: party_ticket_problem, ticket_party_gate, refund_ticket)');
     -- get_wallet runs expire_lots first, so it (and its wrapper) must be VOLATILE.
     perform tst.eq((select provolatile from pg_proc where oid = 'wallet_private.get_wallet(uuid)'::regprocedure), 'v'::"char",
                    'get_wallet is volatile');

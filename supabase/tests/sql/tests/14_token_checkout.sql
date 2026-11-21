@@ -221,9 +221,13 @@ begin
     t2 := pg_temp.mk_ticket(u, 'evt-bassment-005', 'deck', 1, 1);
     perform tst.code(pg_temp.spend_as(u, 'spend_tokens_for_ticket', t2), 'PRICE_MISMATCH', 'ticket price edited');
     delete from public.tickets where id = t2;
-    t2 := pg_temp.mk_ticket(u, 'evt-bassment-005', 'nope', 500, 1);
-    perform tst.code(pg_temp.spend_as(u, 'spend_tokens_for_ticket', t2), 'PRICE_MISMATCH', 'unknown tier');
-    delete from public.tickets where id = t2;
+    -- an unknown tier of a party is refused at booking now (PARTY_UNAVAILABLE, 202611210011)
+    begin
+        t2 := pg_temp.mk_ticket(u, 'evt-bassment-005', 'nope', 500, 1);
+        raise exception 'ASSERT FAILED: unknown tier booked';
+    exception when sqlstate 'RVR04' then
+        null;
+    end;
     t2 := pg_temp.mk_ticket(u, 'evt-unknown', 'p1', 899, 1);
     perform tst.code(pg_temp.spend_as(u, 'spend_tokens_for_ticket', t2), 'PRICE_MISMATCH', 'unknown event');
     perform tst.eq(tst.balance(u), 903::bigint, 'ticket mismatches debit nothing');

@@ -98,7 +98,7 @@ UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_univers
      202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
      202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
      202611170007_organizer_roles 202611170008_organizer_overview_admin_flag
-     202611210009_token_validity_1y 202611210010_parties)
+     202611210009_token_validity_1y 202611210010_parties 202611210011_party_capacity_cancel)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -167,6 +167,22 @@ run_step "seed: re-run keeps the edited pass price" sql -c "
          or (select (x->>'price')::int from public.parties p, jsonb_array_elements(p.passes) x
               where p.id = 'evt-bassment-004' and x->>'id' = 'deck') <> 2900 then
         raise exception 'seed re-run reverted the edited price';
+      end if;
+    end \$\$"
+
+# ---------------------------------------------------------------- down refuses party cancel refunds
+# 202611210011's guard must raise (21_party_cancel refunded tickets); rolled back.
+out="$("${PSQL[@]}" -1 -f "$MIG/202611210011_party_capacity_cancel.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: party cancel refunds exist'; then
+    pass "down: 202611210011 refuses party cancel refunds (rolled back)"
+else
+    fail "down: 202611210011 refuses party cancel refunds (rolled back)" "$out"
+fi
+run_step "refused 0011 down left the booking gate in place" sql -c "
+    do \$\$ begin
+      if to_regclass('wallet.ticket_refunds') is null
+         or not exists (select 1 from pg_trigger where tgname = 'tickets_party_gate') then
+        raise exception 'rolled back too little';
       end if;
     end \$\$"
 
@@ -314,10 +330,26 @@ snapshot_0008() {
         from pg_proc p
        where p.oid = 'public.organizer_overview()'::regprocedure"
 }
+# What 202611210011 replaces (get_wallet of 0005, spend_tokens_for_ticket of 0003, party_set_status of 0010,
+# the ledger txn kinds), so its down can be checked to put them back exactly.
+snapshot_0011() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid in ('wallet_private.get_wallet(uuid)'::regprocedure,
+                       'public.spend_tokens_for_ticket(uuid)'::regprocedure,
+                       'public.party_set_status(text, text)'::regprocedure)
+      union all
+      select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+       where conrelid = 'wallet.ledger_txns'::regclass
+      union all
+      select 'trigger ' || tgname from pg_trigger where tgrelid = 'public.tickets'::regclass and not tgisinternal
+      order by 1"
+}
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
          202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer \
          202611170007_organizer_roles 202611170008_organizer_overview_admin_flag 202611210009_token_validity_1y \
-         202611210010_parties; do
+         202611210010_parties 202611210011_party_capacity_cancel; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
     fi
@@ -326,6 +358,9 @@ for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 2
     fi
     if [ "$m" = 202611170008_organizer_overview_admin_flag ]; then
         snapshot_0008 > "$WORK/before_0008.txt" || fail "snapshot before 0008"
+    fi
+    if [ "$m" = 202611210011_party_capacity_cancel ]; then
+        snapshot_0011 > "$WORK/before_0011.txt" || fail "snapshot before 0011"
     fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
@@ -364,6 +399,14 @@ run_step "rev: legacy balance now a lot, no drift" sql -c "
 for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
     m="${UPS[$i]}"
     run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202611210011_party_capacity_cancel ]; then
+        snapshot_0011 > "$WORK/after_0011_down.txt" || fail "snapshot after 0011 down"
+        if [ -s "$WORK/before_0011.txt" ] && diff -u "$WORK/before_0011.txt" "$WORK/after_0011_down.txt" > "$WORK/diff_0011.txt"; then
+            pass "down: 202611210011 restores get_wallet, spend_tokens_for_ticket, party_set_status and the kinds exactly"
+        else
+            fail "down: 202611210011 restores get_wallet, spend_tokens_for_ticket, party_set_status and the kinds exactly" "$(cat "$WORK/diff_0011.txt" 2>/dev/null)"
+        fi
+    fi
     if [ "$m" = 202611170008_organizer_overview_admin_flag ]; then
         snapshot_0008 > "$WORK/after_0008_down.txt" || fail "snapshot after 0008 down"
         if [ -s "$WORK/before_0008.txt" ] && diff -u "$WORK/before_0008.txt" "$WORK/after_0008_down.txt" > "$WORK/diff_0008.txt"; then

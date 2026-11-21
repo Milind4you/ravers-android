@@ -293,6 +293,49 @@ check "(h) charged once per round (balance 700)" 700 "$(bal_of "$WID_H")"
 check "(h) one charge per (kid, ctr)" "3" "$("${QV[@]}" -c "select (select count(*) from wallet.payments where kid = $KID_H) + (select count(*) from wallet.admin_receipts where kid = $KID_H)")"
 check "(h) no drift, ledger balanced" "" "$("${QV[@]}" -c "select tst.check_ledger()" 2>&1)"
 
+# ---------------------------------------------------------------- (i) 20 buyers race for the last pass
+# A published party's pass has capacity 5 with 4 paid: 20 bookings at the same instant. The tickets insert
+# trigger takes the party row FOR UPDATE, so exactly one fits and 19 get SOLD_OUT. x3 rounds.
+uid_i() { printf '000000c1-0000-4000-8000-%012d' "$1"; }
+for round in 1 2 3; do
+    PARTY_I="conc-last-$round"
+    "${Q[@]}" -c "
+    do \$\$
+    declare i int;
+    begin
+        insert into wallet.events (event_ref, name, starts_at, ends_at)
+        values ('$PARTY_I', 'CONC LAST', now() + interval '1 day', now() + interval '1 day 6 hours');
+        insert into public.parties (id, name, venue, city, starts_at, ends_at, passes, status)
+        values ('$PARTY_I', 'CONC LAST', 'Hall', 'Pune', now() + interval '1 day', now() + interval '1 day 6 hours',
+                '[{\"id\": \"last\", \"name\": \"LAST\", \"price\": 500, \"capacity\": 5}]', 'published');
+        for i in 1..24 loop
+            perform tst.mk_user(('000000c1-0000-4000-8000-' || lpad(($round * 100 + i)::text, 12, '0'))::uuid,
+                                'conc-i-$round-' || i || '@test');
+        end loop;
+        for i in 21..24 loop
+            insert into public.tickets (user_id, event_id, event, tier, quantity, total, payment_status, status)
+            values (('000000c1-0000-4000-8000-' || lpad(($round * 100 + i)::text, 12, '0'))::uuid, '$PARTY_I',
+                    '{\"id\": \"$PARTY_I\"}', '{\"id\": \"last\", \"price\": 500}', 1, 500, 'paid', 'Confirmed');
+        end loop;
+    end \$\$" > "$OUT/i_setup_$round.txt" 2>&1 || bad "(i) round $round setup" "$(cat "$OUT/i_setup_$round.txt")"
+    GO="$("${QV[@]}" -c "select (clock_timestamp() + interval '2 seconds')::text")"
+    for i in $(seq 1 20); do
+        "${QV[@]}" \
+            -c "select pg_sleep(greatest(0, extract(epoch from ('$GO'::timestamptz - clock_timestamp()))))" \
+            -c "insert into public.tickets (user_id, event_id, event, tier, quantity, total)
+                values ('$(uid_i $((round * 100 + i)))', '$PARTY_I', '{\"id\": \"$PARTY_I\"}',
+                        '{\"id\": \"last\", \"price\": 500}', 1, 500) returning 'BOOKED'" \
+            > "$OUT/i_${round}_$i.txt" 2>&1 &
+    done
+    wait
+    check "(i) round $round: exactly 1 booking" 1 "$(cat "$OUT"/i_${round}_*.txt | grep -c '^BOOKED' || true)"
+    check "(i) round $round: 19 SOLD_OUT" 19 "$(cat "$OUT"/i_${round}_*.txt | grep -c '^ERROR:  SOLD_OUT' || true)"
+    check "(i) round $round: 5 held, remaining 0" "5|0" \
+        "$("${QV[@]}" -c "select (select sum(quantity) from public.tickets where event_id = '$PARTY_I') || '|' ||
+                                  (public.party_pass_remaining()->'$PARTY_I'->>'last')")"
+done
+check "(i) no other SQL errors" 0 "$(cat "$OUT"/i_*_*.txt | grep 'ERROR' | grep -vc 'SOLD_OUT' || true)"
+
 # ---------------------------------------------------------------- commit-time ledger checks
 out="$("${Q[@]}" -c "
 do \$\$
