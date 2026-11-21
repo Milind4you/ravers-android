@@ -123,6 +123,20 @@ fun posterSize(w: Int, h: Int): Pair<Int, Int> {
     return maxOf(1, Math.round(w * scale).toInt()) to maxOf(1, Math.round(h * scale).toInt())
 }
 
+/** An image's stored size, filled in by a bounds-only decode. */
+class ImageBounds(var width: Int = 0, var height: Int = 0)
+
+/**
+ * The stored size of the image [open] reads, or null only when there is no stream or the size isn't positive.
+ * [decodeBounds] is a bounds-only decode (`BitmapFactory.decodeStream` with `inJustDecodeBounds`): it returns
+ * no bitmap by design, so only what it writes into the [ImageBounds] counts, never its result. The stream is closed.
+ */
+fun readImageBounds(open: () -> java.io.InputStream?, decodeBounds: (java.io.InputStream, ImageBounds) -> Unit): Pair<Int, Int>? {
+    val bounds = ImageBounds()
+    (open() ?: return null).use { decodeBounds(it, bounds) }
+    return if (bounds.width > 0 && bounds.height > 0) bounds.width to bounds.height else null
+}
+
 /**
  * How to turn a [width]×[height] image (as stored, before its EXIF [rotation] of 0/90/180/270) into the poster:
  * decode [src] (full-resolution, stored orientation: `[left, top, width, height]`, the centred 4:5 crop once
@@ -199,7 +213,7 @@ class PartyEditorStore(
     existing: PartyRow? = null,
     private val booked: Map<String, Int> = emptyMap(),
     /** The party has a wallet.events row (it was published before), so a draft of it can be cancelled. */
-    private val everPublished: Boolean = false,
+    everPublished: Boolean = false,
     private val afterChange: suspend () -> Unit = { PartyRepository.refresh() },
     private val newFileId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -220,6 +234,9 @@ class PartyEditorStore(
         private set
     /** The cancel confirmation while it is showing, else null. */
     var cancelPrompt by mutableStateOf<String?>(null)
+        private set
+    /** Published at some point (before, or in this session): a draft of it may have passes sold, so it can be cancelled. */
+    var everPublished by mutableStateOf(everPublished)
         private set
     /** True from [beginPoster] until the upload ends: the id is frozen (the poster path starts with it). */
     var posterWorking by mutableStateOf(false)
@@ -473,6 +490,7 @@ class PartyEditorStore(
         }
         if (!reply.ok) return refused(reply, cancelling = s == "cancelled")
         status = reply.status ?: s
+        if (status == "published") everPublished = true
         problems = emptyList()
         message = null
         return SaveResult.Saved(status)
@@ -538,7 +556,9 @@ class PartyEditorStore(
      * [posterFailed]). False when a poster can't be added now.
      */
     fun beginPoster(): Boolean {
-        if (readOnly || busy || posterWorking) return false
+        if (readOnly) return false
+        if (busy) { message = POSTER_WAIT_SAVE; return false }
+        if (posterWorking) { message = POSTER_WAIT_UPLOAD; return false }
         posterWorking = true
         message = null
         return true
@@ -561,8 +581,14 @@ class PartyEditorStore(
     private fun refused(reply: PartyWriteReply, cancelling: Boolean = false): SaveResult {
         val code = reply.code ?: "BAD_REQUEST"
         val field = reply.field
-        // Cancelling a party that was never published (no wallet.events row) is refused on `status`.
-        if (code == "BAD_REQUEST" && field == "status") return failed(if (cancelling && !readOnly) NEVER_PUBLISHED else CANCELLED)
+        if (code == "BAD_REQUEST" && field == "status") {
+            // Cancelling a draft that was never published (no wallet.events row) is refused on `status`.
+            if (cancelling && status == "draft") return failed(NEVER_PUBLISHED)
+            // Otherwise the server already has it cancelled (final): show that and stop editing.
+            status = "cancelled"
+            cancelPrompt = null
+            return failed(CANCELLED)
+        }
         if (code == "BAD_REQUEST" && field == "id" && !isNew) return failed(NOT_FOUND)
         if ((code == "BAD_REQUEST" || code == "PASS_SOLD") && field != null) {
             soldRefusal = reply.takeIf { code == "PASS_SOLD" }
@@ -632,6 +658,8 @@ class PartyEditorStore(
         const val NEED_ID = "Give the party a name (or ID) before adding a poster."
         const val POSTER_TOO_BIG = "That poster is over 5 MB. Pick a smaller image."
         const val POSTER_FAILED = "Couldn't upload the poster."
+        const val POSTER_WAIT_SAVE = "Wait for the save to finish, then add the poster."
+        const val POSTER_WAIT_UPLOAD = "A poster is still uploading."
     }
 }
 

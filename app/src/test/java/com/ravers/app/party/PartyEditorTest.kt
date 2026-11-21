@@ -9,7 +9,13 @@ import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.features.organizer.PartyAdminListStore
 import com.ravers.app.features.organizer.PartyEditorStore
 import com.ravers.app.features.organizer.PartyEditorStores
+import com.ravers.app.features.organizer.ImageBounds
 import com.ravers.app.features.organizer.posterPlan
+import com.ravers.app.features.organizer.readImageBounds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import java.io.ByteArrayInputStream
 import com.ravers.app.features.organizer.SaveResult
 import com.ravers.app.features.organizer.bookedSeats
 import com.ravers.app.features.organizer.formatIst
@@ -44,7 +50,12 @@ class PartyEditorTest {
         var listReply: WalletResult<PartyAdminList> = WalletResult.Approved(PartyAdminList(emptyList(), emptyMap()))
 
         override suspend fun list() = listReply
-        override suspend fun save(body: JsonObject): WalletResult<PartyWriteReply> { saves += body; return saveReply }
+        var saveGate: CompletableDeferred<Unit>? = null
+        override suspend fun save(body: JsonObject): WalletResult<PartyWriteReply> {
+            saves += body
+            saveGate?.await()
+            return saveReply
+        }
         override suspend fun setStatus(id: String, status: String): WalletResult<PartyWriteReply> {
             statuses += id to status
             return statusReply(status)
@@ -479,6 +490,67 @@ class PartyEditorTest {
         s.setGenres("Techno, ")
         assertEquals("Techno, ", s.genresText)
         assertEquals(listOf("Techno"), s.draft.genres)
+    }
+
+    // ── Review round 2 ──
+
+    /** Like BitmapFactory.decodeStream with inJustDecodeBounds: returns null, the sizes come back as a side effect. */
+    private fun fakeBoundsDecode(w: Int, h: Int): (java.io.InputStream, ImageBounds) -> Unit = { _, b ->
+        val result: Any? = run { b.width = w; b.height = h; null }
+        assertNull(result)
+    }
+
+    @Test fun boundsAreReadEvenThoughTheBoundsDecodeReturnsNull() {
+        var closed = false
+        val stream = object : ByteArrayInputStream(ByteArray(4)) { override fun close() { closed = true; super.close() } }
+        assertEquals(4000 to 3000, readImageBounds({ stream }, fakeBoundsDecode(4000, 3000)))
+        assertTrue(closed)
+    }
+
+    @Test fun boundsAreNullOnlyForAMissingStreamOrNoSize() {
+        assertNull(readImageBounds({ null }, fakeBoundsDecode(4000, 3000)))
+        assertNull(readImageBounds({ ByteArrayInputStream(ByteArray(4)) }, fakeBoundsDecode(0, 3000)))
+        assertNull(readImageBounds({ ByteArrayInputStream(ByteArray(4)) }, fakeBoundsDecode(-1, -1)))
+    }
+
+    @Test fun aCancelRefusedOnStatusForAPublishedPartyMeansItIsAlreadyCancelled() = runBlocking {
+        val f = FakeEditing()
+        f.statusReply = { WalletResult.Approved(PartyWriteReply(ok = false, code = "BAD_REQUEST", field = "status")) }
+        val s = store(f, row())
+        s.requestCancel()
+        assertFalse(s.confirmCancel())
+        assertEquals(PartyEditorStore.CANCELLED, s.message)
+        assertEquals("cancelled", s.status)
+        assertTrue(s.readOnly)
+    }
+
+    @Test fun publishingInThisSessionMakesTheDraftCancellableAfterUnpublish() = runBlocking {
+        val f = FakeEditing()
+        val s = store(f, row(status = "draft"))
+        assertFalse(s.canCancel)
+        assertTrue(s.setStatus("published"))
+        assertTrue(s.setStatus("draft"))
+        assertEquals("draft", s.status)
+        assertTrue(s.canCancel)
+        // Also through Save + publish on a new party.
+        val n = validNew(FakeEditing())
+        n.save(publish = true)
+        n.setStatus("draft")
+        assertTrue(n.canCancel)
+    }
+
+    @Test fun aPosterPickWhileSavingSaysToWait() = runBlocking {
+        val f = FakeEditing()
+        f.saveGate = CompletableDeferred()
+        val s = store(f, row())
+        val job = launch { s.save(publish = false) }
+        while (!s.busy) yield()
+        assertFalse(s.beginPoster())
+        assertEquals(PartyEditorStore.POSTER_WAIT_SAVE, s.message)
+        assertEquals("Wait for the save to finish, then add the poster.", PartyEditorStore.POSTER_WAIT_SAVE)
+        f.saveGate!!.complete(Unit)
+        job.join()
+        assertTrue(s.beginPoster())
     }
 
     private fun assertNotNullMessage(m: String?) = assertTrue("expected a message", !m.isNullOrBlank())

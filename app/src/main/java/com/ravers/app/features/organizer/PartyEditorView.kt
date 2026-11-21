@@ -308,7 +308,8 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
                         if (path.isEmpty()) "CHOOSE POSTER" else "CHANGE",
                         onClick = onPickPoster,
                         variant = RvButtonVariant.Secondary,
-                        enabled = enabled && !store.busy,
+                        // Tappable while saving: the store answers with "wait for the save" instead of a dead button.
+                        enabled = enabled,
                         loading = store.posterWorking,
                         leadingSymbol = "photo",
                         height = 44.dp,
@@ -611,10 +612,13 @@ private fun ProblemRow(store: PartyEditorStore, p: PartyProblem, onGoTo: (Editor
  */
 internal fun preparePoster(context: Context, uri: Uri): ByteArray? = runCatching {
     val resolver = context.contentResolver
-    // inJustDecodeBounds always returns null: decode only for the side effect, then read the bounds.
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    // A bounds-only decode returns no bitmap by design; readImageBounds keeps only the sizes it writes.
+    val (width, height) = readImageBounds({ resolver.openInputStream(uri) }) { stream, size ->
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeStream(stream, null, options)
+        size.width = options.outWidth
+        size.height = options.outHeight
+    } ?: return null
     val rotation = resolver.openInputStream(uri)?.use {
         when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
             ExifInterface.ORIENTATION_ROTATE_90 -> 90
@@ -623,7 +627,7 @@ internal fun preparePoster(context: Context, uri: Uri): ByteArray? = runCatching
             else -> 0
         }
     } ?: 0
-    val plan = posterPlan(bounds.outWidth, bounds.outHeight, rotation)
+    val plan = posterPlan(width, height, rotation)
     val (sx, sy, sw, sh) = plan.src.toList()
 
     // The crop alone, at the plan's sample.
