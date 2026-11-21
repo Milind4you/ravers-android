@@ -148,6 +148,28 @@ if [ "$conc_status" -ne 0 ]; then fail "concurrency.sh exited with $conc_status"
 
 run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()'
 
+# ---------------------------------------------------------------- the seed keeps super-admin price edits
+# A super admin reprices a seeded pass; re-running wallet_sandbox.sql must not put the old price back.
+must "seed: super admin reprices evt-bassment-004:deck" sql -c "
+    select set_config('request.jwt.claim.sub', '0000000f-0000-4000-8000-000000000001', false);
+    set role authenticated;
+    do \$\$ begin
+      if (public.party_save((select jsonb_set(to_jsonb(p) - 'status', '{passes,2,price}', '2900')
+                               from public.parties p where p.id = 'evt-bassment-004'))->>'ok') <> 'true' then
+        raise exception 'reprice failed';
+      end if;
+    end \$\$;
+    reset role;"
+must "seed: re-run after the edit" sql -v owner_email="$OWNER_EMAIL" -f "$SUPA/seed/wallet_sandbox.sql"
+run_step "seed: re-run keeps the edited pass price" sql -c "
+    do \$\$ begin
+      if (select price from wallet.catalog_prices where kind = 'pass' and ref = 'evt-bassment-004:deck') <> 2900
+         or (select (x->>'price')::int from public.parties p, jsonb_array_elements(p.passes) x
+              where p.id = 'evt-bassment-004' and x->>'id' = 'deck') <> 2900 then
+        raise exception 'seed re-run reverted the edited price';
+      end if;
+    end \$\$"
+
 # ---------------------------------------------------------------- down refuses parties made or edited
 # 202611210010's guard must raise (20_parties made a party and edited the seeded ones); rolled back.
 out="$("${PSQL[@]}" -1 -f "$MIG/202611210010_parties.down.sql" 2>&1)"

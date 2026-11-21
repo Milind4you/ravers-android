@@ -258,7 +258,15 @@ begin
     perform tst.eq(exists (select 1 from public.parties where id = 't20-party'), false, 'nothing saved by invalid requests');
 
     -- (b) a draft is invisible to anon and users (the super admin sees it) and has no payments side
-    j := pg_temp.save(sup, p);
+    -- create and update are explicit: is_new creates, its absence updates an existing party
+    perform pg_temp.field(pg_temp.save(sup, p), 'BAD_REQUEST', 'id', 'update of a party that does not exist');
+    perform pg_temp.field(pg_temp.save(sup, pg_temp.party('evt-bassment-004') || '{"is_new": true}'), 'BAD_REQUEST', 'id',
+                          'is_new on a seeded party id');
+    perform tst.eq(tst.mk_event('t20-orphan') is not null, true, 'an event with no party');
+    perform pg_temp.field(pg_temp.save(sup, pg_temp.party('t20-orphan') || '{"is_new": true}'), 'BAD_REQUEST', 'id',
+                          'a new party cannot take over an existing wallet.events row');
+    perform tst.eq(exists (select 1 from public.parties where id = 't20-orphan'), false, 'orphan event not adopted');
+    j := pg_temp.save(sup, p || '{"is_new": true}');
     perform tst.ok(j, 'super admin saves a draft');
     perform tst.eq(j->>'id', 't20-party', 'save returns the id');
     perform tst.eq((select status from public.parties where id = 't20-party'), 'draft', 'new party is a draft');
@@ -333,6 +341,31 @@ begin
     perform tst.eq((select price from wallet.catalog_prices where kind = 'pass' and ref = 't20-party:vip'), 1800::bigint,
                    'removed pass keeps its price row');
     perform tst.eq(pg_temp.remaining()->'t20-party', '{"ga": 15}'::jsonb, 'removed pass not in remaining');
+
+    -- a draft edit of a party that has a wallet.events row reprices at once, so publish never reprices a
+    -- pass sold in between (review finding 1)
+    perform tst.ok(pg_temp.set_status(sup, 't20-party', 'draft'), 'unpublish before a draft reprice');
+    p := p || jsonb_build_object('passes', jsonb_build_array(p->'passes'->0,
+                  jsonb_build_object('id', 'xtra', 'name', 'Extra', 'price', 900, 'capacity', 5)));
+    perform tst.ok(pg_temp.save(sup, p), 'draft edit adds a pass at 900');
+    perform tst.eq((select price from wallet.catalog_prices where kind = 'pass' and ref = 't20-party:xtra'), 900::bigint,
+                   'draft edit synced catalog_prices (party has a wallet.events row)');
+    perform tst.ok(pg_temp.save(sup, jsonb_set(p, '{passes,1,price}', '950')), 'draft reprice of an unsold pass');
+    perform tst.eq((select price from wallet.catalog_prices where kind = 'pass' and ref = 't20-party:xtra'), 950::bigint,
+                   'draft reprice reaches catalog_prices at once');
+    perform tst.ok(pg_temp.save(sup, p), 'back to 900 before the sale');
+    perform tst.eq((select name from wallet.events where eid = v_eid), 'T20 RENAMED', 'draft edit keeps the open events row in step');
+    perform pg_temp.mk_ticket(tst.mk_user('00000020-0000-4000-8000-000000000006', 'buyer4.20@test'),
+                              't20-party', 'xtra', 900, 1, 'paid');
+    -- the stored price drifts from what was sold (as if the catalog had lagged): publish must refuse
+    update public.parties set passes = jsonb_set(passes, '{1,price}', '1100') where id = 't20-party';
+    perform pg_temp.field(pg_temp.set_status(sup, 't20-party', 'published'), 'PASS_SOLD', 'passes.price',
+                          'publish runs the sold-pass check');
+    perform tst.eq((select price from wallet.catalog_prices where kind = 'pass' and ref = 't20-party:xtra'), 900::bigint,
+                   'refused publish left the sold price');
+    perform tst.eq((select status from public.parties where id = 't20-party'), 'draft', 'refused publish left it a draft');
+    perform tst.ok(pg_temp.save(sup, p), 'restore the sold price');
+    perform tst.ok(pg_temp.set_status(sup, 't20-party', 'published'), 'publish after restoring');
 
     -- (g) unpublish with paid tickets is allowed: wallet.events stays open, the party leaves the feed
     perform tst.ok(pg_temp.set_status(sup, 't20-party', 'draft'), 'unpublish with paid tickets');

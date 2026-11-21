@@ -37,6 +37,7 @@ drop table if exists public.parties;
 drop function if exists public.is_party_editor();
 drop function if exists wallet_private.party_editor();
 drop function if exists wallet_private.party_sync(text);
+drop function if exists wallet_private.party_sold_problem(text, jsonb, jsonb);
 drop function if exists wallet_private.pass_sold(text, text);
 drop function if exists wallet_private.party_bad(text, int);
 drop function if exists wallet_private.party_problem(jsonb);

@@ -9,11 +9,14 @@
 --                               | {ok:false, code: NOT_ADMIN | BAD_REQUEST | PASS_SOLD, field?, index?, pass_id?}
 --     Creates a draft or updates a party (its status is kept; p.status is ignored). p has the table's
 --     columns: id, name, venue, city, address, starts_at, ends_at, genres, about, about_title, poster_path,
---     lineup, passes, venue_plan; with "is_new": true an existing id is refused (BAD_REQUEST, field id).
+--     lineup, passes, venue_plan. Create and update are explicit: "is_new": true creates (refused with
+--     BAD_REQUEST, field id, when the id is a party or a wallet.events event_ref already); without it the
+--     party must exist (else BAD_REQUEST, field id). Once a party has a wallet.events row, every save syncs
+--     catalog_prices and the open events row, draft or not.
 --     A cancelled party is final (BAD_REQUEST, field status).
 --   public.party_set_status(p_id, p_status) -> {ok:true, id, status, changed}
 --                               | {ok:false, code: NOT_ADMIN | BAD_REQUEST (field status) | NOT_FOUND | validation}
---     draft -> published, published -> draft (allowed with paid tickets: wallet.events stays open, holders
+--     draft -> published (re-runs validation and the sold-pass lock), published -> draft (allowed with paid tickets: wallet.events stays open, holders
 --     keep the party from their ticket snapshot), draft|published -> cancelled (closes wallet.events;
 --     a never-published draft cannot be cancelled). Cancelled is final.
 --   public.party_pass_remaining() -> {"<party_id>": {"<pass_id>": remaining}} for published and cancelled
@@ -363,6 +366,53 @@ as $$
      where t.event_id = p_party and t.tier->>'id' = p_pass and t.payment_status = 'paid';
 $$;
 
+-- The sold-pass lock, null when ok: every pass id with paid tickets (in p_old or p_new) must be in p_new,
+-- at the price it was sold at (its catalog price, else its p_old price), with capacity >= the paid quantity.
+--   {ok:false, code:'PASS_SOLD', field: passes | passes.price | passes.capacity, pass_id[, sold]}
+create function wallet_private.party_sold_problem(p_id text, p_old jsonb, p_new jsonb)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+    x      jsonb;
+    y      jsonb;
+    v_sold int;
+    v_ref  bigint;
+begin
+    for x in
+        select distinct on (e->>'id') e
+          from (select jsonb_array_elements(coalesce(p_old, '[]'::jsonb)) e
+                union all
+                select jsonb_array_elements(coalesce(p_new, '[]'::jsonb))) s
+    loop
+        v_sold := wallet_private.pass_sold(p_id, x->>'id');
+        continue when v_sold = 0;
+        y := null;
+        select e into y from jsonb_array_elements(coalesce(p_new, '[]'::jsonb)) e where e->>'id' = x->>'id';
+        if y is null then
+            return wallet_private.err('PASS_SOLD') || jsonb_build_object('field', 'passes', 'pass_id', x->>'id');
+        end if;
+        v_ref := null;
+        select c.price into v_ref from wallet.catalog_prices c where c.kind = 'pass' and c.ref = p_id || ':' || (x->>'id');
+        if v_ref is null then
+            select (e->>'price')::bigint into v_ref
+              from jsonb_array_elements(coalesce(p_old, '[]'::jsonb)) e where e->>'id' = x->>'id';
+        end if;
+        if v_ref is not null and (y->>'price')::bigint <> v_ref then
+            return wallet_private.err('PASS_SOLD') || jsonb_build_object('field', 'passes.price', 'pass_id', x->>'id');
+        end if;
+        if (y->>'capacity')::int < v_sold then
+            return wallet_private.err('PASS_SOLD')
+                   || jsonb_build_object('field', 'passes.capacity', 'pass_id', x->>'id', 'sold', v_sold);
+        end if;
+    end loop;
+    return null;
+end;
+$$;
+
 -- Brings wallet.events and wallet.catalog_prices in step with a published party (caller holds its row lock).
 create function wallet_private.party_sync(p_id text)
 returns void
@@ -413,10 +463,6 @@ declare
     v_problem jsonb;
     v_id      text;
     r         public.parties%rowtype;
-    x         jsonb;
-    y         jsonb;
-    v_sold    int;
-    v_ref     bigint;
 begin
     if v_actor is null then
         return wallet_private.err('NOT_ADMIN');
@@ -427,43 +473,24 @@ begin
     end if;
     v_id := p->>'id';
 
+    -- Create and update are explicit: is_new creates (the id must be free, also in wallet.events, so a new
+    -- party never takes over an existing event); without it the party must exist.
     select * into r from public.parties pt where pt.id = v_id for update;
-    if found then
-        if coalesce(p->'is_new', 'false'::jsonb) = 'true'::jsonb then
+    if coalesce(p->'is_new', 'false'::jsonb) = 'true'::jsonb then
+        if found or exists (select 1 from wallet.events e where e.event_ref = v_id) then
             return wallet_private.party_bad('id');
         end if;
-        if r.status = 'cancelled' then
-            return wallet_private.party_bad('status');
-        end if;
+    elsif not found then
+        return wallet_private.party_bad('id');
+    end if;
+    if r.status = 'cancelled' then
+        return wallet_private.party_bad('status');
     end if;
 
-    -- Sold-pass lock: every pass id with paid tickets (in the stored or the new passes) must stay, at the
-    -- price it was sold at (its catalog price, else the stored one), with capacity >= the paid quantity.
-    for x in
-        select distinct on (e->>'id') e
-          from (select jsonb_array_elements(coalesce(r.passes, '[]'::jsonb)) e
-                union all
-                select jsonb_array_elements(p->'passes')) s
-    loop
-        v_sold := wallet_private.pass_sold(v_id, x->>'id');
-        continue when v_sold = 0;
-        select e into y from jsonb_array_elements(p->'passes') e where e->>'id' = x->>'id';
-        if y is null then
-            return wallet_private.err('PASS_SOLD') || jsonb_build_object('field', 'passes', 'pass_id', x->>'id');
-        end if;
-        select c.price into v_ref from wallet.catalog_prices c where c.kind = 'pass' and c.ref = v_id || ':' || (x->>'id');
-        if v_ref is null then
-            select (e->>'price')::bigint into v_ref
-              from jsonb_array_elements(coalesce(r.passes, '[]'::jsonb)) e where e->>'id' = x->>'id';
-        end if;
-        if v_ref is not null and (y->>'price')::bigint <> v_ref then
-            return wallet_private.err('PASS_SOLD') || jsonb_build_object('field', 'passes.price', 'pass_id', x->>'id');
-        end if;
-        if (y->>'capacity')::int < v_sold then
-            return wallet_private.err('PASS_SOLD')
-                   || jsonb_build_object('field', 'passes.capacity', 'pass_id', x->>'id', 'sold', v_sold);
-        end if;
-    end loop;
+    v_problem := wallet_private.party_sold_problem(v_id, r.passes, p->'passes');
+    if v_problem is not null then
+        return v_problem;
+    end if;
 
     if r.id is null then
         insert into public.parties (id, name, venue, city, address, starts_at, ends_at, genres, about, about_title,
@@ -486,7 +513,9 @@ begin
                venue_plan = nullif(p->'venue_plan', 'null'::jsonb),
                updated_by = v_actor, updated_at = now()
          where pt.id = v_id;
-        if r.status = 'published' then
+        -- Once the party has a wallet.events row (it has been published), every save keeps catalog_prices
+        -- and the open events row in step, draft or not: publishing later never reprices a pass sold since.
+        if r.status = 'published' or exists (select 1 from wallet.events e where e.event_ref = v_id) then
             perform wallet_private.party_sync(v_id);
         end if;
     end if;
@@ -525,7 +554,8 @@ begin
     end if;
 
     if p_status = 'published' then
-        v_problem := wallet_private.party_problem(to_jsonb(r));
+        v_problem := coalesce(wallet_private.party_problem(to_jsonb(r)),
+                              wallet_private.party_sold_problem(p_id, r.passes, r.passes));
         if v_problem is not null then
             return v_problem;
         end if;
@@ -540,7 +570,10 @@ begin
             return wallet_private.party_bad('status');  -- never published: nothing to cancel
         end if;
         update public.parties pt set status = 'cancelled', updated_by = v_actor, updated_at = now() where pt.id = p_id;
-        perform wallet_private.close_event(v_actor, v_eid, true);
+        v_problem := wallet_private.close_event(v_actor, v_eid, true);
+        if (v_problem->>'ok') is distinct from 'true' then
+            raise exception 'party_set_status: close_event failed for %: %', p_id, v_problem;
+        end if;
     end if;
     return jsonb_build_object('ok', true, 'id', p_id, 'status', p_status, 'changed', true);
 end;
@@ -705,6 +738,7 @@ revoke all on function wallet_private.party_area_ok(jsonb, jsonb)               
 revoke all on function wallet_private.party_problem(jsonb)                          from public, anon, authenticated, service_role;
 revoke all on function wallet_private.party_bad(text, int)                          from public, anon, authenticated, service_role;
 revoke all on function wallet_private.pass_sold(text, text)                         from public, anon, authenticated, service_role;
+revoke all on function wallet_private.party_sold_problem(text, jsonb, jsonb)        from public, anon, authenticated, service_role;
 revoke all on function wallet_private.party_sync(text)                              from public, anon, authenticated, service_role;
 revoke all on function wallet_private.party_editor()                                from public, anon, authenticated, service_role;
 grant execute on function wallet_private.party_problem(jsonb)        to service_role;

@@ -8,7 +8,8 @@
 -- for each event, and makes owner_email an admin plus organizer (supervisor PIN 1234) for all 3 events.
 -- Adds the owner to wallet_beta_users. wallet_enabled stays as it is (false by default).
 -- Seeds wallet.catalog_prices (token checkout prices) from the app catalog.
--- Keeps public.parties (202611210010) dates in step with the seeded events.
+-- Keeps public.parties (202611210010) dates in step with the seeded events; never touches the pass prices of
+-- a party in public.parties.
 -- Turns test tokens on (wallet.app_config test_tokens_enabled = true) and grants every existing user their
 -- one-off 10,000 test tokens: this seed is for the sandbox-gateway project only, never production.
 -- Re-runnable: fixed ids and ON CONFLICT everywhere.
@@ -129,7 +130,8 @@ begin
         raise notice 'wallet.catalog_prices missing: catalog prices not seeded';
         return;
     end if;
-    insert into wallet.catalog_prices (kind, ref, price) values
+    create temp table seed_prices (kind text, ref text, price bigint) on commit drop;
+    insert into seed_prices (kind, ref, price) values
         ('product', 'sin-1',     4999),
         ('product', 'drop-a',    4499),
         ('product', 'drop-b',    5499),
@@ -149,7 +151,16 @@ begin
         ('pass', 'evt-bassment-004:deck',   2799),
         ('pass', 'evt-bassment-005:p1',      899),
         ('pass', 'evt-bassment-005:pit',    1399),
-        ('pass', 'evt-bassment-005:deck',   2799)
+        ('pass', 'evt-bassment-005:deck',   2799);
+    -- Once a party is in public.parties (202611210010) its pass prices belong to it (super admins edit them
+    -- through party_save): the seed leaves them alone. Dynamic SQL, as the table may not exist yet.
+    if to_regclass('public.parties') is not null then
+        execute $q$delete from seed_prices s
+                    where s.kind = 'pass'
+                      and exists (select 1 from public.parties p where p.id = split_part(s.ref, ':', 1))$q$;
+    end if;
+    insert into wallet.catalog_prices (kind, ref, price)
+    select s.kind, s.ref, s.price from seed_prices s
     on conflict (kind, ref) do update set price = excluded.price;
 end;
 $$;
