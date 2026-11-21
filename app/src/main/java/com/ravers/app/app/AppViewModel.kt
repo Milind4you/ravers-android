@@ -18,6 +18,9 @@ import com.ravers.app.features.match.MatchStore
 import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
 import com.ravers.app.features.organizer.OrganizerStore
+import com.ravers.app.features.organizer.PartyAdminListStore
+import com.ravers.app.services.PartyEditing
+import com.ravers.app.services.PartyEditorService
 import com.ravers.app.features.till.TillStore
 import com.ravers.app.features.vault.VaultStore
 import com.ravers.app.features.vault.VaultTab
@@ -113,6 +116,11 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     private val organizerLazy = lazy { OrganizerStore.create(userID) }
     /** Organizer screens (admins / super admins); created only when an Organizer screen opens. */
     val organizer: OrganizerStore by organizerLazy
+    /** The party editor's server calls (super admins; the server refuses everyone else). */
+    val partyEditing: PartyEditing by lazy { PartyEditorService(userID) }
+    private val partyListLazy = lazy { PartyAdminListStore(partyEditing) }
+    /** Every party, drafts included, for the super admin's Organizer list and editor. */
+    val partyList: PartyAdminListStore by partyListLazy
 
     var selectedTab by mutableStateOf(AppTab.Home)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
@@ -143,6 +151,7 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
         // Sign-out (or the app going away) forgets the server role; never creates the store just for that.
         if (walletLazy.isInitialized()) wallet.signedOut()
         if (organizerLazy.isInitialized()) organizer.signedOut()
+        if (partyListLazy.isInitialized()) partyList.signedOut()
         scope.cancel()
     }
 }

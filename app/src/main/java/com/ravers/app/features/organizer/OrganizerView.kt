@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -60,6 +61,7 @@ import com.ravers.app.core.components.RvErrorState
 import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.RvTopBar
 import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
@@ -158,13 +160,24 @@ fun OrganizerView() {
     val overview = store.overview
     val role = overview?.let(::overviewRole)
     val single = if (overview != null && role != null) autoOpenParty(role, overview.parties) else null
+    val partyList = LocalSession.current.partyList
+    // Super admins also see every party page (drafts too); refreshed whenever this screen resumes.
+    if (role == WalletRole.SuperAdmin) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(partyList, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { partyList.refresh() }
+        }
+    }
     if (single != null) {
         PartyScreen(single, store, onBack = { nav.pop() })
         return
     }
     OrganizerScaffold("Organizer", store, onBack = { nav.pop() }) {
         if (overview == null || role == null) return@OrganizerScaffold
-        if (role == WalletRole.SuperAdmin) item(key = "grand") { GrandTotal(overview.parties) }
+        if (role == WalletRole.SuperAdmin) {
+            partyPages(partyList, onCreate = { nav.push(Route.PartyEditor(null)) }, onEdit = { nav.push(Route.PartyEditor(it)) })
+            item(key = "grand") { GrandTotal(overview.parties) }
+        }
         if (overview.parties.isEmpty()) {
             item(key = "empty") {
                 RvEmptyState(
@@ -196,7 +209,7 @@ fun OrganizerPartyView(eid: Int) {
 }
 
 @Composable
-private fun Locked(onBack: () -> Unit) {
+internal fun Locked(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
         RvTopBar(onBack = onBack, title = "Organizer")
         RvEmptyState(symbol = "lock.fill", title = "Organizers only", message = OrganizerMessages.forCode("NOT_ADMIN"))
@@ -270,6 +283,44 @@ private fun OrganizerScaffold(
                         }
                         content()
                     }
+                }
+            }
+        }
+    }
+}
+
+/** The editor's chip for a party status: "Draft", "Live", "Cancelled". */
+fun partyStatusLabel(status: String): String = when (status) {
+    "published" -> "Live"
+    "cancelled" -> "Cancelled"
+    else -> "Draft"
+}
+
+/** Super admins: "Create party" and every party page (drafts included) with its status and Edit. */
+private fun LazyListScope.partyPages(list: PartyAdminListStore, onCreate: () -> Unit, onEdit: (String) -> Unit) {
+    item(key = "pages-title") { SectionHeader("Party pages") }
+    item(key = "pages-create") { RvButton("CREATE PARTY", onClick = onCreate, leadingSymbol = "plus", height = 48.dp) }
+    list.error?.let { error -> item(key = "pages-error") { RvBanner("Couldn't load the party pages. $error") } }
+    if (!list.loaded && list.error == null) {
+        item(key = "pages-loading") {
+            Box(Modifier.fillMaxWidth().padding(RvSpace.l), contentAlignment = Alignment.Center) { RvLoader(height = 20.dp, barWidth = 3.dp) }
+        }
+    }
+    items(list.rows, key = { "page-${it.id}" }) { row ->
+        RvCard(Modifier.fillMaxWidth(), onClick = { onEdit(row.id) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                    Eyebrow("${Fmt.dateBadge(row.startsAt)} · ${Fmt.time(row.startsAt)}")
+                    Text(row.name, style = RvType.titleM, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${row.venue}, ${row.city}", style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                    Chip(
+                        partyStatusLabel(row.status),
+                        background = if (row.status == "published") Rv.Red.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.10f),
+                        color = if (row.status == "cancelled") Rv.TextMuted else Rv.Text,
+                    )
+                    TextAction("Edit", onClick = { onEdit(row.id) })
                 }
             }
         }

@@ -10,6 +10,7 @@ import com.ravers.app.features.match.EventChatView
 import com.ravers.app.features.match.MatchesInboxView
 import com.ravers.app.features.organizer.OrganizerPartyView
 import com.ravers.app.features.organizer.OrganizerView
+import com.ravers.app.features.organizer.PartyEditorView
 import com.ravers.app.features.party.EventDetailView
 import com.ravers.app.features.profile.AccountSettingsView
 import com.ravers.app.features.profile.EditProfileView
@@ -45,6 +46,8 @@ sealed interface Route {
     data class OrganizerParty(val eid: Int) : Route
     /** Take payment at party [eid]: the Receive Tokens scan + amount flow with the party fixed. */
     data class OrganizerTake(val eid: Int) : Route
+    /** The party editor (super admins only): party [id], or a new party when null. */
+    data class PartyEditor(val id: String?) : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -71,5 +74,6 @@ fun RouteContent(route: Route) {
         Route.Organizer -> OrganizerView()
         is Route.OrganizerParty -> OrganizerPartyView(route.eid)
         is Route.OrganizerTake -> AdminReceiveView(route.eid)
+        is Route.PartyEditor -> PartyEditorView(route.id)
     }
 }
