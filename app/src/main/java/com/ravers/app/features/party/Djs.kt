@@ -1,5 +1,8 @@
 package com.ravers.app.features.party
 
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -110,12 +113,33 @@ fun djsFrom(events: List<Event>): List<Dj> {
 @Composable
 fun DjRow(djs: List<Dj>, onOpen: (Dj) -> Unit, modifier: Modifier = Modifier) {
     if (djs.isEmpty()) return
-    Column(modifier.fillMaxWidth()) {
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    Box(modifier.fillMaxWidth()) {
         LazyRow(
-            contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.s),
+            state = state,
+            contentPadding = PaddingValues(start = RvSpace.gutter, end = 64.dp, top = RvSpace.s, bottom = RvSpace.s),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
             items(djs, key = { it.id }) { dj -> DjCircle(dj) { onOpen(dj) } }
+        }
+        if (state.canScrollForward) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(72.dp)
+                    .height(96.dp)
+                    .background(Brush.horizontalGradient(listOf(Color.Transparent, Rv.Background))),
+            )
+            com.ravers.app.core.components.CircleIconButton(
+                "chevron.right",
+                Modifier.align(Alignment.CenterEnd).padding(end = RvSpace.s).offset(y = (-10).dp),
+                size = 40.dp,
+                background = Rv.Surface2,
+                contentDescription = "More DJs",
+            ) {
+                scope.launch { state.animateScrollToItem((state.firstVisibleItemIndex + 3).coerceAtMost(djs.lastIndex)) }
+            }
         }
     }
 }
@@ -149,6 +173,7 @@ fun DjAvatar(dj: Dj, size: Dp) {
     Box(
         Modifier
             .size(size)
+            .then(if (dj.headlines) Modifier.shadow(size * 0.22f, CircleShape, ambientColor = Rv.Red, spotColor = Rv.Red) else Modifier)
             .border((size.value / 28f).coerceAtLeast(2f).dp, ring, CircleShape)
             .padding((size.value / 22f).coerceAtLeast(3f).dp)
             .clip(CircleShape)
