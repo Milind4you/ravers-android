@@ -76,9 +76,9 @@ begin
     perform tst.eq((select l.topup_id from wallet.lots l where l.wallet_id = v_wid), v_tid, 'lot belongs to the topup');
     perform tst.eq((select l.amount || '/' || l.remaining || '/' || l.status from wallet.lots l where l.wallet_id = v_wid), '500/500/open',
                    'lot amount/remaining/status');
-    perform tst.eq((select l.expires_at = t.credited_at + interval '3 months'
+    perform tst.eq((select l.expires_at = t.credited_at + interval '12 months'
                       from wallet.lots l join wallet.topups t on t.id = l.topup_id where l.topup_id = v_tid), true,
-                   'lot expires 3 months after credited_at');
+                   'lot expires 12 months after credited_at');
     perform tst.eq((select count(*) from wallet.purses where wallet_id = v_wid), 0::bigint, 'no per-event purse');
 
     -- idempotent replay of the same gateway_payment_id

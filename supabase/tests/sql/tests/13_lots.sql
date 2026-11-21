@@ -24,12 +24,12 @@ begin
 
     perform tst.eq(wallet_private.migrate_purses_to_lots() >= 2, true, 'migration reports lots created');
 
-    -- one open lot, 1000, expiring 3 months from now
+    -- one open lot, 1000, expiring 12 months from now (202611210009)
     perform tst.eq((select count(*) from tst.lots_of(wid)), 1::bigint, 'one lot');
     select * into r from tst.lots_of(wid);
     perform tst.eq(r.remaining, 1000::bigint, 'lot remaining');
     perform tst.eq(r.status, 'open', 'lot open');
-    perform tst.eq(abs(extract(epoch from (r.expires_at - (now() + interval '3 months')))) < 60, true, 'expiry = now + 3 months');
+    perform tst.eq(abs(extract(epoch from (r.expires_at - (now() + interval '12 months')))) < 60, true, 'expiry = now + 12 months');
     perform tst.eq((select amount from wallet.lots where wallet_id = wid and amount = 1000), 1000::bigint, 'lot amount');
     perform tst.eq((select topup_id from wallet.lots where wallet_id = wid and amount = 1000), null::uuid, 'migrated lot has no topup');
 
@@ -84,7 +84,7 @@ begin
     end;
     insert into wallet.topups (wallet_id, eid, amount, gateway, gateway_order_id) values (wid, null, 100, 'dummy', 'dummy_order_t13_noeid');
     delete from wallet.topups where gateway_order_id = 'dummy_order_t13_noeid';
-    perform tst.eq(wallet_private.cfg_int('token_lot_months'), 3::bigint, 'token_lot_months = 3');
+    perform tst.eq(wallet_private.cfg_int('token_lot_months'), 12::bigint, 'token_lot_months = 12');
 
     -- drift view detects a lot with no ledger backing
     update wallet.lots set remaining = remaining - 1 where wallet_id = wid and amount = 1000;
@@ -104,9 +104,10 @@ begin
     perform tst.legacy_purse(u, ec, 400);
     perform tst.eq(wallet_private.migrate_purses_to_lots() >= 1, true, 'second migration creates a lot');
     perform tst.eq((select count(*) from tst.lots_of(wid)), 2::bigint, 'two lots after second migration');
-    perform tst.eq((select remaining from tst.lots_of(wid) order by expires_at limit 1), 1000::bigint, 'first lot untouched');
-    perform tst.eq((select remaining from tst.lots_of(wid) order by expires_at desc limit 1), 400::bigint, 'second lot 400');
-    perform tst.eq((select max(expires_at) > min(expires_at) from tst.lots_of(wid)), true, 'second lot expires later');
+    perform tst.eq((select remaining from wallet.lots where wallet_id = wid order by created_at limit 1), 1000::bigint, 'first lot untouched');
+    perform tst.eq((select remaining from wallet.lots where wallet_id = wid order by created_at desc limit 1), 400::bigint, 'second lot 400');
+    -- 202611210009: the newer load extends the older lot, so both share the later expiry
+    perform tst.eq((select max(expires_at) = min(expires_at) from tst.lots_of(wid)), true, 'older lot extended to the new load');
     perform tst.eq((select count(*) from wallet_private.balance_drift), 0::bigint, 'no drift after second migration');
 
 end $$;

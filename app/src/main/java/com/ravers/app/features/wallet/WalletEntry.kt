@@ -298,7 +298,6 @@ fun TokensCard(onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modif
     val now = remember(readiness) { Clock.System.now() }
     val left = readiness.available
     val lots = remember(snapshot?.lots, readiness) { expiringLots(snapshot?.lots.orEmpty(), now) }
-    val next = lots.firstOrNull()
     RvCard(modifier = modifier.fillMaxWidth()) {
         // Own row, so the chip never squeezes the eyebrow.
         if (readiness.isReady) Chip("READY OFFLINE", background = Rv.Success.copy(alpha = 0.14f), color = Rv.Success)
@@ -320,9 +319,10 @@ fun TokensCard(onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modif
             Text("left", style = RvType.monoS, color = Rv.TextDim, modifier = Modifier.alignByBaseline())
         }
         Text(RaveTokens.RATE_NOTE, style = RvType.bodyS, color = Rv.TextDim)
-        if (next != null) {
+        val groups = expiryGroups(lots)
+        if (groups.isNotEmpty()) {
             Spacer(Modifier.height(RvSpace.xs))
-            Text(expiryLine(next), style = RvType.bodyS, color = Rv.TextMuted)
+            Text(validityLine(groups), style = RvType.bodyS, color = Rv.TextMuted)
         }
         if (readiness.pending > 0) {
             Text("${RaveTokens.label(readiness.pending)} spent, not synced yet", style = RvType.bodyS, color = Rv.TextDim)
@@ -335,11 +335,11 @@ fun TokensCard(onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modif
         }
         Spacer(Modifier.height(RvSpace.xs))
         Text(RaveTokens.EXPIRY_NOTE, style = RvType.bodyS, color = Rv.TextDim)
-        if (lots.size > 1 || (lots.size == 1 && left != lots.first().remaining)) {
+        if (groups.size > 1) {
             Spacer(Modifier.height(RvSpace.m))
             Eyebrow("Expiring")
             Spacer(Modifier.height(RvSpace.xs))
-            lots.forEach { lot -> ExpiringLotRow(lot) }
+            groups.forEach { g -> ExpiringLotRow(g) }
         }
         Spacer(Modifier.height(RvSpace.m))
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
@@ -356,16 +356,24 @@ internal fun expiringLots(lots: List<TokenLot>, now: Instant): List<TokenLot> =
         .sortedBy { it.second }
         .map { it.first }
 
-/** "500 tokens expire 14 Feb". */
-internal fun expiryLine(lot: TokenLot): String {
-    val at = parseInstant(lot.expiresAt)
-    return "${RaveTokens.label(lot.remaining).lowercase()} expire ${at?.let { Fmt.pattern(it, "d MMM") } ?: ""}".trim()
+/** Unexpired tokens per expiry day, soonest first (a new load moves every lot to one date). */
+internal fun expiryGroups(lots: List<TokenLot>): List<TokenLot> =
+    lots.groupBy { lot -> parseInstant(lot.expiresAt)?.let { Fmt.pattern(it, "yyyy-MM-dd") } ?: lot.expiresAt }
+        .values
+        .map { day -> day.first().copy(remaining = day.sumOf { it.remaining }) }
+
+/** "All 11,400 tokens are valid until 16 Nov 2027", or "500 tokens expire 14 Feb 2027" for the soonest of several dates. */
+internal fun validityLine(groups: List<TokenLot>): String {
+    val first = groups.first()
+    val date = parseInstant(first.expiresAt)?.let { Fmt.pattern(it, "d MMM yyyy") } ?: ""
+    val amount = RaveTokens.label(first.remaining).lowercase()
+    return if (groups.size == 1) "All $amount are valid until $date" else "$amount expire $date"
 }
 
 @Composable
 private fun ExpiringLotRow(lot: TokenLot) {
     val at = parseInstant(lot.expiresAt)
-    val spoken = expiryLine(lot)
+    val spoken = "${RaveTokens.label(lot.remaining).lowercase()} expire ${at?.let { Fmt.pattern(it, "d MMM yyyy") } ?: ""}"
     Row(
         Modifier.fillMaxWidth().padding(vertical = RvSpace.xxs).clearAndSetSemantics { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,

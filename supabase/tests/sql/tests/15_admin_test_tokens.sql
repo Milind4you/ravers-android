@@ -362,8 +362,8 @@ begin
     select * into lot from wallet.lots where wallet_id = tst.wallet_of(on_u);
     perform tst.eq(lot.is_test, true, 'on: lot is_test');
     perform tst.eq(lot.topup_id, null::uuid, 'on: lot has no top-up');
-    perform tst.eq(lot.expires_at between now() + interval '3 months' - interval '1 minute' and now() + interval '3 months', true,
-                   'on: 3-month expiry like any lot');
+    perform tst.eq(lot.expires_at between now() + interval '12 months' - interval '1 minute' and now() + interval '12 months', true,
+                   'on: 12-month expiry like any lot');
     perform tst.eq((select lot_id from wallet.test_grants where wallet_id = tst.wallet_of(on_u)), lot.id, 'on: test_grants row');
     perform tst.eq((select string_agg(le.account_type || ':' || le.amount, ',' order by le.amount)
                       from wallet.ledger_entries le join wallet.ledger_txns x on x.id = le.txn_id
@@ -468,6 +468,7 @@ begin
     test_lot := (select id from wallet.lots where wallet_id = wid and is_test);
     real_lot := (select id from wallet.lots where wallet_id = wid and not is_test);
     update wallet.lots set expires_at = now() + interval '4 months' where id = test_lot;
+    update wallet.lots set expires_at = now() + interval '3 months' where id = real_lot;  -- real first (0009 aligns them)
     v_kid := tst.mk_key(g, 't15g-key');
 
     -- 4,000 at a till: 1,000 real + 3,000 test
@@ -530,6 +531,7 @@ begin
     perform tst.cfg('test_tokens_enabled', 'false');
     -- one transaction, one now(): order the lots explicitly (real first)
     update wallet.lots set expires_at = now() + interval '4 months' where wallet_id = hwid and is_test;
+    update wallet.lots set expires_at = now() + interval '3 months' where wallet_id = hwid and not is_test;
     o := pg_temp.mk_order(hu, 'sin-1', 4999);
     j := pg_temp.as_user(hu, format('select public.spend_tokens_for_order(%L)', o));
     perform tst.ok(j, 'hu pays SIN-1 with tokens');

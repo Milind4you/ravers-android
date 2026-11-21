@@ -41,10 +41,10 @@ object RaveTokens {
     const val UNIT = "TOKENS"
     const val WALLET = "RAVE TOKENS"
     const val RATE_NOTE = "1 Rave Token = ₹1"
-    const val EXPIRY_NOTE = "Each load expires 3 months after you load it."
-    const val LOAD_NOTICE = "Rave Tokens can be used at any RAVERS.IN party and in the store. Each load expires 3 months after you load it and is not refundable."
+    const val EXPIRY_NOTE = "Your Rave Tokens stay valid for 1 year after your last load."
+    const val LOAD_NOTICE = "Rave Tokens can be used at any RAVERS.IN party and in the store. They stay valid for 1 year after your last load and are not refundable."
     /** Page 3 of the intro. */
-    const val INTRO_SPEND_COPY = "$RATE_NOTE. Use them at any RAVERS.IN party and in the store. Each load expires 3 months after you load it. They can't be refunded."
+    const val INTRO_SPEND_COPY = "$RATE_NOTE. Use them at any RAVERS.IN party and in the store. They stay valid for 1 year after your last load. They can't be refunded."
 
     /** Indian grouping without a currency sign: 1,23,456 (negative keeps a leading minus). */
     fun number(amount: Long): String {
