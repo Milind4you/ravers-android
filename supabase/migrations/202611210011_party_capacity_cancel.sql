@@ -24,13 +24,22 @@
 -- (wallet_private.refund_ticket, wallet.ticket_refunds.ticket_id is unique):
 --   tokens - a ticket paid with tokens (it has 'ticket' lot_spends) gets back exactly the lots it drew
 --            (restore_lots, 'reversal' lot_spends under the refund id) and the spend's test reclass is
---            undone (test_reclass, as reverse_payment does);
+--            undone (test_reclass, as reverse_payment does). Like a load, the refund keeps the balance
+--            valid token_lot_months (12) from now: the wallet's expired lots are forfeited first
+--            (expire_lots, so nothing that ran out before is revived), then after the restore every open
+--            lot of the wallet gets expires_at = greatest(expires_at, now() + 12 months), so a restored lot
+--            that had expired is not forfeited by the next sweep;
 --   card   - any other paid ticket (card / UPI, or a test-mode ticket marked paid that never posted
 --            revenue; ticket_revenue may go negative in the sandbox) gets a new lot of the ticket total
 --            (token_lot_months = 12; the 202611210009 trigger extends the rest of the balance to it), in a
 --            wallet made for the buyer when they have none.
 -- Ledger: one 'refund' txn per ticket, ticket_revenue ('ravers') -> the buyer's purse, ref = the refund id.
--- Pending tickets become Cancelled with no credit. payment_status stays as it was ('paid' for refunded).
+-- Pending tickets become Cancelled with no credit.
+-- Refunded tickets keep payment_status = 'paid' and get status = 'Cancelled' (decision, 21 Nov review):
+-- the payment did happen, the refund is recorded in wallet.ticket_refunds and the ledger, and the app reads
+-- a Cancelled ticket as not valid. Anything that counts paid tickets as sold or valid must also exclude
+-- status = 'Cancelled' (pass_sold and party_pass_remaining still count them; harmless only because they
+-- exist only on a cancelled party, which is final).
 --
 -- get_wallet (202611170005) history gains type 'refund': id = the refund id, amount = tokens refunded,
 -- label 'Party cancelled'. The app shows it as "Party cancelled · N tokens refunded" (N with Indian
@@ -204,7 +213,8 @@ $$;
 -- Cancel refunds
 -- ===========================================================================
 
--- Refunds a paid ticket as Rave Tokens and marks it Cancelled (rules in the header). Returns false, writing
+-- Refunds a paid ticket as Rave Tokens and marks it Cancelled; payment_status stays 'paid' (see the header:
+-- counts of paid tickets must exclude status = 'Cancelled'). Returns false, writing
 -- nothing, when the ticket is unknown, not paid or refunded already. The caller holds the party row lock.
 create function wallet_private.refund_ticket(p_ticket uuid)
 returns boolean
@@ -233,11 +243,23 @@ begin
 
     if v_spent is not null and v_spent > 0 then
         -- Paid with tokens: exactly the lots it drew go back (restore_lots locks the wallet, then the lots).
+        -- Lots that ran out before the refund are forfeited first, so the extension below revives only the
+        -- restored ones.
+        perform wallet_private.expire_lots(v_wid);
         insert into wallet.ticket_refunds (id, ticket_id, party_id, wallet_id, amount, method)
         values (v_rid, p_ticket, r.event_id, v_wid, v_spent, 'tokens');
         if wallet_private.restore_lots('ticket', p_ticket, v_rid) is null then
             raise exception 'refund_ticket: ticket % drew no lot', p_ticket;
         end if;
+        -- Like a load: the balance (restored lots included) stays valid token_lot_months from now.
+        perform 1 from wallet.lots l
+         where l.wallet_id = v_wid and l.status = 'open'
+         order by l.expires_at, l.created_at, l.id
+           for update;
+        update wallet.lots l
+           set expires_at = greatest(l.expires_at,
+                                     now() + make_interval(months => wallet_private.cfg_int('token_lot_months')::int))
+         where l.wallet_id = v_wid and l.status = 'open';
         perform wallet_private.ledger_post('refund', v_rid, null, 'ticket_revenue', 'ravers',
                                            'purse', wallet_private.universal_purse_account(v_wid), v_spent);
         -- Undo the spend's test reclass for the test tokens put back.
@@ -323,7 +345,7 @@ begin
               from public.tickets t
               left join wallet.wallets w on w.user_id = t.user_id
              where t.event_id = p_id and t.status <> 'Cancelled' and t.payment_status in ('paid', 'pending')
-             order by w.id nulls last, t.id
+             order by w.id nulls last, t.user_id, t.id
                for update of t
         loop
             -- refund_ticket also marks the ticket Cancelled; false (pending, or refunded already) refunds nothing.

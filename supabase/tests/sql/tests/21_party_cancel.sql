@@ -309,3 +309,47 @@ begin
     perform tst.eq((j->>'balance')::bigint, 1000::bigint, 'k1 get_wallet balance');
 end;
 $$;
+
+-- ---------------------------------------------------------------- (e) a token refund onto an expired lot
+-- The ticket drew a whole lot that has expired by the cancel: restore_lots reopens it, and the refund must be
+-- valid 12 months from now like a load (not forfeited by the next sweep). A different lot that expired with
+-- tokens in it is forfeited as usual, not revived.
+do $$
+declare
+    sup  uuid := '0000000f-0000-4000-8000-000000000001';
+    k3   uuid := tst.mk_user('00000021-0000-4000-8000-0000000000d3', 'expired.21@test');
+    w    uuid;
+    la   uuid;
+    lb   uuid;
+    tk   uuid;
+    rk   uuid;
+begin
+    perform tst.ok(pg_temp.save(sup, pg_temp.party('t21-expiry', jsonb_build_array(pg_temp.pass('ga', 799, 10)))
+                                     || '{"is_new": true}'), 'save t21-expiry');
+    perform tst.ok(pg_temp.set_status(sup, 't21-expiry', 'published'), 'publish t21-expiry');
+    perform tst.eq(tst.topup(k3, 799), 799::bigint, 'k3 has 799');
+    w := tst.wallet_of(k3);
+    select id into la from wallet.lots where wallet_id = w;
+    tk := pg_temp.mk_ticket(k3, 't21-expiry', 'ga', 799, 1, 'pending');
+    perform tst.ok(pg_temp.spend(k3, tk), 'k3 pays its whole lot');
+    perform tst.eq(tst.topup(k3, 100), 100::bigint, 'k3 loads 100 more');
+    select id into lb from wallet.lots where wallet_id = w and id <> la;
+    -- both lots run out before the cancel (lot B still holds 100)
+    update wallet.lots set expires_at = now() - interval '1 day' where wallet_id = w;
+
+    perform tst.ok(pg_temp.set_status(sup, 't21-expiry', 'cancelled'), 'cancel t21-expiry');
+    select id into rk from wallet.ticket_refunds where ticket_id = tk;
+    perform tst.eq((select remaining || '/' || status from wallet.lots where id = la), '799/open', 'lot A restored');
+    perform tst.eq((select expires_at from wallet.lots where id = la), now() + interval '12 months',
+                   'restored lot valid 12 months from now');
+    perform tst.eq((select remaining || '/' || status from wallet.lots where id = lb), '0/expired',
+                   'lot B (expired with tokens) forfeited, not revived');
+    perform tst.eq(tst.balance(k3), 799::bigint, 'the refund is spendable');
+    perform tst.eq(wallet_private.expire_lots(w), 0, 'no forfeit follows the refund');
+    perform tst.eq(tst.balance(k3), 799::bigint, 'still 799 after a sweep');
+    perform tst.eq((select count(*) from wallet.ledger_txns where kind = 'forfeit' and ref_id = la), 0::bigint,
+                   'the refunded lot was never forfeited');
+    perform tst.eq((public.wallet_svc_get_wallet(k3)->>'balance')::bigint, 799::bigint, 'get_wallet balance 799');
+    perform tst.check_ledger();
+end;
+$$;
