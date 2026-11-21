@@ -124,3 +124,29 @@ create table if not exists public.profiles (
 );
 alter table public.profiles enable row level security;
 revoke all on public.profiles from public, anon, authenticated;
+
+-- storage.buckets / storage.objects: minimal stubs of Supabase Storage's tables (only the columns the
+-- migrations touch), so the party-posters bucket and its policies (202611210010) apply locally. Storage
+-- itself (uploads, public URLs) is not exercised here.
+create schema if not exists storage;
+create table if not exists storage.buckets (
+    id                 text primary key,
+    name               text not null unique,
+    owner              uuid,
+    public             boolean default false,
+    file_size_limit    bigint,
+    allowed_mime_types text[],
+    created_at         timestamptz default now(),
+    updated_at         timestamptz default now()
+);
+create table if not exists storage.objects (
+    id         uuid primary key default gen_random_uuid(),
+    bucket_id  text references storage.buckets (id),
+    name       text,
+    owner      uuid,
+    metadata   jsonb,
+    created_at timestamptz default now(),
+    updated_at timestamptz default now()
+);
+alter table storage.objects enable row level security;
+grant usage on schema storage to anon, authenticated, service_role;

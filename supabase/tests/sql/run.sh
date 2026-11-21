@@ -98,7 +98,7 @@ UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_univers
      202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
      202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
      202611170007_organizer_roles 202611170008_organizer_overview_admin_flag
-     202611210009_token_validity_1y)
+     202611210009_token_validity_1y 202611210010_parties)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -147,6 +147,21 @@ done < <(printf '%s\n' "$out")
 if [ "$conc_status" -ne 0 ]; then fail "concurrency.sh exited with $conc_status" "$out"; fi
 
 run_step "ledger invariants after concurrency" sql -c 'select tst.check_ledger()'
+
+# ---------------------------------------------------------------- down refuses parties made or edited
+# 202611210010's guard must raise (20_parties made a party and edited the seeded ones); rolled back.
+out="$("${PSQL[@]}" -1 -f "$MIG/202611210010_parties.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: parties other than the seed exist or a seed party was edited'; then
+    pass "down: 202611210010 refuses non-seed or edited parties (rolled back)"
+else
+    fail "down: 202611210010 refuses non-seed or edited parties (rolled back)" "$out"
+fi
+run_step "refused 0010 down left parties in place" sql -c "
+    do \$\$ begin
+      if to_regclass('public.parties') is null or to_regprocedure('public.party_save(jsonb)') is null then
+        raise exception 'rolled back too little';
+      end if;
+    end \$\$"
 
 # ---------------------------------------------------------------- down refuses party admins / party receipts
 # 202611170007's guard must raise (17_organizer_roles made party admins, party log rows and party receipts).
@@ -279,7 +294,8 @@ snapshot_0008() {
 }
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
          202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer \
-         202611170007_organizer_roles 202611170008_organizer_overview_admin_flag 202611210009_token_validity_1y; do
+         202611170007_organizer_roles 202611170008_organizer_overview_admin_flag 202611210009_token_validity_1y \
+         202611210010_parties; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
     fi
@@ -299,6 +315,23 @@ if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: admin role chan
     pass "rev: 202611170005 down refuses while role changes are logged (rolled back)"
 else
     fail "rev: 202611170005 down refuses while role changes are logged (rolled back)" "$out"
+fi
+# 202611210010 on a database whose events were seeded first: the 3 parties reuse those rows (eids 1-3).
+run_step "rev: seeded parties reuse the seeded wallet.events rows" sql -c "
+    do \$\$ begin
+      if (select count(*) from public.parties p join wallet.events e on e.event_ref = p.id
+           where e.eid between 1 and 3 and e.starts_at = p.starts_at and e.ends_at = p.ends_at) <> 3
+         or (select count(*) from wallet.events where event_ref like 'evt-%') <> 3 then
+        raise exception 'seeded parties do not match the seeded events';
+      end if;
+    end \$\$"
+# 202611210010's down refuses once a seeded party has been edited (rolled back).
+out="$("${PSQL[@]}" -1 -c "update public.parties set updated_by = '0000000f-0000-4000-8000-000000000001' where id = 'evt-bassment-004'" \
+        -f "$MIG/202611210010_parties.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: parties other than the seed exist or a seed party was edited'; then
+    pass "rev: 202611210010 down refuses an edited seed party (rolled back)"
+else
+    fail "rev: 202611210010 down refuses an edited seed party (rolled back)" "$out"
 fi
 run_step "rev: legacy balance now a lot, no drift" sql -c "
     do \$\$ begin

@@ -8,6 +8,7 @@
 -- for each event, and makes owner_email an admin plus organizer (supervisor PIN 1234) for all 3 events.
 -- Adds the owner to wallet_beta_users. wallet_enabled stays as it is (false by default).
 -- Seeds wallet.catalog_prices (token checkout prices) from the app catalog.
+-- Keeps public.parties (202611210010) dates in step with the seeded events.
 -- Turns test tokens on (wallet.app_config test_tokens_enabled = true) and grants every existing user their
 -- one-off 10,000 test tokens: this seed is for the sandbox-gateway project only, never production.
 -- Re-runnable: fixed ids and ON CONFLICT everywhere.
@@ -92,6 +93,29 @@ begin
        and not (c.value ? v_owner::text);
 
     raise notice 'wallet sandbox seeded for % (%)', current_setting('wallet_seed.owner_email'), v_owner;
+end;
+$$;
+
+-- Parties (202611210010) keep their wallet.events row in step: a seeded party nobody has edited takes the
+-- dates the loop above just gave its event; a party a super admin has saved keeps its own name and dates
+-- (they win over the seed). Skipped on a database where 202611210010 has not been applied yet.
+do $$
+begin
+    if to_regclass('public.parties') is null then
+        raise notice 'public.parties missing: parties not synced';
+        return;
+    end if;
+    update public.parties p
+       set starts_at = e.starts_at, ends_at = e.ends_at
+      from wallet.events e
+     where e.event_ref = p.id and p.updated_by is null
+       and p.id in ('evt-void-frequency', 'evt-bassment-004', 'evt-bassment-005')
+       and (p.starts_at, p.ends_at) is distinct from (e.starts_at, e.ends_at);
+    update wallet.events e
+       set name = p.name, starts_at = p.starts_at, ends_at = p.ends_at
+      from public.parties p
+     where e.event_ref = p.id and p.updated_by is not null and p.status <> 'draft' and e.status = 'open'
+       and (e.name, e.starts_at, e.ends_at) is distinct from (p.name, p.starts_at, p.ends_at);
 end;
 $$;
 
