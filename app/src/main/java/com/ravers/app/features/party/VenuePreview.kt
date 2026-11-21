@@ -345,13 +345,14 @@ private fun crowdFor(plan: VenuePlan): List<CrowdDot> {
         val count = ((a.x1 - a.x0) * (a.z1 - a.z0) * zone.crowdDensity).toInt().coerceAtMost(700)
         fill(count, a.x0 + 0.4f, a.x1 - 0.4f, a.z0 + 0.3f, a.z1 - 0.3f, zone.elevation)
     }
-    // Stragglers between zones.
-    fill(60, plan.minX + 2f, plan.maxX - 2f, 8f, 24f, 0f)
+    // Stragglers between zones (kept inside a small room).
+    fill(60, plan.minX + 2f, plan.maxX - 2f, 8f.coerceAtMost(plan.maxZ), 24f.coerceAtMost(plan.maxZ), 0f)
     return dots
 }
 
+/** The 3D view of [plan]'s stage from [zone] (also the party editor's live preview). */
 @Composable
-private fun StageView(plan: VenuePlan, zone: VenueZone) {
+internal fun StageView(plan: VenuePlan, zone: VenueZone) {
     val reduced = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val look = remember(zone.id) { Animatable(0f) }

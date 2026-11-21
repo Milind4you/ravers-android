@@ -553,5 +553,53 @@ class PartyEditorTest {
         assertTrue(s.beginPoster())
     }
 
+    // ── Venue (Task 7) ──
+
+    @Test fun startingACustomPlanCopiesTheWarehouseAndKeepsPassSpots() {
+        val f = FakeEditing()
+        val s = store(f, row(status = "draft").copy(passes = listOf(PartyPass("pit", "Pit", 999, 50), PartyPass("vip", "VIP", 2999, 20))))
+        assertNull(s.draft.venuePlan)
+        s.startCustomPlan()
+        assertEquals(listOf("pit", "floor", "deck"), s.draft.venuePlan!!.zones.map { it.id })
+        assertEquals(listOf("pit", null), s.draft.passes.map { it.zoneId })
+        // The body carries the plan, colours as #RRGGBB.
+        val body = com.ravers.app.features.organizer.partySaveBody(s.draft, isNew = false).toString()
+        assertTrue(body.contains("\"color\":\"#F2051F\""))
+        // Back to the built-in room: the pit pass stands in the pit there too, so its zone_id is dropped.
+        assertNull(s.useBuiltInRoom())
+        assertNull(s.draft.venuePlan)
+        assertEquals(listOf(null, null), s.draft.passes.map { it.zoneId })
+    }
+
+    @Test fun theBuiltInRoomIsRefusedWhileAPassStandsInACustomZone() {
+        val s = store(FakeEditing(), row(status = "draft"))
+        s.startCustomPlan()
+        val id = s.addZone()!!
+        s.setPassZone(0, id)
+        assertNotNullMessage(s.useBuiltInRoom())
+        assertTrue(s.draft.venuePlan != null)
+        // Nor can that zone be removed; another can.
+        assertTrue(s.removeZone(id)!!.contains("Phase 1"))
+        assertNull(s.removeZone("deck"))
+        assertEquals(listOf("pit", "floor", id), s.draft.venuePlan!!.zones.map { it.id })
+    }
+
+    @Test fun zoneEditsClearTheirProblemsAndStayValid() = runBlocking {
+        val f = FakeEditing()
+        val s = store(f, row(status = "draft"))
+        s.startCustomPlan()
+        s.setZoneName("deck", "")
+        s.setZoneCapacity("deck", 0)
+        assertTrue(s.save(publish = false) is SaveResult.Invalid)
+        assertEquals(listOf(PartyProblem("venue_plan.zones.name", 2), PartyProblem("venue_plan.zones.capacity", 2)), s.problems)
+        s.setZoneName("deck", "SKY DECK")
+        assertEquals(listOf(PartyProblem("venue_plan.zones.capacity", 2)), s.problems)
+        s.setZoneCapacity("deck", 80)
+        s.setRoomSize(30f, 25f)
+        s.moveZoneBy("pit", 0f, -10f)
+        assertEquals(SaveResult.Saved("draft"), s.save(publish = false))
+        assertEquals(1, f.saves.size)
+    }
+
     private fun assertNotNullMessage(m: String?) = assertTrue("expected a message", !m.isNullOrBlank())
 }

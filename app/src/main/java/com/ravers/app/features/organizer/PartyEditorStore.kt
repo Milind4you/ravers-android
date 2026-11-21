@@ -14,6 +14,8 @@ import com.ravers.app.core.model.validateParty
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.party.VenuePlan
+import com.ravers.app.features.party.VenueZone
+import com.ravers.app.features.party.WarehouseRoom
 import com.ravers.app.features.wallet.WalletMessages
 import com.ravers.app.services.PartyAdminList
 import com.ravers.app.services.PartyEditing
@@ -33,8 +35,8 @@ import java.time.format.ResolverStyle
 import java.util.UUID
 
 /*
- * The party editor (Task 6, super admins only): details, lineup, passes, poster, and publish / unpublish /
- * cancel through party_save and party_set_status. The app checks the draft with validateParty (the server's
+ * The party editor (Task 6, super admins only): details, lineup, passes, venue plan (Task 7, see VenueEditor.kt),
+ * poster, and publish / unpublish / cancel through party_save and party_set_status. The app checks the draft with validateParty (the server's
  * rules) before saving; the server re-checks everything and its refusals map back onto the same fields.
  */
 
@@ -93,7 +95,7 @@ fun partySaveBody(draft: PartyDraft, isNew: Boolean): JsonObject = buildJsonObje
     put("poster_path", draft.posterPath)
     put("lineup", PartyJson.encodeToJsonElement(ListSerializer(PartyLineup.serializer()), draft.lineup))
     put("passes", PartyJson.encodeToJsonElement(ListSerializer(PartyPass.serializer()), draft.passes))
-    // The plan is passed through untouched (the Venue step comes with Task 7).
+    // null = the app's built-in warehouse room.
     put("venue_plan", draft.venuePlan?.let { PartyJson.encodeToJsonElement(VenuePlan.serializer(), it) } ?: JsonNull)
     if (isNew) put("is_new", true)
 }
@@ -432,6 +434,102 @@ class PartyEditorStore(
         problems = problems.filterNot { it.field.startsWith("passes.") }
     }
 
+    // ── Venue ──
+
+    /** Problems a geometry change (room size, a zone's place or size) may have fixed. */
+    private fun isGeometryProblem(p: PartyProblem) = p.field == "venue_plan" || p.field == "venue_plan.stage" ||
+        p.field == "venue_plan.zones.area" || p.field == "venue_plan.landmarks"
+
+    private fun editPlan(clear: (PartyProblem) -> Boolean, change: (VenuePlan) -> VenuePlan) {
+        if (readOnly) return
+        val plan = draft.venuePlan ?: return
+        draft = draft.copy(venuePlan = change(plan))
+        message = null
+        problems = problems.filterNot(clear)
+    }
+
+    private fun editZone(id: String, field: String, change: (VenueZone) -> VenueZone) {
+        val i = draft.venuePlan?.zones?.indexOfFirst { it.id == id } ?: return
+        if (i < 0) return
+        editPlan({ it.field == field && it.index == i }) { p -> p.copy(zones = p.zones.map { if (it.id == id) change(it) else it }) }
+    }
+
+    /**
+     * Gives the party its own plan, a copy of the built-in warehouse room. Passes with no zone keep the zone the
+     * built-in room gave them (their `zone_id` is set), so nobody's spot moves.
+     */
+    fun startCustomPlan() {
+        if (readOnly || draft.venuePlan != null) return
+        val ids = startingZoneIds(draft.passes)
+        draft = draft.copy(
+            venuePlan = startingPlan(),
+            passes = draft.passes.mapIndexed { i, p -> p.copy(zoneId = ids[i]) },
+        )
+        message = null
+        problems = problems.filterNot { it.field.startsWith("venue_plan") || it.field == "passes.zone_id" }
+    }
+
+    /**
+     * Drops the party's own plan for the built-in room. Refused (the reason is returned) while a pass stands in a
+     * zone the built-in room wouldn't put it in; a pass the built-in room places the same way loses its `zone_id`.
+     */
+    fun useBuiltInRoom(): String? {
+        if (readOnly || draft.venuePlan == null) return null
+        val stuck = draft.passes.filter { it.zoneId != null && it.zoneId != WarehouseRoom.passZones[it.id] }
+        if (stuck.isNotEmpty()) {
+            return "${stuck.joinToString(", ") { it.name.ifBlank { it.id } }}: set the zone to None on the Passes step first."
+        }
+        draft = draft.copy(venuePlan = null, passes = draft.passes.map { it.copy(zoneId = null) })
+        message = null
+        problems = problems.filterNot { it.field.startsWith("venue_plan") || it.field == "passes.zone_id" }
+        return null
+    }
+
+    /** The room resized (whole metres), zones and landmarks pulled back inside. See [resizeRoom]. */
+    fun setRoomSize(width: Float, depth: Float) = editPlan(::isGeometryProblem) { resizeRoom(it, width, depth) }
+
+    /** A plan made by a map gesture ([moveZone] / [resizeZone] on the current plan). */
+    fun commitPlan(plan: VenuePlan) = editPlan(::isGeometryProblem) { plan }
+
+    fun moveZoneBy(id: String, dx: Float, dz: Float) = editPlan(::isGeometryProblem) { moveZone(it, id, dx, dz) }
+    fun resizeZoneBy(id: String, edge: ZoneEdge, d: Float) = editPlan(::isGeometryProblem) { resizeZone(it, id, edge, d) }
+
+    /** Adds a zone (see [addZone]) and returns its id, or null at the 20-zone limit. */
+    fun addZone(): String? {
+        val plan = draft.venuePlan ?: return null
+        if (readOnly || plan.zones.size >= MAX_ZONES) return null
+        val next = addZone(plan, "")
+        editPlan({ it.field == "venue_plan.zones" }) { next }
+        return next.zones.last().id
+    }
+
+    /** Removes zone [id]; returns why not when a pass uses it or it's the last one. */
+    fun removeZone(id: String): String? {
+        val plan = draft.venuePlan ?: return null
+        if (readOnly) return null
+        return when (val r = removeZone(plan, id, draft.passes)) {
+            is ZoneRemoval.Refused -> r.reason
+            is ZoneRemoval.Removed -> {
+                // Zone problems point at positions that just moved.
+                editPlan({ it.field.startsWith("venue_plan.zones") || it.field == "venue_plan.default_zone" }) { r.plan }
+                null
+            }
+        }
+    }
+
+    fun setZoneName(id: String, v: String) = editZone(id, "venue_plan.zones.name") { it.copy(name = v) }
+    fun setZoneColor(id: String, c: androidx.compose.ui.graphics.Color) = editZone(id, "venue_plan.zones.color") { it.copy(color = c) }
+    fun setZoneCapacity(id: String, v: Int) = editZone(id, "venue_plan.zones.capacity") { it.copy(capacity = v) }
+    fun setZoneElevation(id: String, v: Float) = editZone(id, "venue_plan.zones.elevation") { it.copy(elevation = v) }
+    fun setZoneView(id: String, v: String) = editZone(id, "venue_plan.zones.view") { it.copy(view = v) }
+    fun setZoneEntry(id: String, v: String) = editZone(id, "venue_plan.zones.entry") { it.copy(entry = v) }
+    fun setZoneIncludes(id: String, v: List<String>) = editZone(id, "venue_plan.zones.includes") { it.copy(includes = v) }
+
+    /** Where passes with no zone stand. */
+    fun setDefaultZone(id: String) = editPlan({ it.field == "venue_plan.default_zone" }) { p ->
+        if (p.zone(id) == null) p else p.copy(defaultZone = id)
+    }
+
     // ── Save and status ──
 
     /** Checks and saves the draft; with [publish], publishes it after the save. Refreshes the feed on success. */
@@ -635,6 +733,21 @@ class PartyEditorStore(
             "passes.capacity" -> if (sold != null) "Capacity can't go below the ${sold.sold ?: "seats"} already sold." else "Capacity is 1 to 1,00,000."
             "passes.perks" -> "Up to 10 perks, each up to 80 characters."
             "passes.zone_id" -> "Pick a zone from the venue plan."
+            "venue_plan" -> "The room is 1 to 500 m each way."
+            "venue_plan.stage" -> "The stage must sit inside the room."
+            "venue_plan.zones" -> "Add 1 to 20 zones."
+            "venue_plan.zones.id" -> "Each zone needs its own ID."
+            "venue_plan.zones.name" -> "Name this zone (up to 40 characters)."
+            "venue_plan.zones.color" -> "Pick a colour."
+            "venue_plan.zones.area" -> "Keep this zone inside the room."
+            "venue_plan.zones.elevation" -> "Height is 0 to 20 m."
+            "venue_plan.zones.capacity" -> "Capacity is 1 to 1,00,000."
+            "venue_plan.zones.view" -> "Keep the view under 60 characters."
+            "venue_plan.zones.entry" -> "Keep the entry under 60 characters."
+            "venue_plan.zones.includes" -> "Up to 10 items, each up to 60 characters."
+            "venue_plan.zones.crowd_density" -> "Crowd density is above 0 and at most 10 per m²."
+            "venue_plan.landmarks" -> "Landmarks need a label (up to 20 characters) and must sit inside the room."
+            "venue_plan.default_zone" -> "Pick where passes with no zone stand."
             else -> if (p.field.startsWith("venue_plan")) "The venue plan has a problem." else "Check this and try again."
         }
     }

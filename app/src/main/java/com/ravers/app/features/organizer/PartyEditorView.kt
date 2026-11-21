@@ -83,7 +83,7 @@ import java.io.ByteArrayOutputStream
 
 /*
  * The party editor (super admins only; the server refuses everyone else): Details, Lineup, Passes, Venue
- * (Task 7, the plan is kept as it is) and Review with save / publish / unpublish / cancel.
+ * (VenueEditorView.kt) and Review with save / publish / unpublish / cancel.
  */
 
 private enum class EditorStep(val title: String) { Details("Details"), Lineup("Lineup"), Passes("Passes"), Venue("Venue"), Review("Review") }
@@ -499,27 +499,6 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
     }
     if (enabled && store.draft.passes.size < 20) item(key = "passes-add") {
         RvButton("ADD PASS", onClick = store::addPass, variant = RvButtonVariant.Ghost, leadingSymbol = "plus", height = 48.dp)
-    }
-}
-
-// ───────────────────────── Venue (Task 7) ─────────────────────────
-
-private fun LazyListScope.venueStep(store: PartyEditorStore) {
-    item(key = "venue-title") { SectionHeader("Venue") }
-    item(key = "venue-card") {
-        val plan = store.draft.venuePlan
-        RvCard(Modifier.fillMaxWidth()) {
-            Eyebrow(if (plan == null) "Built-in warehouse room" else "Custom room · ${plan.zones.size} zones")
-            Text(
-                "Drawing zones on the floor map is coming next. Saving keeps this party's current room plan.",
-                style = RvType.body,
-                color = Rv.TextMuted,
-                modifier = Modifier.padding(top = RvSpace.s),
-            )
-        }
-    }
-    store.problems.filter { it.field.startsWith("venue_plan") }.forEachIndexed { k, p ->
-        item(key = "venue-problem-$k") { FieldError(store.problemMessage(p)) }
     }
 }
 
