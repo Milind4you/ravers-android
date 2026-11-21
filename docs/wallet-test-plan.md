@@ -42,6 +42,18 @@ The model is in `docs/wallet-plan.md` §0/§0a: the payer is offline, the receiv
 | Sandbox only: every non-anonymous user has exactly one 10,000 test-token grant; new sign-ups get it at once; test tokens never count as revenue / payable | SQL: `wallet.test_grants`, `test_reclass` |
 | `wallet_private.balance_drift` empty; unbalanced txns 0 | SQL after every step |
 
+### v1.7 acceptance: editable parties (migrations 202611210010, 202611210011)
+
+| Acceptance test | Check |
+|---|---|
+| The three curated parties are published from `public.parties` with their eids unchanged (1, 2, 3); `catalog_prices` unchanged | SQL (done on the sandbox 21 Nov: eids 1–3 kept, 20 catalog rows unchanged, drift 0) |
+| Super admin creates a party with a poster (bucket `party-posters`), a lineup and 2 passes on 2 zones, then publishes it | Emulator as super admin |
+| A user sees it in the feed with its poster, views the 3D zones and buys a pass with tokens | Emulator as USER |
+| Price edit before any sale is accepted; after one it is refused (PASS_SOLD) | Emulator as super admin (`party_save`) |
+| A pass at capacity shows sold out; booking it is refused (SOLD_OUT); a draft / closed party refuses bookings (PARTY_UNAVAILABLE) | Emulator; `party_pass_remaining()` |
+| Cancelling the party closes its event, refunds every paid ticket once as Rave Tokens and the buyer's history shows "Party cancelled · N tokens refunded" | Emulator + SQL: `wallet.ticket_refunds`, drift 0 |
+| A non-admin gets NOT_ADMIN from `party_save` / `party_set_status` and cannot write posters | RPC / Storage |
+
 ### Live verification already done (5 Nov 2026, emulator, account milind1342003)
 - Wallet flag reached the app; the Vault shows the WALLET segment.
 - Payer key created in Keystore, screen-lock prompt shown, proof of possession accepted (`device_keys.kid = 1`).
