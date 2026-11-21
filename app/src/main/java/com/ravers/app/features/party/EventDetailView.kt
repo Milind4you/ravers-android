@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +120,12 @@ fun EventDetailView(event: Event) {
             else -> event.passes.filter { (it.remaining ?: 1) > 0 }.sortedBy { it.price }
         }
     }
+    val feed by PartyRepository.events.collectAsState()
+    val everLoaded by PartyRepository.loaded.collectAsState()
+    val cancelledIds by PartyRepository.cancelledIds.collectAsState()
+    val chip = if (everLoaded && !hosted) {
+        partyChip(event, listed = feed.any { it.id == event.id }, cancelled = event.id in cancelledIds)
+    } else null
     val salesClosed = remember(event) { event.date <= Clock.System.now() }
     val saved = bookmarks.isSaved(event.id)
     val venuePlan = remember(event.id) { planFor(event) }
@@ -146,6 +153,7 @@ fun EventDetailView(event: Event) {
                 Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(horizontal = RvSpace.gutter),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.xxl),
             ) {
+                chip?.let { Chip(it, background = Rv.Overlay, color = Rv.Warning) }
                 Facts(event)
                 ticket?.let { HeldPassCard(it, onShowQr = { showQr = true }, onOpenVault = ::openPasses) }
                 kicks?.let { k ->
@@ -217,6 +225,8 @@ fun EventDetailView(event: Event) {
                             RvButton("VIEW PASS", { showQr = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
                         ticket != null ->
                             RvButton("VIEW IN VAULT", ::openPasses, variant = RvButtonVariant.Secondary, leadingSymbol = "ticket")
+                        chip != null ->
+                            RvButton(chip.uppercase(), {}, variant = RvButtonVariant.Secondary, enabled = false)
                         salesClosed ->
                             RvButton("SALES CLOSED", {}, variant = RvButtonVariant.Secondary, enabled = false)
                         availableTiers.isEmpty() ->

@@ -812,6 +812,8 @@ object WalletMessages {
         "NOT_ADMIN" -> "Only RAVERS.IN admins can receive tokens."
         "NOT_ELIGIBLE" -> "That account can't be made an admin."
         "PARTY_CLOSED" -> "This party isn't taking payments."
+        "SOLD_OUT" -> com.ravers.app.features.party.PartyBookingMessages.SOLD_OUT
+        "PARTY_UNAVAILABLE" -> com.ravers.app.features.party.PartyBookingMessages.UNAVAILABLE
         // Pay QR declines (admin Receive Tokens): the till's wording.
         "CODE_USED", "EXPIRED", "AMOUNT_MISMATCH", "BAD_QR", "BAD_SIGNATURE", "WRONG_EVENT", "ORDER_ALREADY_PAID" ->
             TillMessages.forCode(code)

@@ -69,6 +69,8 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.party.isSelectable
+import com.ravers.app.features.party.isSoldOut
 import com.ravers.app.features.wallet.LoadTokensPromptCard
 import com.ravers.app.features.wallet.LoadTokensSheet
 import com.ravers.app.features.wallet.WalletFreshness
@@ -121,7 +123,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     // Writes run in the session scope so a rotation or leaving the screen can't cancel them mid-request.
     val writeScope = LocalSession.current.scope
     val haptics = rememberHaptics()
-    var selectedTierID by rememberSaveable { mutableStateOf(initialTierId?.takeIf { id -> tiers.any { it.id == id } } ?: tiers.firstOrNull()?.id ?: "") }
+    var selectedTierID by rememberSaveable { mutableStateOf(initialTierId?.takeIf { id -> tiers.any { it.id == id && it.isSelectable } } ?: tiers.firstOrNull { it.isSelectable }?.id ?: "") }
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
     var paymentDraft by remember { mutableStateOf(PaymentMethodDraft()) }
     // Survives process death so a retry reuses the same request (the server dedupes on it).
@@ -130,7 +132,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     var isBooking by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
-    val selectedTier = tiers.firstOrNull { it.id == selectedTierID }
+    val selectedTier = tiers.firstOrNull { it.id == selectedTierID && it.isSelectable }
     val tokenOption = rememberTokenOption(selectedTier?.price ?: 0)
     var tokensSelected by rememberSaveable { mutableStateOf(false) }
     val payingWithTokens = tokensSelected && tokenOption?.enabled == true
@@ -245,10 +247,10 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             SectionHeader("Tier")
             tiers.forEach { tier ->
-                ChoiceRow(selected = tier.id == selectedTierID, enabled = !isBooking, onClick = { selectedTierID = tier.id }) {
+                ChoiceRow(selected = tier.id == selectedTierID && tier.isSelectable, enabled = !isBooking && tier.isSelectable, onClick = { selectedTierID = tier.id }) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
                         Text(tier.name, style = RvType.titleS, color = Rv.Text)
-                        val meta = listOfNotNull(tier.detail, tier.remaining?.let { "$it left" }).joinToString(" · ")
+                        val meta = listOfNotNull(tier.detail, if (tier.isSoldOut) "Sold out" else tier.remaining?.let { "$it left" }).joinToString(" · ")
                         if (meta.isNotEmpty()) Text(meta, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
                     }
                     Price(tier.price)

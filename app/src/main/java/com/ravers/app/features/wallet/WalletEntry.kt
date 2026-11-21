@@ -426,6 +426,12 @@ private fun HistorySection(history: List<HistoryItem>) {
     }
 }
 
+/** The history row for a cancelled party's refund: "Party cancelled · 799 tokens refunded". */
+internal fun refundHistoryLabel(amount: Long): String {
+    val n = kotlin.math.abs(amount)
+    return "Party cancelled · ${RaveTokens.number(n)} ${RaveTokens.unit(n).lowercase()} refunded"
+}
+
 @Composable
 private fun HistoryRow(item: HistoryItem) {
     val amount = kotlin.math.abs(item.amount)
@@ -438,6 +444,7 @@ private fun HistoryRow(item: HistoryItem) {
         "topup" -> Look("Loaded", amount, Rv.Success, "Loaded $kicks")
         "payment" -> Look(item.vendorName ?: "Payment", -amount, Rv.Text, "Paid $kicks" + (item.vendorName?.let { " at $it" } ?: ""))
         "reversal" -> Look("Refund${item.vendorName?.let { " · $it" } ?: ""}", amount, Rv.Success, "Refunded $kicks" + (item.vendorName?.let { " from $it" } ?: ""))
+        "refund" -> Look(refundHistoryLabel(amount), amount, Rv.Success, "Refunded $kicks for a cancelled party")
         "expired", "forfeit" -> Look("Expired", -amount, Rv.TextDim, "$kicks expired")
         "order" -> Look(item.label ?: "Store order", -amount, Rv.Text, "Spent $kicks" + (item.label?.let { " on $it" } ?: " in the store"))
         "ticket" -> Look(item.label ?: "Pass", -amount, Rv.Text, "Spent $kicks" + (item.label?.let { " on $it" } ?: " on a pass"))

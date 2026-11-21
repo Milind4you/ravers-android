@@ -29,6 +29,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +88,9 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
+import com.ravers.app.features.party.PartyRepository
+import com.ravers.app.features.party.isHostedRave
+import com.ravers.app.features.party.partyChip
 import com.ravers.app.features.checkout.SegmentedPicker
 import com.ravers.app.features.wallet.RaveTokenBalancePill
 import com.ravers.app.features.wallet.pillTokens
@@ -521,6 +525,12 @@ private fun PassStub(
     onLoadKicks: () -> Unit = {},
 ) {
     val event = ticket.event
+    val feed by PartyRepository.events.collectAsState()
+    val everLoaded by PartyRepository.loaded.collectAsState()
+    val cancelledIds by PartyRepository.cancelledIds.collectAsState()
+    val chip = if (everLoaded && !event.isHostedRave) {
+        partyChip(event, listed = feed.any { it.id == event.id }, cancelled = event.id in cancelledIds)
+    } else null
     TicketStub(
         modifier,
         splitFraction = 0.62f,
@@ -536,6 +546,10 @@ private fun PassStub(
                 )
             }
             Spacer(Modifier.height(RvSpace.m))
+            chip?.let {
+                Chip(it, background = Rv.Overlay, color = Rv.Warning)
+                Spacer(Modifier.height(RvSpace.s))
+            }
             Text(
                 event.name.uppercase(),
                 style = RvType.displayM,

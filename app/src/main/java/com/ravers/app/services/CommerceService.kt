@@ -11,6 +11,7 @@ import com.ravers.app.core.model.VaultItem
 import com.ravers.app.core.model.sameUuid
 import com.ravers.app.core.supabase.SupabaseProvider
 import com.ravers.app.core.wallet.FailureKind
+import com.ravers.app.features.party.PartyBookingMessages
 import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletJson
 import com.ravers.app.core.wallet.WalletResult
@@ -228,6 +229,11 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
         if (error is CommerceException) return error
         if (error is HttpRequestException || error is IOException) {
             return CommerceException(CommerceException.CONNECT_FAILED)
+        }
+        if (error is RestException) {
+            // A sold-out or unavailable party (RVR03 / RVR04): the same copy in every build.
+            PartyBookingMessages.forText("${error.error} ${error.description.orEmpty()} ${error.message.orEmpty()}")
+                ?.let { return CommerceException(it) }
         }
         if (BuildConfig.DEBUG) {
             Log.w(TAG, error.message ?: error.toString())

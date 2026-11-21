@@ -46,6 +46,10 @@ object PartyRepository {
     val allEvents: StateFlow<List<Event>> = _all.asStateFlow()
     val cancelledIds: StateFlow<Set<String>> = _cancelled.asStateFlow()
 
+    private val _loaded = MutableStateFlow(false)
+    /** True once the parties came from the server (or its disk cache), so "not in the feed" means something. */
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
     /** Wires the repository and loads the disk cache (if any). Safe to call again: it starts from scratch. */
     @Synchronized
     fun install(cache: File?, source: PartyServing, poster: (String) -> String?) {
@@ -90,6 +94,7 @@ object PartyRepository {
     fun event(id: String): Event? = _all.value.firstOrNull { it.id == id }
 
     private fun publish(list: List<PartyRow>, remaining: Map<String, Map<String, Int>>, fallback: Boolean) {
+        _loaded.value = !fallback
         if (fallback) {
             rows = emptyList()
             _all.value = curated; _events.value = curated; _cancelled.value = emptySet()
