@@ -105,8 +105,8 @@ object VenueZoneColors {
 }
 
 /**
- * One warehouse-style room shared by the curated catalog: stage, front pit, main floor, raised VIP deck.
- * Also the plan for a server party that has none.
+ * One warehouse-style room: stage, front pit, main floor, raised VIP deck. The plan for a party that has
+ * none (see `PartyRepository.plan`), and the seeded plan of the curated parties.
  */
 internal val WarehouseRoom = VenuePlan(
     minX = -20f, maxX = 20f, minZ = -7f, maxZ = 32f,
@@ -137,12 +137,3 @@ internal val WarehouseRoom = VenuePlan(
     passZones = mapOf("p1" to "floor", "p2" to "floor", "general" to "floor", "pit" to "pit", "deck" to "deck"),
     defaultZone = "floor",
 )
-
-private val CatalogPlans: Map<String, VenuePlan> = mapOf(
-    "evt-void-frequency" to WarehouseRoom,
-    "evt-bassment-004" to WarehouseRoom,
-    "evt-bassment-005" to WarehouseRoom,
-)
-
-/** The room plan for a curated event, or null (hosted raves and unknown events have no map). */
-fun venuePlanFor(eventId: String): VenuePlan? = CatalogPlans[eventId]

@@ -22,6 +22,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,7 +72,7 @@ import kotlinx.coroutines.delay
 private const val STAGGER_LIMIT = 4
 private const val STAGGER_STEP_MS = 70L
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun PartyView() {
     val nav = LocalNavigator.current
@@ -76,6 +81,10 @@ fun PartyView() {
     val haptics = rememberHaptics()
     val reduced = LocalReducedMotion.current
     val model = remember { PartyViewModel() }
+    // Reading the flow recomposes the feed when a refresh lands; model.events reads the same value.
+    val feed by PartyRepository.events.collectAsState()
+    val scope = rememberCoroutineScope()
+    var refreshing by remember { mutableStateOf(false) }
     var genre by rememberSaveable { mutableStateOf(PartyViewModel.ALL) }
     val listState = rememberLazyListState()
 
@@ -93,7 +102,7 @@ fun PartyView() {
     var city by rememberSaveable { mutableStateOf<String?>(null) }
     // Today / Tomorrow / This weekend. null = any date.
     var whenSel by rememberSaveable { mutableStateOf<PartyWhen?>(null) }
-    val cities = remember(model.events) { model.events.map { it.city }.distinct().sorted() }
+    val cities = remember(feed) { feed.map { it.city }.distinct().sorted() }
     val hosted = PartyViewModel.hostedRave(profile)
         ?.takeIf { genre == PartyViewModel.ALL || genre in it.genres }
         ?.takeIf { city == null || it.city.equals(city, ignoreCase = true) }
@@ -113,7 +122,17 @@ fun PartyView() {
 
     // statusBarsPadding here consumes the inset, so the sticky genre row never slides under the status bar
     // and the hero never sits under it.
-    Box(Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = {
+            scope.launch {
+                refreshing = true
+                try { PartyRepository.refresh() } finally { refreshing = false }
+            }
+        },
+        modifier = Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
         LazyColumn(
             Modifier.widthIn(max = 560.dp).fillMaxSize(),
             state = listState,

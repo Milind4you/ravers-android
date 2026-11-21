@@ -1,0 +1,99 @@
+package com.ravers.app.features.party
+
+import com.ravers.app.core.model.Event
+import com.ravers.app.core.model.PartyJson
+import com.ravers.app.core.model.PartyRow
+import com.ravers.app.core.model.decodePartyRows
+import com.ravers.app.core.model.toEvent
+import com.ravers.app.core.model.venuePlan
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.io.File
+
+/** Raw PostgREST replies: the `parties` rows and the `party_pass_remaining()` map. */
+data class PartyFeed(val partiesJson: String, val remainingJson: String)
+
+fun interface PartyServing {
+    /** Throws when the server can't be reached. */
+    suspend fun fetch(): PartyFeed
+}
+
+/**
+ * The app's parties. Starts with the curated three (offline fallback), switches to the disk cache of the last
+ * server answer on a cold start, and replaces both with each successful [refresh]. A failed refresh keeps
+ * what is showing. The feed ([events]) lists published parties; cancelled ones stay in [allEvents] for pass
+ * holders and are named by [cancelledIds].
+ */
+object PartyRepository {
+    private val curated = curatedEvents()
+    private val _events = MutableStateFlow(curated)
+    private val _all = MutableStateFlow(curated)
+    private val _cancelled = MutableStateFlow<Set<String>>(emptySet())
+    @Volatile private var rows: List<PartyRow> = emptyList()
+    @Volatile private var cacheFile: File? = null
+    @Volatile private var service: PartyServing? = null
+    @Volatile private var posterUrl: (String) -> String? = { null }
+
+    val events: StateFlow<List<Event>> = _events.asStateFlow()
+    val allEvents: StateFlow<List<Event>> = _all.asStateFlow()
+    val cancelledIds: StateFlow<Set<String>> = _cancelled.asStateFlow()
+
+    /** Wires the repository and loads the disk cache (if any). Safe to call again: it starts from scratch. */
+    @Synchronized
+    fun install(cache: File?, source: PartyServing, poster: (String) -> String?) {
+        cacheFile = cache
+        service = source
+        posterUrl = poster
+        rows = emptyList()
+        publish(emptyList(), emptyMap(), fallback = true)
+        val cached = cache?.takeIf { it.isFile }?.let { runCatching { decodePartyRows(it.readText()) }.getOrNull() }
+        if (!cached.isNullOrEmpty()) publish(cached, emptyMap(), fallback = false)
+    }
+
+    /** Fetches from the server; on success replaces the parties and the cache. Never throws (except cancellation). */
+    suspend fun refresh() {
+        val source = service ?: return
+        val feed = try { source.fetch() } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+        val parsed = try { decodePartyRows(feed.partiesJson) } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+        val remaining = try {
+            PartyJson.decodeFromString(MapSerializer(String.serializer(), MapSerializer(String.serializer(), Int.serializer())), feed.remainingJson)
+        } catch (_: Exception) { emptyMap() }
+        synchronized(this) {
+            publish(parsed, remaining, fallback = false)
+            cacheFile?.let { f ->
+                runCatching {
+                    f.parentFile?.mkdirs()
+                    val tmp = File(f.parentFile, f.name + ".tmp")
+                    tmp.writeText(PartyJson.encodeToString(ListSerializer(PartyRow.serializer()), parsed))
+                    if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+                }
+            }
+        }
+    }
+
+    /** The room plan for [eventId]: the party's own, else the built-in warehouse room. */
+    fun plan(eventId: String): VenuePlan = rows.firstOrNull { it.id == eventId }?.venuePlan() ?: WarehouseRoom
+
+    /** The current copy of an event (cancelled included), or null. */
+    fun event(id: String): Event? = _all.value.firstOrNull { it.id == id }
+
+    private fun publish(list: List<PartyRow>, remaining: Map<String, Map<String, Int>>, fallback: Boolean) {
+        if (fallback) {
+            rows = emptyList()
+            _all.value = curated; _events.value = curated; _cancelled.value = emptySet()
+            return
+        }
+        rows = list
+        // An admin's RLS can also expose drafts; only published and cancelled parties belong in the app.
+        val shown = list.filter { it.status == "published" || it.status == "cancelled" }
+        val mapped = shown.map { it to it.toEvent(posterUrl, remaining[it.id].orEmpty()) }
+        _all.value = mapped.map { it.second }
+        _events.value = mapped.filter { it.first.status == "published" }.map { it.second }
+        _cancelled.value = shown.filter { it.status == "cancelled" }.map { it.id }.toSet()
+    }
+}

@@ -70,11 +70,13 @@ fun RvImage(
     fallback: @Composable (Modifier) -> Unit = { Box(it.background(RvFallbackBrush)) },
 ) {
     // `fallback` only covers "no image at all"; a failed load shows the same red wash.
-    val res = name?.let { AppImages.resource(it) }
+    // A server poster is `bundled:<name>` (a drawable) or a Storage URL.
+    val key = name?.removePrefix("bundled:")
+    val res = key?.let { AppImages.resource(it) }
     val model: Any? = when {
         bytes != null -> bytes
         res != null -> res
-        name != null && AppImages.isRemote(name) -> name
+        key != null && AppImages.isRemote(key) -> key
         else -> null
     }
     if (model == null) {

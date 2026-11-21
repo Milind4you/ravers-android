@@ -16,12 +16,13 @@ const val HOSTED_RAVE_PREFIX = "hosted-rave-"
 val Event.isHostedRave: Boolean get() = id.startsWith(HOSTED_RAVE_PREFIX)
 
 /**
- * The Party feed's catalog. There is no events table in Supabase yet, so the feed is a
- * curated list. It carries no social proof, held passes or chat previews: those come from
+ * The Party feed's catalog: parties from the server through [PartyRepository], with the curated list as the
+ * offline fallback. It carries no social proof, held passes or chat previews: those come from
  * the user's real Vault tickets and the event chat.
  */
 class PartyViewModel {
-    val events: List<Event> = curatedEvents()
+    /** Published parties from [PartyRepository] (the curated list until the server has answered). */
+    val events: List<Event> get() = PartyRepository.events.value
     val genres = listOf("All", "Techno", "Melodic Techno", "House", "Drum & Bass", "Minimal", "Psytrance")
 
     /** "// UPCOMING · BENGALURU · MUMBAI · DELHI", from the cities actually listed. */
@@ -61,28 +62,20 @@ class PartyViewModel {
 }
 
 /**
- * Fixed schedule for the curated catalog, by event id, in the venue's zone (IST).
- *
- * These used to be "today + N days" computed on every launch, so the same event drifted:
- * the feed showed today+8, a ticket kept the today+8 of the day it was booked (its `tickets.event`
- * jsonb snapshot), and the wallet kept the today+8 of the day `wallet_sandbox.sql` ran
- * (`wallet.events.starts_at`). Doors now match the seeded `wallet.events.starts_at`.
+ * The current date for an event: the server party's `starts_at` (a ticket's booking-time snapshot can be
+ * stale, e.g. after the organizer moved the night), falling back to [Event.date] for anything the repository
+ * doesn't know.
  */
-private val CatalogZone = TimeZone.of("Asia/Kolkata")
-private val CatalogDoors: Map<String, Instant> = mapOf(
-    "evt-void-frequency" to LocalDateTime(2026, 11, 28, 21, 0).toInstant(CatalogZone),
-    "evt-bassment-004" to LocalDateTime(2026, 11, 29, 21, 0).toInstant(CatalogZone),
-    "evt-bassment-005" to LocalDateTime(2026, 11, 29, 21, 0).toInstant(CatalogZone),
-)
+val Event.scheduledDate: Instant get() = PartyRepository.event(id)?.date ?: date
 
-/**
- * The catalog's current date for a curated event, falling back to [Event.date] (e.g. a ticket's
- * booking-time snapshot, which can be stale) for anything not in the catalog.
- */
-val Event.scheduledDate: Instant get() = CatalogDoors[id] ?: date
+/** Doors of the curated fallback parties, in the venue's zone (IST). */
+private val CatalogZone = TimeZone.of("Asia/Kolkata")
 
 internal fun curatedEvents(): List<Event> {
-    fun doors(id: String) = CatalogDoors.getValue(id)
+    fun doors(id: String): Instant = when (id) {
+        "evt-void-frequency" -> LocalDateTime(2026, 11, 28, 21, 0).toInstant(CatalogZone)
+        else -> LocalDateTime(2026, 11, 29, 21, 0).toInstant(CatalogZone)
+    }
 
     return listOf(
         Event(
