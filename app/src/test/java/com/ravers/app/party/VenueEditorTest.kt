@@ -9,7 +9,6 @@ import com.ravers.app.features.organizer.ZoneColorPresets
 import com.ravers.app.features.organizer.ZoneEdge
 import com.ravers.app.features.organizer.ZoneRemoval
 import com.ravers.app.features.organizer.addZone
-import com.ravers.app.features.organizer.hex
 import com.ravers.app.features.organizer.moveZone
 import com.ravers.app.features.organizer.overlapsStage
 import com.ravers.app.features.organizer.removeZone
@@ -24,6 +23,7 @@ import com.ravers.app.features.party.VenuePlan
 import com.ravers.app.features.party.VenueZone
 import com.ravers.app.features.party.VenueZoneColors
 import com.ravers.app.features.party.WarehouseRoom
+import com.ravers.app.features.party.hexColor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -236,6 +236,22 @@ class VenueEditorTest {
 
     // ── Colours ──
 
+    @Test fun `an imported plan with no legal depth keeps its depth`() {
+        // The stage reaches 1 m from the back wall of a 500 m deep room: no depth both fits it and stays <= 500 m.
+        val odd = room.copy(
+            minZ = -250f, maxZ = 250f,
+            stage = Area(-9f, -250f, 9f, 249f),
+            zones = listOf(zone("z", Area(10f, 0f, 14f, 4f))),
+            landmarks = emptyList(), defaultZone = null,
+        )
+        val p = resizeRoom(odd, 30f, 600f)
+        assertEquals(-250f, p.minZ)
+        assertEquals(250f, p.maxZ)
+        assertEquals(30f, p.width)
+        assertTrue(p.depth <= 500f)
+        assertServerOk(p)
+    }
+
     @Test fun `six colour presets include pit floor and deck and save as hex`() {
         assertEquals(6, ZoneColorPresets.size)
         val colors = ZoneColorPresets.map { it.second }
@@ -243,8 +259,8 @@ class VenueEditorTest {
         assertTrue(VenueZoneColors.Floor in colors)
         assertTrue(VenueZoneColors.Deck in colors)
         assertEquals(6, colors.distinct().size)
-        assertEquals("#5CE1E6", hex(VenueZoneColors.Floor))
-        colors.forEach { assertTrue(Regex("#[0-9A-F]{6}").matches(hex(it))) }
+        assertEquals("#5CE1E6", hexColor(VenueZoneColors.Floor))
+        colors.forEach { assertTrue(Regex("#[0-9A-F]{6}").matches(hexColor(it))) }
     }
 
     @Test fun `stage overlap ignores touching edges`() {

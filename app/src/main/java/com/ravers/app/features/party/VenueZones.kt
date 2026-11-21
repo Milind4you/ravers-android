@@ -83,12 +83,15 @@ data class VenueZone(
     val eye: Triple<Float, Float, Float> get() = Triple(area.cx, elevation + 4.6f, area.z1 - 1f)
 }
 
+/** [color] as "#RRGGBB" (alpha dropped), the plan's colour format. */
+fun hexColor(color: Color): String = "#%06X".format(color.toArgb() and 0xFFFFFF)
+
 /** Zone colours travel as "#RRGGBB". */
 object HexColorSerializer : KSerializer<Color> {
     override val descriptor = PrimitiveSerialDescriptor("HexColor", PrimitiveKind.STRING)
 
     override fun serialize(encoder: Encoder, value: Color) {
-        encoder.encodeString("#%06X".format(value.toArgb() and 0xFFFFFF))
+        encoder.encodeString(hexColor(value))
     }
 
     override fun deserialize(decoder: Decoder): Color {

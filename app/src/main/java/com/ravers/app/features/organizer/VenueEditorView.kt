@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -72,6 +73,7 @@ import com.ravers.app.features.party.Area
 import com.ravers.app.features.party.StageView
 import com.ravers.app.features.party.VenuePlan
 import com.ravers.app.features.party.VenueZone
+import com.ravers.app.features.party.hexColor
 import com.ravers.app.features.profile.LabeledField
 import java.util.Locale
 import kotlin.math.ceil
@@ -141,9 +143,10 @@ private fun BuiltInRoomCard(store: PartyEditorStore) {
 private fun RoomSizeCard(store: PartyEditorStore) {
     val plan = store.draft.venuePlan ?: return
     val enabled = !store.readOnly
-    // Re-seeded whenever the room changes (a resize is clamped, so the fields show what was applied).
-    var width by rememberSaveable(plan.width) { mutableStateOf(metres(plan.width)) }
-    var depth by rememberSaveable(plan.depth) { mutableStateOf(metres(plan.depth)) }
+    // Re-seeded after every resize (and whenever the room changes), so the fields show the clamped size applied.
+    var resizes by rememberSaveable { mutableIntStateOf(0) }
+    var width by rememberSaveable(plan.width, resizes) { mutableStateOf(metres(plan.width)) }
+    var depth by rememberSaveable(plan.depth, resizes) { mutableStateOf(metres(plan.depth)) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     var refusal by remember { mutableStateOf<String?>(null) }
     val wr = roomWidthRange(plan)
@@ -170,7 +173,10 @@ private fun RoomSizeCard(store: PartyEditorStore) {
                 val d = depth.toFloatOrNull()
                 RvButton(
                     "RESIZE ROOM",
-                    onClick = { if (w != null && d != null) store.setRoomSize(w, d) },
+                    onClick = {
+                        if (w != null && d != null) store.setRoomSize(w, d)
+                        resizes++
+                    },
                     variant = RvButtonVariant.Secondary,
                     enabled = w != null && d != null && (w != plan.width || d != plan.depth),
                     height = 44.dp,
@@ -209,9 +215,9 @@ private fun PlanEditor(store: PartyEditorStore) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         Text(
             if (enabled) {
-                "Drag a zone to move it, or its corner handle to resize it. Tap a zone to edit it. Each square is 1 m; the stage is at the top."
+                "Tap a zone to select and edit it. Then drag it to move it, or drag its corner handle to resize it. Grid lines are 1 m apart; the stage is at the top."
             } else {
-                "Tap a zone to see it. Each square is 1 m; the stage is at the top."
+                "Tap a zone to see it. Grid lines are 1 m apart; the stage is at the top."
             },
             style = RvType.bodyS,
             color = Rv.TextMuted,
@@ -383,7 +389,7 @@ private fun Swatch(color: Color, label: String, selected: Boolean, enabled: Bool
         Modifier
             .size(RvSpace.touch)
             .semantics {
-                contentDescription = "$label (${hex(color)})"
+                contentDescription = "$label (${hexColor(color)})"
                 this.selected = selected
                 role = Role.RadioButton
             }
@@ -402,12 +408,67 @@ private fun Swatch(color: Color, label: String, selected: Boolean, enabled: Bool
 
 // ───────────────────────── Floor map ─────────────────────────
 
-/** Room metres ↔ canvas pixels (x across, z down the canvas; the stage is at the top). */
-private class MapGeo(private val minX: Float, private val minZ: Float, val scale: Float, private val left: Float, private val top: Float) {
-    fun x(m: Float) = left + (m - minX) * scale
-    fun z(m: Float) = top + (m - minZ) * scale
+/**
+ * Room metres ↔ canvas pixels (x across, z down the canvas; the stage is at the top). Metres are square unless
+ * the room is so wide and shallow that the map needs stretching down to stay usable (see [mapGeo]).
+ */
+internal class MapGeo(
+    private val minX: Float,
+    private val minZ: Float,
+    val scaleX: Float,
+    val scaleZ: Float,
+    private val left: Float,
+    private val top: Float,
+    /** The canvas height, padding included. */
+    val heightPx: Float,
+) {
+    fun x(m: Float) = left + (m - minX) * scaleX
+    fun z(m: Float) = top + (m - minZ) * scaleZ
     fun rect(a: Area) = Rect(x(a.x0), z(a.z0), x(a.x1), z(a.z1))
     fun corner(a: Area) = Offset(x(a.x1), z(a.z1))
+}
+
+/**
+ * The map for [plan] in a canvas [widthPx] wide with [padPx] all round: the room fits across (and at most 1.3 ×
+ * the width down) with square metres, but is never drawn less than [minHeightPx] deep (a wide shallow room is
+ * stretched down so its zones stay big enough to grab).
+ */
+internal fun mapGeo(plan: VenuePlan, widthPx: Float, padPx: Float, minHeightPx: Float): MapGeo {
+    val inner = (widthPx - 2 * padPx).coerceAtLeast(1f)
+    val scale = minOf(inner / plan.width, inner * 1.3f / plan.depth)
+    val scaleZ = maxOf(scale, minHeightPx / plan.depth)
+    return MapGeo(
+        plan.minX, plan.minZ, scale, scaleZ,
+        left = padPx + (inner - plan.width * scale) / 2f,
+        top = padPx,
+        heightPx = plan.depth * scaleZ + 2 * padPx,
+    )
+}
+
+/** What a finger that goes down on the map will do if it drags. */
+internal sealed interface MapIntent {
+    /** Not the map's: the page scrolls (a tap still selects, see the tap detector). */
+    data object None : MapIntent
+    data class Move(val id: String) : MapIntent
+    data class Resize(val id: String) : MapIntent
+}
+
+/**
+ * The drag a touch at [pos] starts. Only the already [selected] zone can be dragged, so a page scroll that starts
+ * on another zone never moves it. Its far-corner handle reaches [handlePx] (outside the zone too), but inside
+ * the zone no further than 0.4 × the zone's shorter side, so the body of a small zone still moves it.
+ */
+internal fun dragIntent(plan: VenuePlan, selected: String?, geo: MapGeo, pos: Offset, handlePx: Float): MapIntent {
+    val zone = plan.zone(selected) ?: return MapIntent.None
+    val r = geo.rect(zone.area)
+    val toCorner = (pos - geo.corner(zone.area)).getDistance()
+    val inside = r.contains(pos)
+    val reach = if (inside) minOf(handlePx, 0.4f * minOf(r.width, r.height)) else handlePx
+    return when {
+        toCorner <= reach -> MapIntent.Resize(zone.id)
+        inside -> MapIntent.Move(zone.id)
+        else -> MapIntent.None
+    }
 }
 
 /** The zone under [pos]: the selected one first, then the top-most (last drawn). */
@@ -432,12 +493,10 @@ private fun ZoneMap(
     val pad = with(density) { 14.dp.toPx() }
     val handleR = with(density) { 10.dp.toPx() }
     val handleHit = with(density) { 26.dp.toPx() }
+    val minHeight = with(density) { 160.dp.toPx() }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val full = constraints.maxWidth.toFloat()
-        val inner = (full - 2 * pad).coerceAtLeast(1f)
-        val scale = minOf(inner / plan.width, inner * 1.3f / plan.depth)
-        val geo = MapGeo(plan.minX, plan.minZ, scale, pad + (inner - plan.width * scale) / 2f, pad)
-        val heightPx = plan.depth * scale + 2 * pad
+        val geo = mapGeo(plan, constraints.maxWidth.toFloat(), pad, minHeight)
+        val heightPx = geo.heightPx
         val currentPlan by rememberUpdatedState(plan)
         val currentSelected by rememberUpdatedState(selected)
         val currentGeo by rememberUpdatedState(geo)
@@ -461,14 +520,17 @@ private fun ZoneMap(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val start = currentPlan
                         val g = currentGeo
-                        val sel = start.zone(currentSelected)
-                        val resizing = sel != null && (down.position - g.corner(sel.area)).getDistance() <= handleHit
-                        // Off every zone: leave the touch to the list (it scrolls).
-                        val target = (if (resizing) sel else hitZone(start, currentSelected, g, down.position)) ?: return@awaitEachGesture
+                        // Only the selected zone drags; anywhere else the touch is the list's (it scrolls).
+                        val (targetId, resizing) = when (val intent = dragIntent(start, currentSelected, g, down.position, handleHit)) {
+                            MapIntent.None -> return@awaitEachGesture
+                            is MapIntent.Move -> intent.id to false
+                            is MapIntent.Resize -> intent.id to true
+                        }
+                        val target = start.zone(targetId) ?: return@awaitEachGesture
                         val a = target.area
                         fun planFor(total: Offset): VenuePlan {
-                            val dx = total.x / g.scale
-                            val dz = total.y / g.scale
+                            val dx = total.x / g.scaleX
+                            val dz = total.y / g.scaleZ
                             // Snap the dragged edges to the 1 m grid.
                             return if (resizing) {
                                 val p = resizeZone(start, target.id, ZoneEdge.Right, round(a.x1 + dx) - a.x1)
@@ -506,18 +568,20 @@ private fun DrawScope.drawPlan(plan: VenuePlan, selected: String?, g: MapGeo, me
 
     // The grid: every metre when the squares are big enough to see, else every 5 or 10 m.
     val px = 5.dp.toPx()
-    val step = when {
-        g.scale >= px -> 1
-        g.scale * 5 >= px -> 5
+    fun step(scale: Float) = when {
+        scale >= px -> 1
+        scale * 5 >= px -> 5
         else -> 10
     }
+    val stepX = step(g.scaleX)
+    val stepZ = step(g.scaleZ)
     for (m in ceil(plan.minX).toInt()..floor(plan.maxX).toInt()) {
-        if (m % step != 0) continue
+        if (m % stepX != 0) continue
         val x = g.x(m.toFloat())
         drawLine(if (m % 5 == 0) GridMajor else GridMinor, Offset(x, room.top), Offset(x, room.bottom), 1f)
     }
     for (m in ceil(plan.minZ).toInt()..floor(plan.maxZ).toInt()) {
-        if (m % step != 0) continue
+        if (m % stepZ != 0) continue
         val z = g.z(m.toFloat())
         drawLine(if (m % 5 == 0) GridMajor else GridMinor, Offset(room.left, z), Offset(room.right, z), 1f)
     }

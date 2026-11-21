@@ -494,7 +494,10 @@ class PartyEditorStore(
     fun moveZoneBy(id: String, dx: Float, dz: Float) = editPlan(::isGeometryProblem) { moveZone(it, id, dx, dz) }
     fun resizeZoneBy(id: String, edge: ZoneEdge, d: Float) = editPlan(::isGeometryProblem) { resizeZone(it, id, edge, d) }
 
-    /** Adds a zone (see [addZone]) and returns its id, or null at the 20-zone limit. */
+    /**
+     * Adds a new zone to the plan (placed and coloured by the top-level `addZone(plan, name)` in VenueEditor.kt)
+     * and returns its id, or null at the 20-zone limit. Clears the "1 to 20 zones" problem.
+     */
     fun addZone(): String? {
         val plan = draft.venuePlan ?: return null
         if (readOnly || plan.zones.size >= MAX_ZONES) return null

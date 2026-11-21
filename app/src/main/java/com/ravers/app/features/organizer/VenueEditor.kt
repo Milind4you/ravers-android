@@ -1,7 +1,6 @@
 package com.ravers.app.features.organizer
 
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import com.ravers.app.core.model.PartyPass
 import com.ravers.app.features.party.Area
 import com.ravers.app.features.party.VenuePlan
@@ -39,7 +38,7 @@ sealed interface ZoneRemoval {
     data class Refused(val reason: String) : ZoneRemoval
 }
 
-/** The zone colours offered in the editor, saved as `#RRGGBB`. The first three are the built-in room's. */
+/** The zone colours offered in the editor, saved as `#RRGGBB` (see `hexColor`). The first three are the built-in room's. */
 val ZoneColorPresets: List<Pair<String, Color>> = listOf(
     "Red" to VenueZoneColors.Pit,
     "Cyan" to VenueZoneColors.Floor,
@@ -48,9 +47,6 @@ val ZoneColorPresets: List<Pair<String, Color>> = listOf(
     "Green" to Color(0xFF4ADE80),
     "Pink" to Color(0xFFF472B6),
 )
-
-/** "#RRGGBB", as the plan stores it. */
-fun hex(color: Color): String = "#%06X".format(color.toArgb() and 0xFFFFFF)
 
 /** A party with no plan starts the Venue step from a copy of the built-in warehouse room. */
 fun startingPlan(): VenuePlan = WarehouseRoom.copy(passZones = emptyMap())
@@ -220,37 +216,53 @@ fun removeZone(plan: VenuePlan, id: String, passes: List<PartyPass>): ZoneRemova
 
 private val VenuePlan.centreX: Float get() = (minX + maxX) / 2f
 
-/** The widths the room may take: wide enough for the stage (the room stays centred), at most 500 m. */
-fun roomWidthRange(plan: VenuePlan): ClosedFloatingPointRange<Float> {
+/** The smallest and largest room width: wide enough for the stage (the room stays centred), at most 500 m. */
+private fun widthBounds(plan: VenuePlan): Pair<Float, Float> {
     val cx = plan.centreX
     val st = plan.stage
     val min = maxOf(2f * maxOf(cx - st.x0, st.x1 - cx), MIN_ZONE_SIDE)
-    val max = minOf(MAX_ROOM_SPAN, 2f * (MAX_COORD - abs(cx)))
-    return min..maxOf(min, max)
+    return min to minOf(MAX_ROOM_SPAN, 2f * (MAX_COORD - abs(cx)))
 }
 
-/** The depths the room may take: the stage plus 2 m of floor in front of it, at most 500 m. */
+/** The smallest and largest room depth: the stage plus 2 m of floor in front of it, at most 500 m. */
+private fun depthBounds(plan: VenuePlan): Pair<Float, Float> =
+    (plan.stage.z1 + MIN_ZONE_SIDE - plan.minZ) to minOf(MAX_ROOM_SPAN, MAX_COORD - plan.minZ)
+
+/**
+ * The widths the room may take (for the hint). An imported plan where no width fits both rules gets just its
+ * own width, which [resizeRoom] keeps.
+ */
+fun roomWidthRange(plan: VenuePlan): ClosedFloatingPointRange<Float> {
+    val (min, max) = widthBounds(plan)
+    return if (min > max) plan.width..plan.width else min..max
+}
+
+/** The depths the room may take (for the hint); as [roomWidthRange]. */
 fun roomDepthRange(plan: VenuePlan): ClosedFloatingPointRange<Float> {
-    val min = plan.stage.z1 + MIN_ZONE_SIDE - plan.minZ
-    val max = minOf(MAX_ROOM_SPAN, MAX_COORD - plan.minZ)
-    return min..maxOf(min, max)
+    val (min, max) = depthBounds(plan)
+    return if (min > max) plan.depth..plan.depth else min..max
 }
 
 /**
  * The room resized to [width] × [depth] metres (clamped to [roomWidthRange] / [roomDepthRange]). It stays centred
  * across and keeps its front wall; zones and landmarks are pulled back inside (zones also stay off the stage).
+ * The result's spans never pass 500 m.
  */
 fun resizeRoom(plan: VenuePlan, width: Float, depth: Float): VenuePlan {
     if (!width.isFinite() || !depth.isFinite()) return plan
-    val w = width.coerceIn(roomWidthRange(plan))
-    val d = depth.coerceIn(roomDepthRange(plan))
     val cx = plan.centreX
     val st = plan.stage
-    val room = plan.copy(
-        minX = minOf(cx - w / 2f, st.x0).coerceAtLeast(-MAX_COORD),
-        maxX = maxOf(cx + w / 2f, st.x1).coerceAtMost(MAX_COORD),
-        maxZ = maxOf(plan.minZ + d, st.z1).coerceAtMost(MAX_COORD),
-    )
+    // A dimension no size can satisfy (an odd imported plan) is left as it is, never pushed past 500 m.
+    val (wMin, wMax) = widthBounds(plan)
+    val (dMin, dMax) = depthBounds(plan)
+    val (minX, maxX) = if (wMin > wMax) {
+        plan.minX to plan.maxX
+    } else {
+        val w = width.coerceIn(wMin, wMax)
+        minOf(cx - w / 2f, st.x0).coerceAtLeast(-MAX_COORD) to maxOf(cx + w / 2f, st.x1).coerceAtMost(MAX_COORD)
+    }
+    val maxZ = if (dMin > dMax) plan.maxZ else maxOf(plan.minZ + depth.coerceIn(dMin, dMax), st.z1).coerceAtMost(MAX_COORD)
+    val room = plan.copy(minX = minX, maxX = maxX, maxZ = maxZ)
     return room.copy(
         zones = room.zones.map { it.copy(area = fitArea(it.area, room)) },
         landmarks = room.landmarks.map { it.copy(x = it.x.coerceIn(room.minX, room.maxX), z = it.z.coerceIn(room.minZ, room.maxZ)) },

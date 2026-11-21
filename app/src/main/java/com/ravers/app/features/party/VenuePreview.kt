@@ -345,8 +345,12 @@ private fun crowdFor(plan: VenuePlan): List<CrowdDot> {
         val count = ((a.x1 - a.x0) * (a.z1 - a.z0) * zone.crowdDensity).toInt().coerceAtMost(700)
         fill(count, a.x0 + 0.4f, a.x1 - 0.4f, a.z0 + 0.3f, a.z1 - 0.3f, zone.elevation)
     }
-    // Stragglers between zones (kept inside a small room).
-    fill(60, plan.minX + 2f, plan.maxX - 2f, 8f.coerceAtMost(plan.maxZ), 24f.coerceAtMost(plan.maxZ), 0f)
+    // Stragglers between zones, 8-24 m out; in a shallower room, spread over the floor in front of the stage.
+    val front = plan.stage.z1.coerceAtMost(plan.maxZ)
+    var near = 8f.coerceIn(front, plan.maxZ)
+    val far = 24f.coerceIn(front, plan.maxZ)
+    if (far - near < 4f) near = maxOf(front, far - 4f)
+    fill(60, plan.minX + 2f, plan.maxX - 2f, near, far, 0f)
     return dots
 }
 
@@ -356,7 +360,10 @@ internal fun StageView(plan: VenuePlan, zone: VenueZone) {
     val reduced = LocalReducedMotion.current
     val scope = rememberCoroutineScope()
     val look = remember(zone.id) { Animatable(0f) }
-    val crowd = remember(plan) { crowdFor(plan) }
+    // Rebuilt only when what the crowd stands on changes (not on a zone's name or capacity being typed).
+    val crowdKey = listOf(plan.minX, plan.maxX, plan.minZ, plan.maxZ, plan.stage) +
+        plan.zones.map { Triple(it.area, it.crowdDensity, it.elevation) }
+    val crowd = remember(crowdKey) { crowdFor(plan) }
     // Only animate while some of the view is on screen: offscreen, the rig holds still and costs nothing.
     var onScreen by remember { mutableStateOf(false) }
     val time: State<Float> = if (reduced || !onScreen) {
