@@ -81,7 +81,7 @@ private val CatalogDoors: Map<String, Instant> = mapOf(
  */
 val Event.scheduledDate: Instant get() = CatalogDoors[id] ?: date
 
-private fun curatedEvents(): List<Event> {
+internal fun curatedEvents(): List<Event> {
     fun doors(id: String) = CatalogDoors.getValue(id)
 
     return listOf(
