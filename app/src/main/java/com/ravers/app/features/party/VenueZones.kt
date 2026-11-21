@@ -7,6 +7,7 @@ import com.ravers.app.core.theme.Rv
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Transient
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
@@ -60,7 +61,7 @@ data class VenueZone(
     val area: Area,
     /** Floor height above the main floor, for raised decks. */
     val elevation: Float = 0f,
-    val capacity: Int,
+    @Serializable(with = com.ravers.app.core.model.WholeIntSerializer::class) val capacity: Int,
     val view: String = "",
     val entry: String = "",
     val includes: List<String> = emptyList(),
@@ -92,7 +93,7 @@ object HexColorSerializer : KSerializer<Color> {
 
     override fun deserialize(decoder: Decoder): Color {
         val raw = decoder.decodeString()
-        require(Regex("#[0-9A-Fa-f]{6}").matches(raw)) { "Bad colour: $raw" }
+        if (!Regex("#[0-9A-Fa-f]{6}").matches(raw)) throw SerializationException("Bad colour: $raw")
         return Color(0xFF000000L or raw.substring(1).toLong(16))
     }
 }
@@ -103,8 +104,10 @@ object VenueZoneColors {
     val Deck = Color(0xFFFFC34D)
 }
 
-/** One warehouse-style room shared by the curated catalog: stage, front pit, main floor, raised VIP deck. */
-/** The built-in room, used when a party has no plan of its own. */
+/**
+ * One warehouse-style room shared by the curated catalog: stage, front pit, main floor, raised VIP deck.
+ * Also the plan for a server party that has none.
+ */
 internal val WarehouseRoom = VenuePlan(
     minX = -20f, maxX = 20f, minZ = -7f, maxZ = 32f,
     stage = Area(-9f, -6f, 9f, 0f),

@@ -2,6 +2,8 @@ package com.ravers.app.party
 
 import androidx.compose.ui.graphics.Color
 import com.ravers.app.core.model.PartyDraft
+import com.ravers.app.core.model.PartyJson
+import com.ravers.app.core.model.decodePartyRows
 import com.ravers.app.core.model.PartyLineup
 import com.ravers.app.core.model.PartyPass
 import com.ravers.app.core.model.PartyProblem
@@ -14,6 +16,7 @@ import com.ravers.app.features.party.Area
 import com.ravers.app.features.party.Landmark
 import com.ravers.app.features.party.VenuePlan
 import com.ravers.app.features.party.VenueZone
+import com.ravers.app.features.party.WarehouseRoom
 import com.ravers.app.features.party.curatedEvents
 import kotlinx.datetime.Instant
 import kotlinx.serialization.encodeToString
@@ -24,7 +27,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PartyMappingTest {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+    private val json = PartyJson
 
     // Copied from the seed in supabase/migrations/202611210010_parties.sql (as PostgREST returns it).
     private val planJson = """{
@@ -80,6 +83,8 @@ class PartyMappingTest {
         assertEquals(curated.fromPrice, event.fromPrice)
         assertEquals(curated.imageName, event.imageName)
         assertEquals(curated.date, event.date)
+        assertEquals(curated.startTimeText, event.startTimeText)
+        assertEquals(curated.endTimeText, event.endTimeText)
         assertEquals(curated.about, event.about)
         assertEquals(curated.aboutTitle, event.aboutTitle)
         assertEquals(curated.lineup, event.lineup)
@@ -88,8 +93,8 @@ class PartyMappingTest {
 
     @Test fun timesAreIndiaTime() {
         val event = voidRow.toEvent({ null }, capacities)
-        assertEquals("9:00 PM", event.startTimeText)
-        assertEquals("4:00 AM", event.endTimeText)
+        assertEquals("21:00", event.startTimeText)
+        assertEquals("04:00", event.endTimeText)
     }
 
     @Test fun remainingComesFromTheServerAndIsNullWhenAbsent() {
@@ -255,11 +260,53 @@ class PartyMappingTest {
         assertEquals(PartyProblem("venue_plan.default_zone"), problems(withPlan(plan().copy(defaultZone = "nope"))).single())
     }
 
-    @Test fun zoneColourMustBeSixDigitHex() {
-        // Colours are typed values in the app, so the hex rule is enforced when decoding.
+    @Test fun aBadColourFailsDecodingWithASerializationException() {
         val bad = runCatching {
             json.decodeFromString<VenueZone>("""{"id":"z","name":"Z","color":"red","area":{"x0":0,"z0":0,"x1":1,"z1":1},"capacity":5}""")
         }
-        assertTrue(bad.isFailure)
+        assertTrue(bad.exceptionOrNull() is kotlinx.serialization.SerializationException)
+    }
+
+    @Test fun aBadRowIsSkippedNotTheWholeList() {
+        val badRow = voidRowJson.replace("#5CE1E6", "red").replace("evt-void-frequency", "evt-bad")
+        val rows = decodePartyRows("[$voidRowJson,$badRow,$voidRowJson]")
+        assertEquals(2, rows.size)
+        assertEquals("evt-void-frequency", rows[0].id)
+    }
+
+    @Test fun explicitNullsDecodeToDefaults() {
+        val row = json.decodeFromString<PartyRow>(
+            voidRowJson
+                .replace("\"perks\": [\"Centre floor, all bars\"], \"zone_id\": \"floor\"", "\"perks\": null, \"zone_id\": \"floor\"")
+                .replace("\"is_headline\": true", "\"is_headline\": null")
+                .replace("\"elevation\": 2.4", "\"elevation\": null")
+                .replace("\"includes\": [\"Private bar\", \"Seating\", \"Own toilets\"]", "\"includes\": null")
+                .replace("\"crowd_density\": 0.6", "\"crowd_density\": null")
+                .replace("\"view\": \"Above crowd\"", "\"view\": null")
+                .replace("\"entry\": \"Gate B\"", "\"entry\": null")
+                .replace("\"landmarks\": [", "\"landmarks\": null, \"x_old\": ["),
+        )
+        assertEquals(emptyList<String>(), row.passes[0].perks)
+        assertEquals(false, row.lineup[3].isHeadline)
+        val deck = row.venuePlan!!.zones[2]
+        assertEquals(0f, deck.elevation)
+        assertEquals(emptyList<String>(), deck.includes)
+        assertEquals(1.5f, deck.crowdDensity)
+        assertEquals("", deck.view)
+        assertEquals("", deck.entry)
+        assertEquals(emptyList<Landmark>(), row.venuePlan!!.landmarks)
+    }
+
+    @Test fun wholeNumberFloatsDecodeAsInts() {
+        val row = json.decodeFromString<PartyRow>(
+            voidRowJson.replace("\"price\": 799,", "\"price\": 799.0,").replace("\"capacity\": 42,", "\"capacity\": 42.0,"),
+        )
+        assertEquals(799, row.passes[0].price)
+        assertEquals(42, row.passes[0].capacity)
+    }
+
+    @Test fun theSeededPlanIsTheBuiltInWarehouseRoom() {
+        val plan: VenuePlan = json.decodeFromString(planJson)
+        assertEquals(WarehouseRoom, plan.copy(passZones = WarehouseRoom.passZones))
     }
 }

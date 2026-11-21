@@ -5,7 +5,18 @@ import com.ravers.app.features.party.VenuePlan
 import com.ravers.app.features.party.WarehouseRoom
 import kotlinx.datetime.Instant
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -14,6 +25,41 @@ import java.util.Locale
  * Server parties (public.parties, supabase/migrations/202611210010_parties.sql) mapped to the app's Event /
  * Pass / VenuePlan models, plus the client-side copy of the server's validation (wallet_private.party_problem).
  */
+
+/**
+ * The Json for party rows. coerceInputValues turns an explicit `null` into the field's default (perks,
+ * is_headline, elevation, includes, crowd_density, view, entry, landmarks).
+ */
+val PartyJson: Json = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
+/** An Int that also accepts a whole-number float such as 799.0 (PostgREST may return one). */
+object WholeIntSerializer : KSerializer<Int> {
+    override val descriptor = PrimitiveSerialDescriptor("WholeInt", PrimitiveKind.INT)
+    override fun serialize(encoder: Encoder, value: Int) = encoder.encodeInt(value)
+    override fun deserialize(decoder: Decoder): Int {
+        val raw = (decoder as? JsonDecoder)?.decodeJsonElement()?.jsonPrimitive?.content
+            ?: return decoder.decodeInt()
+        raw.toIntOrNull()?.let { return it }
+        val d = raw.toDoubleOrNull()
+        if (d != null && d == Math.rint(d) && d in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()) return d.toInt()
+        throw SerializationException("Not a whole number: $raw")
+    }
+}
+
+/**
+ * Decodes a PostgREST array of party rows, skipping any row that doesn't decode (a bad colour, a wrong type)
+ * so one broken party never blanks the feed.
+ */
+fun decodePartyRows(text: String): List<PartyRow> =
+    PartyJson.parseToJsonElement(text).jsonArray.mapNotNull { el: JsonElement ->
+        try { PartyJson.decodeFromJsonElement(PartyRow.serializer(), el) } catch (_: SerializationException) { null }
+        catch (_: IllegalArgumentException) { null }
+    }
 
 /** One lineup slot as stored in `parties.lineup`. */
 @Serializable
@@ -28,8 +74,8 @@ data class PartyLineup(
 data class PartyPass(
     val id: String,
     val name: String,
-    val price: Int,
-    val capacity: Int,
+    @Serializable(with = WholeIntSerializer::class) val price: Int,
+    @Serializable(with = WholeIntSerializer::class) val capacity: Int,
     val perks: List<String> = emptyList(),
     @SerialName("zone_id") val zoneId: String? = null,
 )
@@ -60,7 +106,7 @@ data class PartyRow(
 
 private const val BUNDLED = "bundled:"
 private val Ist: ZoneId = ZoneId.of("Asia/Kolkata")
-private val TimeText: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH).withZone(Ist)
+private val TimeText: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH).withZone(Ist)
 
 private fun Instant.istText(): String = TimeText.format(java.time.Instant.ofEpochMilli(toEpochMilliseconds()))
 
@@ -68,7 +114,7 @@ private fun Instant.istText(): String = TimeText.format(java.time.Instant.ofEpoc
  * The feed's [Event] for a server party. [remaining] is the server's `party_pass_remaining()` entry for this
  * party (pass id → seats left); a pass the server doesn't list gets `remaining = null`. [posterUrl] turns a
  * Storage path into a URL; the result goes in [Event.imageName] (a bundled poster keeps its image name, no poster
- * gives ""). Times are India time.
+ * gives ""). Times are India time, 24-hour ("21:00") like the curated events.
  */
 fun PartyRow.toEvent(posterUrl: (String) -> String?, remaining: Map<String, Int>): Event {
     val poster = posterPath.orEmpty()
