@@ -121,7 +121,7 @@ fun EventDetailView(event: Event) {
     }
     val salesClosed = remember(event) { event.date <= Clock.System.now() }
     val saved = bookmarks.isSaved(event.id)
-    val venuePlan = remember(event.id) { if (hosted) null else PartyRepository.plan(event.id) }
+    val venuePlan = remember(event.id) { planFor(event) }
     val heldZoneId = ticket?.let { t -> venuePlan?.zoneFor(t.tier)?.id }
     var selectedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
     val shownZoneId = selectedZoneId ?: heldZoneId

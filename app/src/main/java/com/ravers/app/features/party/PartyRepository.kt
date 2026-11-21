@@ -7,6 +7,9 @@ import com.ravers.app.core.model.decodePartyRows
 import com.ravers.app.core.model.toEvent
 import com.ravers.app.core.model.venuePlan
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.jsonArray
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,14 +59,18 @@ object PartyRepository {
     }
 
     /** Fetches from the server; on success replaces the parties and the cache. Never throws (except cancellation). */
-    suspend fun refresh() {
-        val source = service ?: return
-        val feed = try { source.fetch() } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
-        val parsed = try { decodePartyRows(feed.partiesJson) } catch (e: CancellationException) { throw e } catch (_: Exception) { return }
+    suspend fun refresh() = withContext(Dispatchers.IO) {
+        val source = service ?: return@withContext
+        val feed = try { source.fetch() } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withContext }
+        val (parsed, rawCount) = try {
+            decodePartyRows(feed.partiesJson) to PartyJson.parseToJsonElement(feed.partiesJson).jsonArray.size
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withContext }
+        // A non-empty reply where no row decodes is a bad reply, not an empty feed: keep what we have.
+        if (rawCount > 0 && parsed.isEmpty()) return@withContext
         val remaining = try {
             PartyJson.decodeFromString(MapSerializer(String.serializer(), MapSerializer(String.serializer(), Int.serializer())), feed.remainingJson)
         } catch (_: Exception) { emptyMap() }
-        synchronized(this) {
+        synchronized(this@PartyRepository) {
             publish(parsed, remaining, fallback = false)
             cacheFile?.let { f ->
                 runCatching {
@@ -97,3 +104,6 @@ object PartyRepository {
         _cancelled.value = shown.filter { it.status == "cancelled" }.map { it.id }.toSet()
     }
 }
+
+/** The map for an event's detail page: none for the user's own hosted rave, else the party's plan. */
+fun planFor(event: Event): VenuePlan? = if (event.isHostedRave) null else PartyRepository.plan(event.id)

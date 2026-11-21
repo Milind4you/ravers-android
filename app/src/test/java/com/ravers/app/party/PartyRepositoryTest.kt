@@ -4,6 +4,8 @@ import com.ravers.app.features.party.PartyFeed
 import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.party.PartyServing
 import com.ravers.app.features.party.WarehouseRoom
+import com.ravers.app.features.party.planFor
+import com.ravers.app.core.model.Event
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -111,5 +113,48 @@ class PartyRepositoryTest {
         PartyRepository.refresh()
         assertEquals(listOf("night-a"), PartyRepository.events.value.map { it.id })
         assertNull(PartyRepository.events.value.first().passes.first().remaining)
+    }
+
+    private val planRow = """{"id": "night-p", "name": "P", "venue": "Hall", "city": "Pune",
+        "starts_at": "2026-12-05T15:30:00+00:00", "ends_at": "2026-12-05T22:30:00+00:00",
+        "passes": [{"id": "ga", "name": "GA", "price": 500, "capacity": 100, "zone_id": "vip"}], "status": "published",
+        "venue_plan": {"min_x": -10, "max_x": 10, "min_z": -5, "max_z": 20, "stage": {"x0": -4, "z0": -4, "x1": 4, "z1": 0},
+          "zones": [{"id": "vip", "name": "VIP", "color": "#FFC34D", "area": {"x0": -5, "z0": 2, "x1": 5, "z1": 9}, "capacity": 40}]}}"""
+
+    @Test fun aVenuePlanRoundTripsThroughTheCache() = runBlocking {
+        install(Fake(feed(planRow)))
+        PartyRepository.refresh()
+        val live = PartyRepository.plan("night-p")
+        install(Fake()) // cold start from the cache
+        val cached = PartyRepository.plan("night-p")
+        assertEquals(live, cached)
+        assertEquals(listOf("vip"), cached.zones.map { it.id })
+        assertEquals("vip", cached.passZones["ga"])
+    }
+
+    @Test fun anAllGarbledReplyIsAFailedRefresh() = runBlocking {
+        val service = Fake(feed(row("night-a")))
+        install(service)
+        PartyRepository.refresh()
+        val before = cache.readText()
+        service.feed = feed(row("bad1", extra = ""","venue_plan": {"zones": "nope"}"""), "{\"id\": 5}")
+        PartyRepository.refresh()
+        assertEquals(listOf("night-a"), PartyRepository.events.value.map { it.id })
+        assertEquals(before, cache.readText())
+    }
+
+    @Test fun aGenuinelyEmptyReplyIsAValidEmptyFeed() = runBlocking {
+        val service = Fake(feed(row("night-a")))
+        install(service)
+        PartyRepository.refresh()
+        service.feed = PartyFeed("[]", "{}")
+        PartyRepository.refresh()
+        assertTrue(PartyRepository.events.value.isEmpty())
+    }
+
+    @Test fun hostedRavesHaveNoMap() {
+        val hosted = com.ravers.app.features.party.curatedEvents().first().copy(id = "hosted-rave-123")
+        assertNull(planFor(hosted))
+        assertEquals(WarehouseRoom, planFor(hosted.copy(id = "unknown-party")))
     }
 }
