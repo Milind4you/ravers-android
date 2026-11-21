@@ -4,6 +4,7 @@ import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.model.Ticket
 import com.ravers.app.features.party.PartyBookingMessages
+import com.ravers.app.features.party.PartyFeedState
 import com.ravers.app.features.party.heldPassEvent
 import com.ravers.app.features.party.isSelectable
 import com.ravers.app.features.party.isSoldOut
@@ -65,6 +66,11 @@ class PartyStatusTest {
         assertEquals("This pass just sold out.", PartyBookingMessages.forText("SOLD_OUT"))
         assertEquals("This pass just sold out.", PartyBookingMessages.forText("""{"code":"RVR03","message":"SOLD_OUT"}"""))
         assertEquals("This party isn't taking bookings right now.", PartyBookingMessages.forText("PARTY_UNAVAILABLE"))
+        assertEquals("This pass just sold out.", PartyBookingMessages.forError("RVR03", "whatever"))
+        assertEquals("This party isn't taking bookings right now.", PartyBookingMessages.forError("RVR04", null))
+        assertEquals("This pass just sold out.", PartyBookingMessages.forError(null, "SOLD_OUT"))
+        assertEquals("This party isn't taking bookings right now.", PartyBookingMessages.forError("P0001", "x", "wrapped PARTY_UNAVAILABLE text"))
+        assertNull(PartyBookingMessages.forError("42501", "permission denied"))
         assertNull(PartyBookingMessages.forText("permission denied"))
         assertNull(PartyBookingMessages.forText(null))
     }
@@ -79,5 +85,14 @@ class PartyStatusTest {
     @Test fun cancelledTicketIsNotValidForEntry() {
         assertTrue(ticket(event("a")).isActive)
         assertFalse(ticket(event("a"), status = "Cancelled").isActive)
+    }
+
+    @Test fun feedStateChipIsOnlyShownOnceLoaded() {
+        val e = event("a")
+        assertNull(PartyFeedState(emptyList(), emptyList(), emptySet(), loaded = false).chipFor(e))
+        val loaded = PartyFeedState(listOf(event("b")), listOf(event("b"), e), setOf("a"), loaded = true)
+        assertEquals("Cancelled", loaded.chipFor(e))
+        assertEquals("No longer listed", loaded.chipFor(event("zzz")))
+        assertNull(loaded.chipFor(event("b")))
     }
 }

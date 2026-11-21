@@ -157,4 +157,18 @@ class PartyRepositoryTest {
         assertNull(planFor(hosted))
         assertEquals(WarehouseRoom, planFor(hosted.copy(id = "unknown-party")))
     }
+
+    @Test fun stateIsLoadedOnlyWithTheServerFeed() {
+        assertEquals(false, PartyRepository.state.value.loaded)
+        assertEquals(PartyRepository.events.value, PartyRepository.state.value.events)
+        val fake = Fake(PartyFeed("[" + row("night-a") + "," + row("night-x", status = "cancelled") + "]", "{}"))
+        PartyRepository.install(cache, fake) { null }
+        runBlocking { PartyRepository.refresh() }
+        val s = PartyRepository.state.value
+        assertTrue(s.loaded)
+        assertEquals(listOf("night-a"), s.events.map { it.id })
+        assertEquals(setOf("night-x"), s.cancelledIds)
+        PartyRepository.install(null, Fake()) { null }
+        assertEquals(false, PartyRepository.state.value.loaded)
+    }
 }

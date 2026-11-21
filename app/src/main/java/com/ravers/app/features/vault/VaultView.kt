@@ -89,8 +89,7 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
 import com.ravers.app.features.party.PartyRepository
-import com.ravers.app.features.party.isHostedRave
-import com.ravers.app.features.party.partyChip
+import com.ravers.app.features.party.heldPassEvent
 import com.ravers.app.features.checkout.SegmentedPicker
 import com.ravers.app.features.wallet.RaveTokenBalancePill
 import com.ravers.app.features.wallet.pillTokens
@@ -524,13 +523,10 @@ private fun PassStub(
     onPayKicks: () -> Unit = {},
     onLoadKicks: () -> Unit = {},
 ) {
-    val event = ticket.event
-    val feed by PartyRepository.events.collectAsState()
-    val everLoaded by PartyRepository.loaded.collectAsState()
-    val cancelledIds by PartyRepository.cancelledIds.collectAsState()
-    val chip = if (everLoaded && !event.isHostedRave) {
-        partyChip(event, listed = feed.any { it.id == event.id }, cancelled = event.id in cancelledIds)
-    } else null
+    val feedState by PartyRepository.state.collectAsState()
+    // The party's current copy while it is in the app's list; otherwise the snapshot saved on the ticket.
+    val event = heldPassEvent(ticket, feedState.all)
+    val chip = feedState.chipFor(event)
     TicketStub(
         modifier,
         splitFraction = 0.62f,

@@ -120,12 +120,8 @@ fun EventDetailView(event: Event) {
             else -> event.passes.filter { (it.remaining ?: 1) > 0 }.sortedBy { it.price }
         }
     }
-    val feed by PartyRepository.events.collectAsState()
-    val everLoaded by PartyRepository.loaded.collectAsState()
-    val cancelledIds by PartyRepository.cancelledIds.collectAsState()
-    val chip = if (everLoaded && !hosted) {
-        partyChip(event, listed = feed.any { it.id == event.id }, cancelled = event.id in cancelledIds)
-    } else null
+    val feedState by PartyRepository.state.collectAsState()
+    val chip = feedState.chipFor(event)
     val salesClosed = remember(event) { event.date <= Clock.System.now() }
     val saved = bookmarks.isSaved(event.id)
     val venuePlan = remember(event.id) { planFor(event) }

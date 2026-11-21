@@ -232,8 +232,9 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
         }
         if (error is RestException) {
             // A sold-out or unavailable party (RVR03 / RVR04): the same copy in every build.
-            PartyBookingMessages.forText("${error.error} ${error.description.orEmpty()} ${error.message.orEmpty()}")
-                ?.let { return CommerceException(it) }
+            val body = "${error.error} ${error.description.orEmpty()} ${error.message.orEmpty()}"
+            val code = Regex("\\bRVR0[34]\\b").find(body)?.value
+            PartyBookingMessages.forError(code, error.error, body)?.let { return CommerceException(it) }
         }
         if (BuildConfig.DEBUG) {
             Log.w(TAG, error.message ?: error.toString())

@@ -26,7 +26,22 @@ object PartyBookingMessages {
     const val SOLD_OUT = "This pass just sold out."
     const val UNAVAILABLE = "This party isn't taking bookings right now."
 
-    /** The copy for a server reply whose text carries `SOLD_OUT` or `PARTY_UNAVAILABLE`, else null. */
+    /**
+     * The copy for a server refusal: matched on the SQLSTATE [code] (RVR03 / RVR04) or an exact [message]
+     * (`SOLD_OUT` / `PARTY_UNAVAILABLE`) first; only then does a substring of [text] count (a reply that wraps
+     * the message), else null.
+     */
+    fun forError(code: String?, message: String?, text: String? = null): String? {
+        val c = code?.trim()
+        val m = message?.trim()
+        return when {
+            c == "RVR03" || m == "SOLD_OUT" -> SOLD_OUT
+            c == "RVR04" || m == "PARTY_UNAVAILABLE" -> UNAVAILABLE
+            else -> forText(text ?: message)
+        }
+    }
+
+    /** Substring fallback: the copy for text carrying `SOLD_OUT` or `PARTY_UNAVAILABLE`, else null. */
     fun forText(text: String?): String? = when {
         text == null -> null
         text.contains("SOLD_OUT") -> SOLD_OUT

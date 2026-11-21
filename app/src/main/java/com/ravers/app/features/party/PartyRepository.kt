@@ -21,6 +21,19 @@ import java.io.File
 /** Raw PostgREST replies: the `parties` rows and the `party_pass_remaining()` map. */
 data class PartyFeed(val partiesJson: String, val remainingJson: String)
 
+/** One consistent view of the parties. [loaded] is true once they came from the server (or its disk cache). */
+data class PartyFeedState(
+    val events: List<Event>,
+    val all: List<Event>,
+    val cancelledIds: Set<String>,
+    val loaded: Boolean,
+) {
+    /** The chip for [event] against this feed, or null (not loaded yet, hosted, or on sale). */
+    fun chipFor(event: Event): String? =
+        if (!loaded || event.isHostedRave) null
+        else partyChip(event, listed = events.any { it.id == event.id }, cancelled = event.id in cancelledIds)
+}
+
 fun interface PartyServing {
     /** Throws when the server can't be reached. */
     suspend fun fetch(): PartyFeed
@@ -46,9 +59,12 @@ object PartyRepository {
     val allEvents: StateFlow<List<Event>> = _all.asStateFlow()
     val cancelledIds: StateFlow<Set<String>> = _cancelled.asStateFlow()
 
-    private val _loaded = MutableStateFlow(false)
-    /** True once the parties came from the server (or its disk cache), so "not in the feed" means something. */
-    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+    private val _state = MutableStateFlow(PartyFeedState(curated, curated, emptySet(), loaded = false))
+    /**
+     * The feed, every event and the cancelled ids as one value, replaced in a single write, so a reader never sees
+     * `loaded = true` beside a stale feed. UI that judges "not in the feed" reads this.
+     */
+    val state: StateFlow<PartyFeedState> = _state.asStateFlow()
 
     /** Wires the repository and loads the disk cache (if any). Safe to call again: it starts from scratch. */
     @Synchronized
@@ -94,10 +110,10 @@ object PartyRepository {
     fun event(id: String): Event? = _all.value.firstOrNull { it.id == id }
 
     private fun publish(list: List<PartyRow>, remaining: Map<String, Map<String, Int>>, fallback: Boolean) {
-        _loaded.value = !fallback
         if (fallback) {
             rows = emptyList()
             _all.value = curated; _events.value = curated; _cancelled.value = emptySet()
+            _state.value = PartyFeedState(curated, curated, emptySet(), loaded = false)
             return
         }
         rows = list
@@ -107,6 +123,7 @@ object PartyRepository {
         _all.value = mapped.map { it.second }
         _events.value = mapped.filter { it.first.status == "published" }.map { it.second }
         _cancelled.value = shown.filter { it.status == "cancelled" }.map { it.id }.toSet()
+        _state.value = PartyFeedState(_events.value, _all.value, _cancelled.value, loaded = true)
     }
 }
 
