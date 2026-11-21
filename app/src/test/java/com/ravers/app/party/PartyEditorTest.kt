@@ -8,6 +8,8 @@ import com.ravers.app.core.wallet.FailureKind
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.features.organizer.PartyAdminListStore
 import com.ravers.app.features.organizer.PartyEditorStore
+import com.ravers.app.features.organizer.PartyEditorStores
+import com.ravers.app.features.organizer.posterPlan
 import com.ravers.app.features.organizer.SaveResult
 import com.ravers.app.features.organizer.bookedSeats
 import com.ravers.app.features.organizer.formatIst
@@ -64,8 +66,12 @@ class PartyEditorTest {
     )
 
     private var refreshes = 0
-    private fun store(service: FakeEditing, existing: PartyRow? = null, booked: Map<String, Int> = emptyMap()) =
-        PartyEditorStore(service, existing, booked, afterChange = { refreshes++ }, newFileId = { "file-1" })
+    private fun store(
+        service: FakeEditing,
+        existing: PartyRow? = null,
+        booked: Map<String, Int> = emptyMap(),
+        everPublished: Boolean = false,
+    ) = PartyEditorStore(service, existing, booked, everPublished = everPublished, afterChange = { refreshes++ }, newFileId = { "file-1" })
 
     /** A new draft that passes validation. */
     private fun validNew(service: FakeEditing): PartyEditorStore = store(service).apply {
@@ -365,6 +371,114 @@ class PartyEditorTest {
         list.refresh()
         assertEquals(2, list.rows.size)
         assertTrue(list.error != null)
+    }
+
+    // ── Review fixes ──
+
+    @Test fun posterPlanDecodesOnlyTheCropAndKeepsQuality() {
+        // 4000x3000 landscape, upright: 2400x3000 crop from x=800, sampled once (3000/2 = 1500 < 1600).
+        val p = posterPlan(4000, 3000, 0)
+        assertEquals(listOf(800, 0, 2400, 3000), p.src.toList())
+        assertEquals(1, p.sample)
+        assertEquals(1280 to 1600, p.outW to p.outH)
+        // A phone photo stored 4000x3000 with EXIF 90: upright 3000x4000, crop 3000x3750 → source 3750 wide.
+        val r = posterPlan(4000, 3000, 90)
+        assertEquals(listOf(125, 0, 3750, 3000), r.src.toList())
+        assertEquals(1280 to 1600, r.outW to r.outH)
+        // 270 and 180 map back the same centred rect.
+        assertEquals(listOf(125, 0, 3750, 3000), posterPlan(4000, 3000, 270).src.toList())
+        assertEquals(listOf(800, 0, 2400, 3000), posterPlan(4000, 3000, 180).src.toList())
+    }
+
+    @Test fun aWidePanoramaIsDownsampledForTheFullDecodeFallback() {
+        val p = posterPlan(40_000, 4_000, 0)
+        assertEquals(2, p.sample) // crop 3200x4000: 4000/2 = 2000 >= 1600
+        // A full decode of 160 Mpx must be sampled to the pixel budget.
+        val pixels = (40_000L / p.fallbackSample) * (4_000L / p.fallbackSample)
+        assertTrue(pixels <= 16_000_000L)
+        assertTrue(p.fallbackSample >= p.sample)
+    }
+
+    @Test fun datesAreStrict() {
+        assertNull(parseIst("2026-02-30 21:00"))
+        assertNull(parseIst("2026-13-01 21:00"))
+        assertEquals(Instant.parse("2028-02-29T15:30:00Z"), parseIst("2028-02-29 21:00"))
+    }
+
+    @Test fun theStoreSurvivesBeingObtainedAgainForTheSameRoute() {
+        val holder = PartyEditorStores()
+        var made = 0
+        val a = holder.obtain("evt-night") { made++; store(FakeEditing(), row()) }
+        a.setName("Changed")
+        val b = holder.obtain("evt-night") { made++; store(FakeEditing(), row()) }
+        assertTrue(a === b)
+        assertEquals("Changed", b.draft.name)
+        assertEquals(1, made)
+        // A popped route's store is dropped; the next open starts fresh.
+        holder.retain(emptySet())
+        val c = holder.obtain("evt-night") { made++; store(FakeEditing(), row()) }
+        assertFalse(a === c)
+        // A new party has its own slot.
+        assertFalse(holder.obtain(PartyEditorStores.NEW) { store(FakeEditing()) } === c)
+    }
+
+    @Test fun cancelIsOfferedOnlyForAPublishedParty() {
+        assertTrue(store(FakeEditing(), row()).canCancel)
+        assertFalse(store(FakeEditing(), row(status = "draft")).canCancel)
+        assertTrue(store(FakeEditing(), row(status = "draft"), everPublished = true).canCancel)
+        assertFalse(store(FakeEditing()).canCancel)
+        val s = store(FakeEditing(), row(status = "draft"))
+        s.requestCancel()
+        assertNull(s.cancelPrompt)
+    }
+
+    @Test fun cancellingANeverPublishedDraftSaysSo() = runBlocking {
+        val f = FakeEditing()
+        f.statusReply = { WalletResult.Approved(PartyWriteReply(ok = false, code = "BAD_REQUEST", field = "status")) }
+        val s = store(f, row(status = "draft"), everPublished = true)
+        s.requestCancel()
+        assertFalse(s.confirmCancel())
+        assertEquals(PartyEditorStore.NEVER_PUBLISHED, s.message)
+        assertEquals("This draft was never published, so there's nothing to cancel.", PartyEditorStore.NEVER_PUBLISHED)
+        assertEquals("draft", s.status)
+    }
+
+    @Test fun aTakenIdWithAPosterSaysToRemoveThePoster() = runBlocking {
+        val f = FakeEditing()
+        val s = validNew(f)
+        s.uploadPoster(ByteArray(10))
+        f.saveReply = WalletResult.Approved(PartyWriteReply(ok = false, code = "BAD_REQUEST", field = "id"))
+        s.save(publish = false)
+        assertEquals(PartyEditorStore.ID_TAKEN_POSTER, s.problemMessage(PartyProblem("id")))
+        assertTrue(PartyEditorStore.ID_TAKEN_POSTER.contains("Remove the poster to change the ID."))
+        assertEquals(PartyEditorStore.ID_LOCKED_HINT, s.idHint)
+    }
+
+    @Test fun theIdStopsFollowingTheNameOnceAPosterStarts() = runBlocking {
+        val f = FakeEditing()
+        val s = validNew(f)
+        assertTrue(s.beginPoster())
+        assertTrue(s.posterWorking)
+        assertFalse(s.idEditable)
+        s.setName("Something Else")
+        assertEquals("void-frequency-2", s.draft.id)
+        s.setId("other")
+        assertEquals("void-frequency-2", s.draft.id)
+        // A failed read ends the work without a poster; the id is free again.
+        s.posterFailed("Couldn't read that image.")
+        assertFalse(s.posterWorking)
+        assertTrue(s.idEditable)
+        assertTrue(s.beginPoster())
+        assertEquals("void-frequency-2/file-1.jpg", s.uploadPoster(ByteArray(10)))
+        assertFalse(s.posterWorking)
+    }
+
+    @Test fun theGenresTextIsKeptAsTyped() {
+        val s = store(FakeEditing(), row().copy(genres = listOf("Techno", "House")))
+        assertEquals("Techno, House", s.genresText)
+        s.setGenres("Techno, ")
+        assertEquals("Techno, ", s.genresText)
+        assertEquals(listOf("Techno"), s.draft.genres)
     }
 
     private fun assertNotNullMessage(m: String?) = assertTrue("expected a message", !m.isNullOrBlank())

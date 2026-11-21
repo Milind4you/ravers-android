@@ -160,12 +160,17 @@ fun OrganizerView() {
     val overview = store.overview
     val role = overview?.let(::overviewRole)
     val single = if (overview != null && role != null) autoOpenParty(role, overview.parties) else null
-    val partyList = LocalSession.current.partyList
+    val session = LocalSession.current
+    val partyList = session.partyList
     // Super admins also see every party page (drafts too); refreshed whenever this screen resumes.
     if (role == WalletRole.SuperAdmin) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         LaunchedEffect(partyList, lifecycle) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { partyList.refresh() }
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                // Back from an editor: drop the stores of editors that were closed.
+                session.partyEditors.retain(session.openPartyEditorKeys())
+                partyList.refresh()
+            }
         }
     }
     if (single != null) {

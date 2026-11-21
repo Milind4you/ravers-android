@@ -29,6 +29,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
 import java.util.UUID
 
 /*
@@ -49,7 +50,8 @@ sealed interface SaveResult {
 
 /** Party times are typed as India time, "2026-12-05 21:00". */
 private val IstZone: ZoneId = ZoneId.of("Asia/Kolkata")
-private val IstInput: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+private val IstInput: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
 
 /** "2026-12-05 21:00" (India time) → the instant, or null when it isn't in that form. */
 fun parseIst(text: String): Instant? = try {
@@ -121,7 +123,68 @@ fun posterSize(w: Int, h: Int): Pair<Int, Int> {
     return maxOf(1, Math.round(w * scale).toInt()) to maxOf(1, Math.round(h * scale).toInt())
 }
 
+/**
+ * How to turn a [width]×[height] image (as stored, before its EXIF [rotation] of 0/90/180/270) into the poster:
+ * decode [src] (full-resolution, stored orientation: `[left, top, width, height]`, the centred 4:5 crop once
+ * upright) at [sample], then scale and rotate it in one step to [outW]×[outH]. When only the whole image can be
+ * decoded, [fallbackSample] keeps that decode under [POSTER_DECODE_BUDGET] pixels (wide panoramas).
+ */
+class PosterPlan(val sample: Int, val src: IntArray, val outW: Int, val outH: Int, val fallbackSample: Int)
+
+/** The most pixels a whole-image poster decode may hold (~64 MB as ARGB_8888). */
+const val POSTER_DECODE_BUDGET = 16_000_000L
+
+fun posterPlan(width: Int, height: Int, rotation: Int): PosterPlan {
+    val rot = ((rotation % 360) + 360) % 360
+    val turned = rot == 90 || rot == 270
+    val (uw, uh) = if (turned) height to width else width to height
+    val c = posterCrop(uw, uh)
+    val (l, t, cw, ch) = listOf(c[0], c[1], c[2], c[3])
+    // The upright crop mapped back onto the stored image.
+    val src = when (rot) {
+        90 -> intArrayOf(t, height - l - cw, ch, cw)
+        180 -> intArrayOf(width - l - cw, height - t - ch, cw, ch)
+        270 -> intArrayOf(width - t - ch, l, ch, cw)
+        else -> intArrayOf(l, t, cw, ch)
+    }
+    // The largest power-of-two sample that keeps the crop's long side at or above the poster size.
+    val cropLong = maxOf(cw, ch)
+    var sample = 1
+    while (cropLong / (sample * 2) >= POSTER_MAX_SIDE) sample *= 2
+    var fallback = sample
+    while ((width.toLong() / fallback) * (height.toLong() / fallback) > POSTER_DECODE_BUDGET) fallback *= 2
+    val (outW, outH) = posterSize(cw, ch)
+    return PosterPlan(sample, src, outW, outH, fallback)
+}
+
 // ───────────────────────── Editor ─────────────────────────
+
+/**
+ * Editor stores held by the session, one per open editor route (party id, or [NEW]), so a store survives
+ * rotation, theme changes and the photo picker. [retain] drops the stores of routes no longer on any stack.
+ */
+class PartyEditorStores {
+    private val stores = mutableMapOf<String, PartyEditorStore>()
+
+    @Synchronized
+    fun obtain(key: String, create: () -> PartyEditorStore): PartyEditorStore = stores.getOrPut(key, create)
+
+    /** Keeps only the stores whose keys are in [open]. */
+    @Synchronized
+    fun retain(open: Set<String>) {
+        stores.keys.retainAll(open)
+    }
+
+    @Synchronized
+    fun clear() = stores.clear()
+
+    companion object {
+        /** The key of the "Create party" editor. */
+        const val NEW = "<new>"
+
+        fun keyFor(id: String?): String = id ?: NEW
+    }
+}
 
 private val PartyIdRule = Regex("^[a-z0-9-]{3,64}$")
 
@@ -135,6 +198,8 @@ class PartyEditorStore(
     private val service: PartyEditing,
     existing: PartyRow? = null,
     private val booked: Map<String, Int> = emptyMap(),
+    /** The party has a wallet.events row (it was published before), so a draft of it can be cancelled. */
+    private val everPublished: Boolean = false,
     private val afterChange: suspend () -> Unit = { PartyRepository.refresh() },
     private val newFileId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -155,6 +220,15 @@ class PartyEditorStore(
         private set
     /** The cancel confirmation while it is showing, else null. */
     var cancelPrompt by mutableStateOf<String?>(null)
+        private set
+    /** True from [beginPoster] until the upload ends: the id is frozen (the poster path starts with it). */
+    var posterWorking by mutableStateOf(false)
+        private set
+    /** The JPEG just uploaded, for the preview before the public URL is fetched. */
+    var posterPreview by mutableStateOf<ByteArray?>(null)
+        private set
+    /** The genres as typed ("Techno, "), kept so a trailing comma survives. */
+    var genresText by mutableStateOf(existing?.genres?.joinToString(", ").orEmpty())
         private set
     private var startInput by mutableStateOf(existing?.startsAt?.let(::formatIst).orEmpty())
     private var endInput by mutableStateOf(existing?.endsAt?.let(::formatIst).orEmpty())
@@ -180,7 +254,19 @@ class PartyEditorStore(
     val readOnly: Boolean get() = status == "cancelled"
 
     /** The id can be typed only for a new party with no poster yet (the poster path starts with it). */
-    val idEditable: Boolean get() = isNew && draft.posterPath.isEmpty() && !readOnly
+    val idEditable: Boolean get() = isNew && draft.posterPath.isEmpty() && !posterWorking && !readOnly
+
+    /** The hint under the Party ID field. */
+    val idHint: String
+        get() = when {
+            idEditable -> "Made from the name. It can't change after the first save."
+            isNew && posterWorking -> "Wait for the poster to finish."
+            isNew && draft.posterPath.isNotEmpty() -> ID_LOCKED_HINT
+            else -> "Fixed."
+        }
+
+    /** CANCEL is offered for a published party, or a draft that was published before (it may have passes sold). */
+    val canCancel: Boolean get() = !readOnly && !isNew && (status == "published" || everPublished)
 
     private fun edit(field: String, index: Int? = null, change: (PartyDraft) -> PartyDraft) {
         if (readOnly) return
@@ -192,7 +278,7 @@ class PartyEditorStore(
     // ── Details ──
 
     fun setName(v: String) {
-        val follow = isNew && !idEdited && draft.posterPath.isEmpty()
+        val follow = isNew && !idEdited && draft.posterPath.isEmpty() && !posterWorking
         edit("name") { d -> if (follow) d.copy(name = v, id = partySlug(v)) else d.copy(name = v) }
         if (follow && !readOnly) {
             idTaken = false
@@ -214,8 +300,10 @@ class PartyEditorStore(
     fun setAbout(v: String) = edit("about") { it.copy(about = v) }
 
     /** Comma-separated genres; blanks are dropped. */
-    fun setGenres(text: String) = edit("genres") { d ->
-        d.copy(genres = text.split(',').map { it.trim() }.filter { it.isNotEmpty() })
+    fun setGenres(text: String) {
+        if (readOnly) return
+        genresText = text
+        edit("genres") { d -> d.copy(genres = text.split(',').map { it.trim() }.filter { it.isNotEmpty() }) }
     }
 
     fun setStartText(v: String) {
@@ -230,7 +318,11 @@ class PartyEditorStore(
         edit("ends_at") { it.copy(endsAt = parseIst(v)) }
     }
 
-    fun removePoster() = edit("poster_path") { it.copy(posterPath = "") }
+    fun removePoster() {
+        if (readOnly || posterWorking) return
+        posterPreview = null
+        edit("poster_path") { it.copy(posterPath = "") }
+    }
 
     // ── Lineup ──
 
@@ -379,7 +471,7 @@ class PartyEditorStore(
             is WalletResult.Declined -> return failed(forCode(r.code))
             is WalletResult.Failure -> return failed(WalletMessages.forFailure(r.kind))
         }
-        if (!reply.ok) return refused(reply)
+        if (!reply.ok) return refused(reply, cancelling = s == "cancelled")
         status = reply.status ?: s
         problems = emptyList()
         message = null
@@ -388,7 +480,7 @@ class PartyEditorStore(
 
     /** Shows the cancel confirmation ([CANCEL_CONFIRM]); nothing is sent until [confirmCancel]. */
     fun requestCancel() {
-        if (readOnly || isNew) return
+        if (!canCancel) return
         cancelPrompt = CANCEL_CONFIRM
     }
 
@@ -411,29 +503,51 @@ class PartyEditorStore(
      * it as the poster. Returns the path, or null (with [message] / [problems] saying why).
      */
     suspend fun uploadPoster(jpeg: ByteArray): String? {
-        if (readOnly || busy) return null
-        if (!PartyIdRule.matches(draft.id)) {
-            problems = (problems + PartyProblem("id")).distinct()
-            message = NEED_ID
-            return null
-        }
-        if (jpeg.size > POSTER_MAX_BYTES) {
-            message = POSTER_TOO_BIG
-            return null
-        }
-        val path = "${draft.id}/${newFileId()}.jpg"
-        busy = true
         try {
-            when (val r = service.uploadPoster(path, jpeg)) {
-                is WalletResult.Approved -> Unit
-                is WalletResult.Declined -> { message = POSTER_FAILED; return null }
-                is WalletResult.Failure -> { message = "$POSTER_FAILED ${WalletMessages.forFailure(r.kind)}"; return null }
+            if (readOnly || busy) return null
+            if (!PartyIdRule.matches(draft.id)) {
+                problems = (problems + PartyProblem("id")).distinct()
+                message = NEED_ID
+                return null
             }
+            if (jpeg.size > POSTER_MAX_BYTES) {
+                message = POSTER_TOO_BIG
+                return null
+            }
+            val path = "${draft.id}/${newFileId()}.jpg"
+            busy = true
+            try {
+                when (val r = service.uploadPoster(path, jpeg)) {
+                    is WalletResult.Approved -> Unit
+                    is WalletResult.Declined -> { message = POSTER_FAILED; return null }
+                    is WalletResult.Failure -> { message = "$POSTER_FAILED ${WalletMessages.forFailure(r.kind)}"; return null }
+                }
+            } finally {
+                busy = false
+            }
+            edit("poster_path") { it.copy(posterPath = path) }
+            posterPreview = jpeg
+            return path
         } finally {
-            busy = false
+            posterWorking = false
         }
-        edit("poster_path") { it.copy(posterPath = path) }
-        return path
+    }
+
+    /**
+     * Starts choosing a poster: the id stops following the name until the upload ends ([uploadPoster] or
+     * [posterFailed]). False when a poster can't be added now.
+     */
+    fun beginPoster(): Boolean {
+        if (readOnly || busy || posterWorking) return false
+        posterWorking = true
+        message = null
+        return true
+    }
+
+    /** The picked image couldn't be used, or none was picked ([text] null): nothing uploaded. */
+    fun posterFailed(text: String?) {
+        posterWorking = false
+        if (text != null) message = text
     }
 
     // ── Messages ──
@@ -444,10 +558,11 @@ class PartyEditorStore(
     }
 
     /** Maps an `{ok:false}` reply: field codes become [problems], the rest a [message]. */
-    private fun refused(reply: PartyWriteReply): SaveResult {
+    private fun refused(reply: PartyWriteReply, cancelling: Boolean = false): SaveResult {
         val code = reply.code ?: "BAD_REQUEST"
         val field = reply.field
-        if (code == "BAD_REQUEST" && field == "status") return failed(CANCELLED)
+        // Cancelling a party that was never published (no wallet.events row) is refused on `status`.
+        if (code == "BAD_REQUEST" && field == "status") return failed(if (cancelling && !readOnly) NEVER_PUBLISHED else CANCELLED)
         if (code == "BAD_REQUEST" && field == "id" && !isNew) return failed(NOT_FOUND)
         if ((code == "BAD_REQUEST" || code == "PASS_SOLD") && field != null) {
             soldRefusal = reply.takeIf { code == "PASS_SOLD" }
@@ -475,7 +590,7 @@ class PartyEditorStore(
     fun problemMessage(p: PartyProblem): String {
         val sold = soldRefusal?.takeIf { it.field == p.field }
         return when (p.field) {
-            "id" -> if (idTaken) ID_TAKEN else "Use 3 to 64 lowercase letters, numbers or dashes."
+            "id" -> if (idTaken) (if (isNew && draft.posterPath.isNotEmpty()) ID_TAKEN_POSTER else ID_TAKEN) else "Use 3 to 64 lowercase letters, numbers or dashes."
             "name" -> "Add a name (up to 80 characters)."
             "venue" -> "Add a venue (up to 120 characters)."
             "city" -> "Add a city (up to 60 characters)."
@@ -505,6 +620,9 @@ class PartyEditorStore(
     companion object {
         const val CANCEL_CONFIRM = "Refunds every pass as Rave Tokens. This can't be undone."
         const val ID_TAKEN = "That party ID is taken. Pick another."
+        const val ID_TAKEN_POSTER = "That party ID is taken. Remove the poster to change the ID."
+        const val ID_LOCKED_HINT = "Remove the poster to change the ID."
+        const val NEVER_PUBLISHED = "This draft was never published, so there's nothing to cancel."
         const val NOT_ADMIN = "Only RAVERS.IN super admins can edit parties."
         const val NOT_FOUND = "That party wasn't found. Go back and refresh."
         const val CANCELLED = "This party is cancelled and can't be changed."

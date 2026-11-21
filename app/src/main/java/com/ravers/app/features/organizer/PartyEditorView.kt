@@ -3,9 +3,12 @@ package com.ravers.app.features.organizer
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,17 +134,23 @@ fun PartyEditorView(id: String?) {
         }
         return
     }
-    // Keyed on the id only: a list refresh after a save must not reset the draft being edited.
-    val store = remember(id) {
-        PartyEditorStore(
-            session.partyEditing,
-            row,
-            booked = id?.let { list.booked(it) }.orEmpty(),
-            afterChange = {
-                PartyRepository.refresh()
-                list.refresh()
-            },
-        )
+    // Held by the session (not `remember`), so rotation, theme changes and the photo picker return reach the
+    // same draft; a list refresh after a save never resets it. Stores of popped editors are dropped here.
+    val key = PartyEditorStores.keyFor(id)
+    val store = remember(key) {
+        session.partyEditors.retain(session.openPartyEditorKeys() + key)
+        session.partyEditors.obtain(key) {
+            PartyEditorStore(
+                session.partyEditing,
+                row,
+                booked = id?.let { list.booked(it) }.orEmpty(),
+                everPublished = id != null && organizer.overview?.parties?.any { it.eventRef == id } == true,
+                afterChange = {
+                    PartyRepository.refresh()
+                    list.refresh()
+                },
+            )
+        }
     }
     PartyEditorScreen(store, onBack = { nav.pop() })
 }
@@ -151,9 +160,7 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
     val session = LocalSession.current
     val context = LocalContext.current
     var step by rememberSaveable { mutableStateOf(EditorStep.Details) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var posterBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var preparing by remember { mutableStateOf(false) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun after(result: SaveResult?, done: String) {
         when (result) {
@@ -163,21 +170,22 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
         }
     }
 
+    // The store is the session's, so a result delivered after the activity was recreated reaches it too.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        preparing = true
+        if (uri == null) {
+            store.posterFailed(null)
+            return@rememberLauncherForActivityResult
+        }
         notice = null
+        val appContext = context.applicationContext
         session.scope.launch {
-            try {
-                val jpeg = withContext(Dispatchers.Default) { preparePoster(context.applicationContext, uri) }
-                if (jpeg == null) {
-                    notice = "Couldn't read that image. Try another."
-                } else if (store.uploadPoster(jpeg) != null) {
-                    posterBytes = jpeg
-                }
-            } finally {
-                preparing = false
+            val jpeg = try {
+                withContext(Dispatchers.Default) { preparePoster(appContext, uri) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                store.posterFailed(null)
+                throw e
             }
+            if (jpeg == null) store.posterFailed("Couldn't read that image. Try another.") else store.uploadPoster(jpeg)
         }
     }
 
@@ -213,12 +221,12 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
             when (step) {
                 EditorStep.Details -> detailsStep(
                     store,
-                    posterBytes = posterBytes,
-                    preparing = preparing,
                     onPickPoster = {
-                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        // The id stops following the name from here until the upload ends.
+                        if (store.beginPoster()) {
+                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     },
-                    onRemovePoster = { posterBytes = null; store.removePoster() },
                 )
                 EditorStep.Lineup -> lineupStep(store)
                 EditorStep.Passes -> passesStep(store)
@@ -276,13 +284,7 @@ private fun FieldError(text: String?) {
 
 // ───────────────────────── Details ─────────────────────────
 
-private fun LazyListScope.detailsStep(
-    store: PartyEditorStore,
-    posterBytes: ByteArray?,
-    preparing: Boolean,
-    onPickPoster: () -> Unit,
-    onRemovePoster: () -> Unit,
-) {
+private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () -> Unit) {
     val enabled = !store.readOnly
     item(key = "poster") {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
@@ -297,7 +299,7 @@ private fun LazyListScope.detailsStep(
                 RvImage(
                     model,
                     modifier = Modifier.width(120.dp).aspectRatio(4f / 5f).clip(RvRadius.shapeS),
-                    bytes = posterBytes?.takeIf { path.isNotEmpty() },
+                    bytes = store.posterPreview?.takeIf { path.isNotEmpty() },
                     contentDescription = "Poster",
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
@@ -307,11 +309,11 @@ private fun LazyListScope.detailsStep(
                         onClick = onPickPoster,
                         variant = RvButtonVariant.Secondary,
                         enabled = enabled && !store.busy,
-                        loading = preparing,
+                        loading = store.posterWorking,
                         leadingSymbol = "photo",
                         height = 44.dp,
                     )
-                    if (path.isNotEmpty() && enabled) TextAction("Remove poster", onClick = onRemovePoster)
+                    if (path.isNotEmpty() && enabled && !store.posterWorking) TextAction("Remove poster", onClick = store::removePoster)
                 }
             }
             FieldError(store.errorFor("poster_path"))
@@ -320,14 +322,15 @@ private fun LazyListScope.detailsStep(
     item(key = "name") {
         LabeledField(
             label = "Name", value = store.draft.name, placeholder = "VOID FREQUENCY", onChange = store::setName,
-            capitalization = KeyboardCapitalization.Words, enabled = enabled, error = store.errorFor("name"),
+            // Not while a poster is on its way: its path is fixed to the current id.
+            capitalization = KeyboardCapitalization.Words, enabled = enabled && !store.posterWorking, error = store.errorFor("name"),
         )
     }
     item(key = "id") {
         LabeledField(
             label = "Party ID", value = store.draft.id, placeholder = "void-frequency", onChange = store::setId,
             enabled = store.idEditable,
-            hint = if (store.idEditable) "Made from the name. It can't change after the first save." else "Fixed.",
+            hint = store.idHint,
             error = store.errorFor("id"),
         )
     }
@@ -364,10 +367,9 @@ private fun LazyListScope.detailsStep(
         )
     }
     item(key = "genres") {
-        var text by remember { mutableStateOf(store.draft.genres.joinToString(", ")) }
         LabeledField(
-            label = "Genres", value = text, placeholder = "Techno, Hard Groove",
-            onChange = { text = it; store.setGenres(it) },
+            label = "Genres", value = store.genresText, placeholder = "Techno, Hard Groove",
+            onChange = store::setGenres,
             capitalization = KeyboardCapitalization.Words, enabled = enabled, hint = "Separate with commas",
             error = store.errorFor("genres"),
         )
@@ -457,14 +459,14 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
                     error = store.errorFor("passes.name", i) ?: store.errorFor("passes.id", i),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                    var price by remember(rowKey) { mutableStateOf(if (pass.price > 0) pass.price.toString() else "") }
+                    var price by rememberSaveable(rowKey) { mutableStateOf(if (pass.price > 0) pass.price.toString() else "") }
                     LabeledField(
                         label = "Price (₹)", value = price, placeholder = "799",
                         onChange = { v -> price = v.filter(Char::isDigit).take(7); store.setPassPrice(i, price.toIntOrNull() ?: 0) },
                         modifier = Modifier.weight(1f), keyboard = KeyboardType.Number, enabled = store.canEditPrice(i),
                         error = store.errorFor("passes.price", i),
                     )
-                    var capacity by remember(rowKey) { mutableStateOf(if (pass.capacity > 0) pass.capacity.toString() else "") }
+                    var capacity by rememberSaveable(rowKey) { mutableStateOf(if (pass.capacity > 0) pass.capacity.toString() else "") }
                     LabeledField(
                         label = "Capacity", value = capacity, placeholder = "100",
                         onChange = { v -> capacity = v.filter(Char::isDigit).take(6); store.setPassCapacity(i, capacity.toIntOrNull() ?: 0) },
@@ -473,7 +475,7 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
                         error = store.errorFor("passes.capacity", i),
                     )
                 }
-                var perks by remember(rowKey) { mutableStateOf(pass.perks.joinToString(", ")) }
+                var perks by rememberSaveable(rowKey) { mutableStateOf(pass.perks.joinToString(", ")) }
                 LabeledField(
                     label = "Perks", value = perks, placeholder = "Entry before 11 PM, Free locker",
                     onChange = { v -> perks = v; store.setPassPerks(i, v.split(',').map { it.trim() }.filter { it.isNotEmpty() }) },
@@ -572,7 +574,7 @@ private fun LazyListScope.reviewStep(
                     )
                 }
             }
-            if (!store.isNew) {
+            if (store.canCancel) {
                 RvButton("CANCEL PARTY", onClick = store::requestCancel, variant = RvButtonVariant.Destructive, enabled = !busy, height = 48.dp)
                 Text(PartyEditorStore.CANCEL_CONFIRM, style = RvType.bodyS, color = Rv.TextMuted)
             }
@@ -602,12 +604,14 @@ private fun ProblemRow(store: PartyEditorStore, p: PartyProblem, onGoTo: (Editor
 // ───────────────────────── Poster image ─────────────────────────
 
 /**
- * Reads the picked image, turns it upright (EXIF), crops it to 4:5 around the centre, scales the long side to at
- * most 1600 px and encodes a JPEG (85 %, lower if needed to stay under 5 MB). Null when it can't be read.
- * Runs off the main thread.
+ * Reads the picked image and returns the poster JPEG (85 %, lower if needed to stay under 5 MB), or null when it
+ * can't be read. Only the 4:5 crop is decoded (BitmapRegionDecoder, sampled per [posterPlan]); then one
+ * scale-and-rotate step makes it upright (EXIF) at most 1600 px tall. If the region can't be decoded, the whole
+ * image is decoded at [PosterPlan.fallbackSample] so a huge panorama stays within budget. Runs off the main thread.
  */
 internal fun preparePoster(context: Context, uri: Uri): ByteArray? = runCatching {
     val resolver = context.contentResolver
+    // inJustDecodeBounds always returns null: decode only for the side effect, then read the bounds.
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -619,31 +623,60 @@ internal fun preparePoster(context: Context, uri: Uri): ByteArray? = runCatching
             else -> 0
         }
     } ?: 0
-    // Decode at a power-of-two sample that keeps the crop's long side at or above 1600 px.
-    val (uw, uh) = if (rotation % 180 == 0) bounds.outWidth to bounds.outHeight else bounds.outHeight to bounds.outWidth
-    val cropLong = posterCrop(uw, uh).let { maxOf(it[2], it[3]) }
-    var sample = 1
-    while (cropLong / (sample * 2) >= POSTER_MAX_SIDE) sample *= 2
-    val decoded = resolver.openInputStream(uri)?.use {
-        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-    } ?: return null
-    val upright = if (rotation == 0) decoded else {
-        Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
-            .also { if (it !== decoded) decoded.recycle() }
+    val plan = posterPlan(bounds.outWidth, bounds.outHeight, rotation)
+    val (sx, sy, sw, sh) = plan.src.toList()
+
+    // The crop alone, at the plan's sample.
+    val region: Bitmap? = runCatching {
+        resolver.openInputStream(uri)?.use { stream ->
+            val decoder = if (Build.VERSION.SDK_INT >= 31) {
+                BitmapRegionDecoder.newInstance(stream)
+            } else {
+                @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(stream, false)
+            }
+            try {
+                decoder?.decodeRegion(Rect(sx, sy, sx + sw, sy + sh), BitmapFactory.Options().apply { inSampleSize = plan.sample })
+            } finally {
+                decoder?.recycle()
+            }
+        }
+    }.getOrNull()
+
+    val poster = if (region != null) {
+        renderPoster(region, 0, 0, region.width, region.height, rotation, plan)
+    } else {
+        val s = plan.fallbackSample
+        val whole = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s })
+        } ?: return null
+        val x = (sx / s).coerceIn(0, whole.width - 1)
+        val y = (sy / s).coerceIn(0, whole.height - 1)
+        renderPoster(whole, x, y, (sw / s).coerceIn(1, whole.width - x), (sh / s).coerceIn(1, whole.height - y), rotation, plan)
     }
-    val (l, t, cw, ch) = posterCrop(upright.width, upright.height).let { listOf(it[0], it[1], it[2], it[3]) }
-    val (tw, th) = posterSize(cw, ch)
-    val cropped = Bitmap.createBitmap(upright, l, t, cw, ch)
-    val scaled = if (tw == cw && th == ch) cropped else Bitmap.createScaledBitmap(cropped, tw, th, true)
-    listOf(upright, cropped).filter { it !== scaled }.distinct().forEach { it.recycle() }
     try {
         for (quality in listOf(85, 75, 65, 55)) {
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            poster.compress(Bitmap.CompressFormat.JPEG, quality, out)
             if (out.size() <= POSTER_MAX_BYTES) return out.toByteArray()
         }
         null
     } finally {
-        scaled.recycle()
+        poster.recycle()
     }
 }.getOrNull()
+
+/**
+ * One createBitmap: the [w]×[h] crop of [source] at ([x], [y]) scaled to the plan's size and turned upright. Recycles
+ * [source] (unless createBitmap handed it back unchanged).
+ */
+private fun renderPoster(source: Bitmap, x: Int, y: Int, w: Int, h: Int, rotation: Int, plan: PosterPlan): Bitmap {
+    val uprightW = if (rotation % 180 == 0) w else h
+    val scale = plan.outW.toFloat() / uprightW
+    val matrix = Matrix().apply {
+        postScale(scale, scale)
+        if (rotation != 0) postRotate(rotation.toFloat())
+    }
+    val out = Bitmap.createBitmap(source, x, y, w, h, matrix, true)
+    if (out !== source) source.recycle()
+    return out
+}

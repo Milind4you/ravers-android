@@ -12,6 +12,7 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.storage.storage
 import io.ktor.http.ContentType
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -84,12 +85,17 @@ class PartyEditorService(private val expectedUserID: String? = null) : PartyEdit
     override suspend fun list(): WalletResult<PartyAdminList> = walletRpcResult(TAG) {
         val (client, _) = verifiedClient(expectedUserID)
         val rows = decodePartyRows(client.postgrest.from("parties").select().data)
-        val remaining = runCatching {
+        // Seats left are optional (the list still shows without them), but a cancelled scope is never swallowed.
+        val remaining = try {
             PartyJson.decodeFromString(
                 MapSerializer(String.serializer(), MapSerializer(String.serializer(), Int.serializer())),
                 client.postgrest.rpc("party_pass_remaining").data,
             )
-        }.getOrDefault(emptyMap())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyMap()
+        }
         PartyAdminList(rows, remaining)
     }
 

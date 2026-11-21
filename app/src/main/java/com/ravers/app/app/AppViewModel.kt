@@ -19,6 +19,7 @@ import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
 import com.ravers.app.features.organizer.OrganizerStore
 import com.ravers.app.features.organizer.PartyAdminListStore
+import com.ravers.app.features.organizer.PartyEditorStores
 import com.ravers.app.services.PartyEditing
 import com.ravers.app.services.PartyEditorService
 import com.ravers.app.features.till.TillStore
@@ -121,6 +122,12 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     private val partyListLazy = lazy { PartyAdminListStore(partyEditing) }
     /** Every party, drafts included, for the super admin's Organizer list and editor. */
     val partyList: PartyAdminListStore by partyListLazy
+    /** Open party editors' stores, kept across rotation and the photo picker; dropped once their route is popped. */
+    val partyEditors = PartyEditorStores()
+
+    /** The editor keys of every Route.PartyEditor still on a tab's stack. */
+    fun openPartyEditorKeys(): Set<String> =
+        navigators.values.flatMap { it.stack }.filterIsInstance<Route.PartyEditor>().map { PartyEditorStores.keyFor(it.id) }.toSet()
 
     var selectedTab by mutableStateOf(AppTab.Home)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
@@ -152,6 +159,7 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
         if (walletLazy.isInitialized()) wallet.signedOut()
         if (organizerLazy.isInitialized()) organizer.signedOut()
         if (partyListLazy.isInitialized()) partyList.signedOut()
+        partyEditors.clear()
         scope.cancel()
     }
 }
