@@ -27,6 +27,12 @@ export const CODES = [
   "NOT_ADMIN",
   "PARTY_CLOSED",
   "INSUFFICIENT_FUNDS",
+  // Cashfree payments (202611220012 / 202611220013)
+  "PRICE_MISMATCH",
+  "TOKEN_LOADS_OFF",
+  "PHONE_REQUIRED",
+  "PARTY_UNAVAILABLE",
+  "SOLD_OUT",
   "INTERNAL",
 ] as const;
 
@@ -96,6 +102,11 @@ const MESSAGES: Record<Code, string> = {
   NOT_ADMIN: "Only RAVERS.IN admins can receive tokens.",
   PARTY_CLOSED: "This party is closed for payments.",
   INSUFFICIENT_FUNDS: "Not enough Rave Tokens",
+  PRICE_MISMATCH: "The price has changed. Please check your order again.",
+  TOKEN_LOADS_OFF: "Loading Rave Tokens isn't available right now",
+  PHONE_REQUIRED: "Add your phone number to pay",
+  PARTY_UNAVAILABLE: "This party isn't taking bookings",
+  SOLD_OUT: "This pass is sold out",
   INTERNAL: "Something went wrong",
 };
 

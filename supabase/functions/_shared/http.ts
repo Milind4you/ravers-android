@@ -26,6 +26,8 @@ export interface Deps {
   env: Env;
   /** Current time in milliseconds since the Unix epoch. */
   now(): number;
+  /** fetch for outbound gateway calls (tests inject a mock); the global fetch when absent. */
+  fetch?: typeof fetch;
 }
 
 export const MAX_BODY_BYTES = 8 * 1024;

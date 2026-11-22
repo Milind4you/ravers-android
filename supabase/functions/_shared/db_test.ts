@@ -9,6 +9,8 @@ const MIGRATIONS = [
   "202611170002_universal_tokens_functions.sql",
   "202611170005_admin_receive_test_tokens.sql",
   "202611170007_organizer_roles.sql",
+  "202611220012_gateway_orders.sql",
+  "202611220013_gateway_checkout.sql",
 ].map((f) => new URL(`../../migrations/${f}`, import.meta.url));
 
 Deno.test("db: RPC_SIGNATURES match public.wallet_svc_* in the migration exactly (names, order, types)", async () => {
@@ -34,6 +36,10 @@ Deno.test("db: RPC_SIGNATURES match public.wallet_svc_* in the migration exactly
 Deno.test("db: checkRpcArgs enforces names and value types", () => {
   checkRpcArgs("redeem", { p_till: "t", p_user: "u", p_kid: 1, p_ctr: 0, p_wid: "w", p_eid: 1, p_amount: 5, p_order_id: "o", p_signed_ts: 1 });
   checkRpcArgs("open_events", {});
+  checkRpcArgs("gateway_amount_alert", { p_gateway_order_id: "o", p_payment_id: "p", p_paid_amount: 499.5 });
+  checkRpcArgs("open_gateway_order", {
+    p_user: "u", p_kind: "order", p_ref: "r", p_amount: 1, p_gateway: "g", p_gateway_order_id: "o", p_expires_at: "2026-11-22T10:00:00.000Z",
+  });
   checkRpcArgs("reverse_payment", { p_till: "t", p_user: "u", p_payment: "p", p_pin: "1", p_reason: null });
   const bad: [string, Record<string, unknown>][] = [
     ["nope", {}],
@@ -45,6 +51,10 @@ Deno.test("db: checkRpcArgs enforces names and value types", () => {
     ["key_for_verify", { p_kid: 1.5 }],
     ["register_key", { p_user: "u", p_public_key: "0400", p_platform: "android" }],
     ["close_event", { p_user: "u", p_eid: 1, p_force: "true" }],
+    ["gateway_amount_alert", { p_gateway_order_id: "o", p_payment_id: "p", p_paid_amount: "1.5" }],
+    ["gateway_amount_alert", { p_gateway_order_id: "o", p_payment_id: "p", p_paid_amount: Number.NaN }],
+    ["open_gateway_order", { p_user: "u", p_kind: "order", p_ref: "r", p_amount: 1, p_gateway: "g", p_gateway_order_id: "o", p_expires_at: "soon" }],
+    ["open_gateway_order", { p_user: "u", p_kind: "order", p_ref: "r", p_amount: 1, p_gateway: "g", p_gateway_order_id: "o", p_expires_at: 5 }],
   ];
   for (const [n, a] of bad) {
     let threw = false;

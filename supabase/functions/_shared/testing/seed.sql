@@ -10,7 +10,7 @@ insert into auth.users (id, email, email_confirmed_at) values
 insert into wallet.admins (user_id) values ('0e000000-0000-4000-8000-0000000000d1');
 insert into auth.users (id, email, email_confirmed_at)
 select ('0e000000-0000-4000-8000-0000000001' || lpad(i::text, 2, '0'))::uuid, 'payer' || i || '@edge.test', now()
-  from generate_series(1, 14) i;
+  from generate_series(1, 15) i;
 
 insert into wallet.events (event_ref, name, starts_at, ends_at)
 values ('evt-edge-live', 'EDGE LIVE', now() - interval '1 hour', now() + interval '6 hours');

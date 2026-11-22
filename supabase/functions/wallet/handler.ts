@@ -3,10 +3,21 @@
 //   POST /wallet/keys                   {public_key, platform, ts, pop_sig}
 //   GET  /wallet
 //   GET  /wallet/events
-//   POST /wallet/topups                 {eid, amount}
+//   GET  /wallet/config                 {gateway_mode, token_loads_enabled}        (no wallet flag needed)
+//   POST /wallet/topups                 {amount, phone?} -> {topup_id, gateway, gateway_order_id, checkout}
 //   POST /wallet/topups/{id}/complete   dummy gateway only
+//   POST /checkout/orders/{id}/pay      {phone?} -> {gateway_order_id, gateway, amount, checkout}  (no wallet flag)
+//   POST /checkout/tickets/{id}/pay     {phone?} -> {gateway_order_id, gateway, amount, checkout}  (no wallet flag)
+//   POST /checkout/{gateway_order_id}/confirm -> {status: paid | pending | failed, outcome?, balance?, code?}
 //   POST /wallet/admin/receive          {qr, amount, order_id, eid}  admin or party admin -> 200 APPROVED / DECLINED
 //   GET  /wallet/admin/receipts         admin or party admin: own receipts, newest 50
+//
+// Payments (docs/superpowers/specs/2026-11-21-cashfree-payments-design.md): every gateway order is opened in
+// SQL first (open_gateway_order: owner, pending, catalog price, party gate; an open row is reused), then
+// created at the gateway with the server's amount. A gateway creation failure marks our row failed (502), so
+// the next try makes a new one. A reused row gets its checkout data from the gateway again (resumeOrder).
+// Money is only credited from a gateway-side status (confirm) or a signed webhook, via credit_gateway_order.
+// The checkout routes are not behind the wallet flag: store orders and party passes are for everyone.
 //
 // Admin routes answer 403 NOT_ADMIN unless flags_for(user).is_admin or .party_admin; SQL re-checks. Logs carry only
 // receipt_id / kid / ctr / code, never the QR string.
@@ -14,12 +25,21 @@
 import { b64decode, requirePop, requirePublicKey, requireUser, requireWalletEnabled } from "../_shared/auth.ts";
 import { byteaArg, PG_INT4_MAX } from "../_shared/db.ts";
 import { APPROVED_MESSAGE, type Code, HttpError, isCode, messageFor, REPLAY_MESSAGE } from "../_shared/errors.ts";
-import { gatewayFromEnv, type GatewayAdapter } from "../_shared/gateway.ts";
+import { GatewayOrderNotFoundError, ORDER_EXPIRY_MS } from "../_shared/cashfree.ts";
+import {
+  type GatewayAdapter,
+  type GatewayCustomer,
+  gatewayFromEnv,
+  gatewayModeFromEnv,
+  type GatewayOrder,
+} from "../_shared/gateway.ts";
+import { creditGatewayPayment } from "../_shared/gateway_credit.ts";
 import {
   type AuthUser,
   type Deps,
   expectOk,
   guard,
+  isIntInRange,
   json,
   log,
   matchRoute,
@@ -52,9 +72,174 @@ interface Ctx {
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function requireGateway(deps: Deps): GatewayAdapter {
-  const gw = gatewayFromEnv(deps.env);
-  if (!gw) throw new HttpError("INTERNAL", "Top-ups are not available right now", 503);
+  const gw = gatewayFromEnv(deps.env, { fetch: deps.fetch, now: () => deps.now() });
+  if (!gw) throw new HttpError("INTERNAL", "Payments are not available right now", 503);
   return gw;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Payments
+
+const GATEWAY_ORDER_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const EMAIL_RE = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,63}$/;
+
+/** A gateway call failed or answered badly: 502, logged without any request data. */
+function gatewayDown(route: string, e: unknown): HttpError {
+  log("error", "gateway_call_failed", { route, error: e instanceof Error ? e.name : "non-error thrown" });
+  return new HttpError("INTERNAL", "The payment gateway is not responding. Try again.", 502);
+}
+
+/** 10 digits after stripping spaces, dashes, brackets and an optional +91 or 0 prefix; else null. */
+export function normalisePhone(raw: string): string | null {
+  let d = raw.replace(/[\s()-]/g, "");
+  if (d.startsWith("+91")) d = d.slice(3);
+  else if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  return /^[0-9]{10}$/.test(d) ? d : null;
+}
+
+/** Whether token loads are allowed: always outside cashfree_production; there, app_config token_loads_enabled. */
+async function tokenLoadsEnabled(deps: Deps): Promise<boolean> {
+  const mode = gatewayModeFromEnv(deps.env);
+  if (mode === null) return false;
+  if (mode !== "cashfree_production") return true;
+  const cfg = expectOk("payment_config", await deps.db.rpc("payment_config", {}));
+  return cfg.token_loads_enabled === true;
+}
+
+/**
+ * The gateway customer. A `phone` in the body is normalised (400 when it isn't a phone number) and saved
+ * to the profile; else the profile's phone; else 409 PHONE_REQUIRED. The dummy gateway needs no phone.
+ */
+async function checkoutCustomer(deps: Deps, user: AuthUser, gw: GatewayAdapter, b: Record<string, unknown>): Promise<GatewayCustomer> {
+  let given: string | null = null;
+  if (b.phone !== undefined && b.phone !== null) {
+    if (typeof b.phone !== "string" || b.phone.length > 32) throw new HttpError("BAD_REQUEST", "Invalid phone number");
+    given = normalisePhone(b.phone);
+    if (given === null) throw new HttpError("BAD_REQUEST", "Invalid phone number");
+  }
+  if (gw.name === "dummy") return { id: user.id, phone: given ?? "" };
+  const c = expectOk("checkout_customer", await deps.db.rpc("checkout_customer", { p_user: user.id, p_phone: given }));
+  const phone = typeof c.phone === "string" ? normalisePhone(c.phone) : null;
+  if (phone === null) throw new HttpError("PHONE_REQUIRED");
+  const customer: GatewayCustomer = { id: user.id, phone };
+  if (typeof c.email === "string" && EMAIL_RE.test(c.email)) customer.email = c.email;
+  return customer;
+}
+
+async function failGatewayOrder(deps: Deps, gatewayOrderId: string): Promise<void> {
+  try {
+    await deps.db.rpc("fail_gateway_order", { p_gateway_order_id: gatewayOrderId });
+  } catch (e) {
+    // The row then simply expires (expire_gateway_orders); never hide the original failure.
+    log("error", "fail_gateway_order_failed", { gateway_order_id: gatewayOrderId, error: e instanceof Error ? e.name : "?" });
+  }
+}
+
+/**
+ * Opens (or reuses) the gateway order for a ref and returns its checkout data. `firstRef` is the gateway
+ * reference to use for a new order (a top-up's, fixed by create_topup); otherwise a fresh uuid. A reused
+ * order the gateway reports expired / for another amount is marked failed and replaced once; one the
+ * gateway reports paid is confirmed (credited) and answered 409 ORDER_ALREADY_PAID.
+ */
+async function openCheckout(
+  deps: Deps,
+  user: AuthUser,
+  gw: GatewayAdapter,
+  kind: "topup" | "order" | "ticket",
+  refId: string,
+  amount: number,
+  customer: GatewayCustomer,
+  firstRef?: string,
+): Promise<{ gatewayOrderId: string; order: GatewayOrder }> {
+  const route = `pay ${kind}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const gwRef = attempt === 0 && firstRef ? firstRef : crypto.randomUUID();
+    const opened = expectOk(
+      "open_gateway_order",
+      await deps.db.rpc("open_gateway_order", {
+        p_user: user.id,
+        p_kind: kind,
+        p_ref: refId,
+        p_amount: amount,
+        p_gateway: gw.name,
+        p_gateway_order_id: gw.orderIdFor(gwRef),
+        p_expires_at: new Date(deps.now() + ORDER_EXPIRY_MS).toISOString(),
+      }),
+    );
+    const gatewayOrderId = String(opened.gateway_order_id);
+    if (opened.reused !== true) {
+      let order: GatewayOrder;
+      try {
+        order = await gw.createOrder(gwRef, amount, customer);
+      } catch (e) {
+        await failGatewayOrder(deps, gatewayOrderId);
+        throw gatewayDown(route, e);
+      }
+      log("info", "gateway_order_created", { kind, gateway_order_id: gatewayOrderId, amount });
+      return { gatewayOrderId, order };
+    }
+    let resumed;
+    try {
+      resumed = await gw.resumeOrder(gatewayOrderId, amount, customer);
+    } catch (e) {
+      throw gatewayDown(route, e);
+    }
+    if (resumed.state === "open") {
+      log("info", "gateway_order_reused", { kind, gateway_order_id: gatewayOrderId });
+      return { gatewayOrderId, order: resumed.order };
+    }
+    if (resumed.state === "paid") {
+      const st = expectOk("gateway_order_status", await deps.db.rpc("gateway_order_status", { p_gateway_order_id: gatewayOrderId }));
+      await confirmGatewayOrder(deps, gw, st);
+      throw new HttpError("ORDER_ALREADY_PAID");
+    }
+    await failGatewayOrder(deps, gatewayOrderId); // closed at the gateway: make a new one
+  }
+  throw gatewayDown(route, new Error("gateway order could not be replaced"));
+}
+
+/**
+ * The final word on a gateway order (gateway_order_status row): paid in our DB -> paid; else the gateway's
+ * own status. PAID with a payment id is credited through credit_gateway_order (once; a replay is paid too).
+ * PAID without a payment id, ACTIVE, or unknown at the gateway is pending; EXPIRED / TERMINATED is failed
+ * (the row is marked failed so the ref can be paid again).
+ */
+async function confirmGatewayOrder(deps: Deps, gw: GatewayAdapter, row: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const gatewayOrderId = String(row.gateway_order_id);
+  if (row.status === "paid") return { status: "paid", outcome: row.outcome, replay: true };
+  const open = row.status === "created";
+  // The dummy gateway has no order status (top-ups complete via /complete or the dummy webhook).
+  if (gw.name === "dummy" || row.gateway !== gw.name) return { status: open ? "pending" : "failed" };
+  let s;
+  try {
+    s = await gw.fetchOrder(gatewayOrderId);
+  } catch (e) {
+    if (e instanceof GatewayOrderNotFoundError) return { status: open ? "pending" : "failed" };
+    throw gatewayDown("confirm", e);
+  }
+  if (s.status === "PAID") {
+    if (!s.paymentId) return { status: "pending" };
+    const r = await creditGatewayPayment(deps.db, { orderId: gatewayOrderId, paymentId: s.paymentId, amount: s.amount, method: s.method });
+    if (!r.ok) return { status: "failed", code: r.code };
+    return { status: "paid", outcome: r.status, replay: r.replay, balance: r.balance };
+  }
+  if (s.status === "ACTIVE") return { status: "pending" };
+  if (open) await failGatewayOrder(deps, gatewayOrderId);
+  return { status: "failed" };
+}
+
+/** POST /checkout/{orders|tickets}/{id}/pay */
+async function payRef(ctx: Ctx, kind: "order" | "ticket", idParam: string): Promise<Response> {
+  const { deps, user } = ctx;
+  const gw = requireGateway(deps);
+  const refId = requireUuid(idParam, `${kind} id`);
+  const b = parseJsonObject(ctx.body, true);
+  const total = expectOk("gateway_ref_total", await deps.db.rpc("gateway_ref_total", { p_user: user.id, p_kind: kind, p_ref: refId }));
+  if (!isIntInRange(total.amount, 1, Number.MAX_SAFE_INTEGER)) throw new HttpError("BAD_REQUEST", "Nothing to pay");
+  const amount = total.amount;
+  const customer = await checkoutCustomer(deps, user, gw, b);
+  const { gatewayOrderId, order } = await openCheckout(deps, user, gw, kind, refId, amount, customer);
+  return ok({ gateway_order_id: gatewayOrderId, gateway: gw.name, amount, checkout: order.checkout });
 }
 
 function requireAdmin(ctx: Ctx): void {
@@ -207,21 +392,22 @@ const routes: Route<Ctx>[] = [
     const b = parseJsonObject(body);
     // Tokens are universal: a legacy `eid` in the body is ignored and never sent to SQL.
     const amount = requireInt(b.amount, "amount", 1, Number.MAX_SAFE_INTEGER);
-    const order = await gw.createOrder(crypto.randomUUID(), amount, {
-      id: user.id,
-      phone: "", // Task 3 supplies the real profile phone; the dummy gateway ignores it
-    });
+    if (!(await tokenLoadsEnabled(deps))) throw new HttpError("TOKEN_LOADS_OFF");
+    const customer = await checkoutCustomer(deps, user, gw, b);
+    const ref = crypto.randomUUID();
     const r = expectOk(
       "create_topup",
       await deps.db.rpc("create_topup", {
         p_user: user.id,
         p_amount: amount,
-        p_gateway: order.gateway,
-        p_gateway_order_id: order.orderId,
+        p_gateway: gw.name,
+        p_gateway_order_id: gw.orderIdFor(ref),
       }),
     );
-    log("info", "topup_created", { topup_id: String(r.topup_id), amount });
-    return ok({ topup_id: r.topup_id, gateway: order.gateway, checkout: order.checkout });
+    const topupId = requireUuid(r.topup_id, "topup id");
+    const { gatewayOrderId, order } = await openCheckout(deps, user, gw, "topup", topupId, amount, customer, ref);
+    log("info", "topup_created", { topup_id: topupId, amount });
+    return ok({ topup_id: r.topup_id, gateway: gw.name, gateway_order_id: gatewayOrderId, checkout: order.checkout });
   }),
 
   route("POST", "/wallet/topups/:id/complete", async ({ deps, user, body }, params) => {
@@ -232,16 +418,34 @@ const routes: Route<Ctx>[] = [
     const owner = expectOk("topup_owner", await deps.db.rpc("topup_owner", { p_topup: topupId }));
     // Someone else's top-up reads as missing, so ids can't be probed.
     if (typeof owner.user_id !== "string" || owner.user_id.toLowerCase() !== user.id) throw new HttpError("NOT_FOUND");
-    const r = expectOk(
-      "credit_topup",
-      await deps.db.rpc("credit_topup", {
-        p_gateway_order_id: owner.gateway_order_id as string,
-        p_gateway_payment_id: `dummy_pay_${topupId}`,
-        p_amount: owner.amount as number,
-      }),
-    );
-    log("info", "topup_completed", { topup_id: topupId, status: String(r.status) });
-    return ok({ status: r.status, balance: r.balance });
+    const paymentId = `dummy_pay_${topupId}`;
+    const g = await deps.db.rpc("credit_gateway_order", {
+      p_gateway_order_id: owner.gateway_order_id as string,
+      p_payment_id: paymentId,
+      p_amount: owner.amount as number,
+      p_method: null,
+    });
+    let status: unknown;
+    let balance: unknown;
+    if ((g as { code?: unknown } | null)?.code === "NOT_FOUND") {
+      // A top-up made before gateway orders existed: credit it directly, as before.
+      const r = expectOk(
+        "credit_topup",
+        await deps.db.rpc("credit_topup", {
+          p_gateway_order_id: owner.gateway_order_id as string,
+          p_gateway_payment_id: paymentId,
+          p_amount: owner.amount as number,
+        }),
+      );
+      status = r.status;
+      balance = r.balance;
+    } else {
+      const r = expectOk("credit_gateway_order", g);
+      status = r.replay === true ? "already_credited" : "credited";
+      balance = r.balance;
+    }
+    log("info", "topup_completed", { topup_id: topupId, status: String(status) });
+    return ok({ status, balance });
   }),
 
   route("POST", "/wallet/admin/receive", (ctx) => adminReceive(ctx)),
@@ -253,12 +457,34 @@ const routes: Route<Ctx>[] = [
   }),
 ];
 
+/** Signed-in user only, no wallet flag: payments for store orders and party passes are for everyone. */
+const ungatedRoutes: Route<Ctx>[] = [
+  route("GET", "/wallet/config", async ({ deps }) => {
+    return ok({ gateway_mode: gatewayModeFromEnv(deps.env), token_loads_enabled: await tokenLoadsEnabled(deps) });
+  }),
+  route("POST", "/checkout/orders/:id/pay", (ctx, params) => payRef(ctx, "order", params.id)),
+  route("POST", "/checkout/tickets/:id/pay", (ctx, params) => payRef(ctx, "ticket", params.id)),
+  route("POST", "/checkout/:gid/confirm", async ({ deps, user, body }, params) => {
+    const gw = requireGateway(deps);
+    parseJsonObject(body, true);
+    if (!GATEWAY_ORDER_ID_RE.test(params.gid)) throw new HttpError("BAD_REQUEST", "Invalid gateway order id");
+    const row = expectOk("gateway_order_status", await deps.db.rpc("gateway_order_status", { p_gateway_order_id: params.gid }));
+    // Someone else's gateway order reads as missing.
+    if (typeof row.user_id !== "string" || row.user_id.toLowerCase() !== user.id) throw new HttpError("NOT_FOUND");
+    const r = await confirmGatewayOrder(deps, gw, row);
+    log("info", "gateway_order_confirmed", { gateway_order_id: params.gid, status: String(r.status) });
+    return ok(r);
+  }),
+];
+const UNGATED = new Set(ungatedRoutes);
+
 export function handle(req: Request, deps: Deps): Promise<Response> {
   const path = routePath(req.url, FUNCTION_NAME);
   return guard(`${FUNCTION_NAME} ${req.method} ${path}`, async () => {
-    const { route: r, params } = matchRoute(routes, req.method, path);
+    const { route: r, params } = matchRoute([...ungatedRoutes, ...routes], req.method, path);
     const body = await readBody(req);
     const user = await requireUser(req, deps);
+    if (UNGATED.has(r)) return await r.run({ req, deps, user, body, isAdmin: false, partyAdmin: false }, params);
     const flags = await requireWalletEnabled(deps, user.id);
     return await r.run({ req, deps, user, body, isAdmin: flags.is_admin === true, partyAdmin: flags.party_admin === true }, params);
   });

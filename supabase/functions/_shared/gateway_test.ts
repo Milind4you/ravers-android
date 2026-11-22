@@ -57,3 +57,23 @@ Deno.test("gateway: dummy createOrder / verifyWebhook / parseWebhook", async () 
     assert(e instanceof GatewayPayloadError, JSON.stringify(b));
   }
 });
+
+Deno.test("gateway: dummy orderIdFor / resumeOrder / parseWebhook method", async () => {
+  const g = new DummyGateway("s");
+  const o = await g.createOrder("ref-1", 10, { id: "u", phone: "" });
+  assertEquals(o.orderId, g.orderIdFor("ref-1"));
+  assertEquals(await g.resumeOrder(o.orderId, 10, { id: "u", phone: "" }), {
+    state: "open",
+    order: { gateway: "dummy", orderId: o.orderId, checkout: { type: "dummy", order_id: o.orderId } },
+  });
+  const evt = { event: "payment.captured", order_id: "dummy_order_x", payment_id: "p1", amount: 5 };
+  assertEquals(g.parseWebhook(evt), { event: "payment.captured", orderId: "dummy_order_x", paymentId: "p1", amount: 5 });
+  assertEquals(g.parseWebhook({ ...evt, method: "card" }), { event: "payment.captured", orderId: "dummy_order_x", paymentId: "p1", amount: 5, method: "card" });
+  let threw = false;
+  try {
+    g.parseWebhook({ ...evt, method: "cash" });
+  } catch (e) {
+    threw = e instanceof GatewayPayloadError;
+  }
+  assert(threw, "unknown method");
+});

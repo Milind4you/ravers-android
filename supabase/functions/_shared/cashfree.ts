@@ -15,6 +15,7 @@ import {
   type GatewayOrderStatus,
   type ParsedWebhook,
   type PaymentMethod,
+  type ResumedOrder,
   timingSafeEqual,
 } from "./gateway.ts";
 
@@ -111,15 +112,16 @@ export class CashfreeGateway implements GatewayAdapter {
     };
   }
 
-  private async call(method: "GET" | "POST", path: string, body?: unknown): Promise<unknown> {
+  /** `orderId` set: a 404 means Cashfree does not know that order (GatewayOrderNotFoundError). */
+  private async call(method: "GET" | "POST", path: string, body?: unknown, orderId?: string): Promise<unknown> {
     const res = await this.fetchFn(`${this.base}${path}`, {
       method,
       headers: this.headers(),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (res.status === 404) {
+    if (res.status === 404 && orderId !== undefined) {
       await res.body?.cancel();
-      throw new GatewayOrderNotFoundError(path);
+      throw new GatewayOrderNotFoundError(orderId);
     }
     if (!res.ok) {
       await res.body?.cancel(); // never log or surface the body: it may echo request data
@@ -130,6 +132,11 @@ export class CashfreeGateway implements GatewayAdapter {
     } catch {
       throw new GatewayRequestError("cashfree returned a non-JSON body", res.status);
     }
+  }
+
+  /** Our reference is the Cashfree order_id. */
+  orderIdFor(ref: string): string {
+    return ref;
   }
 
   /** `ref` becomes the Cashfree order_id (<= 45 chars, letters, digits, _ and -). */
@@ -187,6 +194,7 @@ export class CashfreeGateway implements GatewayAdapter {
     const payment = asRecord(data?.payment);
     if (!order || !payment) throw new GatewayPayloadError("data missing");
     if (payment.payment_status !== "SUCCESS") return { event: "ignored" };
+    if (order.order_currency !== "INR") throw new GatewayPayloadError("order_currency must be INR");
     if (typeof order.order_id !== "string" || !ORDER_ID_RE.test(order.order_id)) throw new GatewayPayloadError("bad order_id");
     const pid = typeof payment.cf_payment_id === "number" && Number.isSafeInteger(payment.cf_payment_id) ? String(payment.cf_payment_id) : payment.cf_payment_id;
     if (typeof pid !== "string" || !PAYMENT_ID_RE.test(pid)) throw new GatewayPayloadError("bad cf_payment_id");
@@ -202,25 +210,35 @@ export class CashfreeGateway implements GatewayAdapter {
     };
   }
 
+  /** GET /orders/{id} (404 -> GatewayOrderNotFoundError); the order must be in INR. */
+  private async getOrder(orderId: string): Promise<Record<string, unknown>> {
+    if (!ORDER_ID_RE.test(orderId)) throw new RangeError("bad order id");
+    const o = asRecord(await this.call("GET", `/orders/${encodeURIComponent(orderId)}`, undefined, orderId));
+    if (!o || typeof o.order_amount !== "number" || !Number.isFinite(o.order_amount)) {
+      throw new GatewayRequestError("get order: bad order_amount");
+    }
+    if (o.order_currency !== undefined && o.order_currency !== "INR") throw new GatewayRequestError("get order: not INR");
+    return o;
+  }
+
   /**
    * Server-side status check. Throws GatewayOrderNotFoundError on 404 (the order was never created
-   * at Cashfree; callers may POST it again with the same order_id).
+   * at Cashfree; callers may POST it again with the same order_id). PAID without a successful
+   * payment in /payments has no paymentId: callers must not credit it.
    */
   async fetchOrder(orderId: string): Promise<GatewayOrderStatus> {
-    if (!ORDER_ID_RE.test(orderId)) throw new RangeError("bad order id");
-    const enc = encodeURIComponent(orderId);
-    const o = asRecord(await this.call("GET", `/orders/${enc}`));
-    const amount = o?.order_amount;
-    if (typeof amount !== "number" || !Number.isFinite(amount)) throw new GatewayRequestError("get order: bad order_amount");
-    const s = o?.order_status;
+    const o = await this.getOrder(orderId);
+    const amount = o.order_amount as number;
+    const s = o.order_status;
     if (s === "PAID") {
-      const list = await this.call("GET", `/orders/${enc}/payments`);
+      // A 404 here is a request error, not "order not found": the order itself exists.
+      const list = await this.call("GET", `/orders/${encodeURIComponent(orderId)}/payments`);
       const ok = Array.isArray(list) ? list.map(asRecord).find((p) => p?.payment_status === "SUCCESS") : undefined;
       const pid = ok?.cf_payment_id;
       return {
         status: "PAID",
         amount,
-        paymentId: typeof pid === "number" ? String(pid) : typeof pid === "string" ? pid : undefined,
+        paymentId: typeof pid === "number" ? String(pid) : typeof pid === "string" && pid !== "" ? pid : undefined,
         method: ok ? methodFromPaymentGroup(ok.payment_group) : undefined,
       };
     }
@@ -228,5 +246,31 @@ export class CashfreeGateway implements GatewayAdapter {
     if (s === "EXPIRED") return { status: "EXPIRED", amount };
     // TERMINATED, TERMINATION_REQUESTED and anything unknown can no longer be paid.
     return { status: "TERMINATED", amount };
+  }
+
+  /**
+   * An order opened earlier: ACTIVE for the same amount -> its payment_session_id; unknown at Cashfree
+   * (creation failed) -> POST /orders again with the same order_id; PAID -> paid; anything else -> closed.
+   */
+  async resumeOrder(orderId: string, amount: number, customer: GatewayCustomer): Promise<ResumedOrder> {
+    let o: Record<string, unknown>;
+    try {
+      o = await this.getOrder(orderId);
+    } catch (e) {
+      if (e instanceof GatewayOrderNotFoundError) return { state: "open", order: await this.createOrder(orderId, amount, customer) };
+      throw e;
+    }
+    if (o.order_status === "PAID") return { state: "paid" };
+    if (o.order_status !== "ACTIVE" || o.order_amount !== amount) return { state: "closed" };
+    const sessionId = o.payment_session_id;
+    if (typeof sessionId !== "string" || sessionId === "") throw new GatewayRequestError("get order: no payment_session_id");
+    return {
+      state: "open",
+      order: {
+        gateway: this.name,
+        orderId,
+        checkout: { type: "cashfree", payment_session_id: sessionId, order_id: orderId, environment: this.cfg.environment },
+      },
+    };
   }
 }

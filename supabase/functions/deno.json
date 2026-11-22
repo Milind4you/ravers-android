@@ -4,7 +4,7 @@
     "check": "deno check _shared/*.ts _shared/testing/*.ts wallet/*.ts till/*.ts gateway-webhook/*.ts",
     "test:unit": "deno test --allow-read _shared/qr_test.ts _shared/http_test.ts _shared/auth_test.ts _shared/gateway_test.ts _shared/cashfree_test.ts _shared/till_sig_test.ts _shared/db_test.ts wallet/handler_test.ts till/handler_test.ts gateway-webhook/handler_test.ts",
     "test:integration": "deno test --allow-read --allow-env --allow-run _shared/testing/integration.itest.ts",
-    "lint": "deno lint _shared/auth.ts _shared/db.ts _shared/cashfree.ts _shared/errors.ts _shared/gateway.ts _shared/http.ts _shared/qr_window.ts _shared/till_sig.ts _shared/auth_test.ts _shared/db_test.ts _shared/cashfree_test.ts _shared/gateway_test.ts _shared/http_test.ts _shared/till_sig_test.ts _shared/testing wallet till gateway-webhook"
+    "lint": "deno lint _shared/auth.ts _shared/db.ts _shared/cashfree.ts _shared/errors.ts _shared/gateway.ts _shared/gateway_credit.ts _shared/http.ts _shared/qr_window.ts _shared/till_sig.ts _shared/auth_test.ts _shared/db_test.ts _shared/cashfree_test.ts _shared/gateway_test.ts _shared/http_test.ts _shared/till_sig_test.ts _shared/testing wallet till gateway-webhook"
   },
   "lint": {
     "rules": {

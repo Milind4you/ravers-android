@@ -216,3 +216,71 @@ Deno.test("cashfree: gatewayFromEnv picks sandbox / production and needs credent
     assertEquals(gatewayFromEnv({ ...base, GATEWAY_MODE: "cashfree_sandbox", [missing]: "" }), null, missing);
   }
 });
+
+Deno.test("cashfree: only the order GET maps 404 to not-found; a 404 on /payments is a request error", async () => {
+  const { g } = gw("SANDBOX", [{ body: { order_id: "o", order_status: "PAID", order_amount: 5 } }, { status: 404 }]);
+  const e = await assertRejects(() => g.fetchOrder("o"));
+  assert(e instanceof GatewayRequestError && !(e instanceof GatewayOrderNotFoundError), e.name);
+  const post = gw("SANDBOX", [{ status: 404 }]);
+  const e2 = await assertRejects(() => post.g.createOrder("o", 5, { id: "u", phone: "9999999999" }));
+  assert(e2 instanceof GatewayRequestError, "a 404 on POST /orders is a request error");
+});
+
+Deno.test("cashfree: PAID with no successful payment has no payment id; a non-INR order is refused", async () => {
+  const { g } = gw("SANDBOX", [
+    { body: { order_status: "PAID", order_amount: 5 } },
+    { body: [{ cf_payment_id: 1, payment_status: "PENDING", payment_group: "upi" }] },
+    { body: { order_status: "ACTIVE", order_amount: 5, order_currency: "USD" } },
+  ]);
+  assertEquals(await g.fetchOrder("o"), { status: "PAID", amount: 5, paymentId: undefined, method: undefined });
+  assert((await assertRejects(() => g.fetchOrder("o"))) instanceof GatewayRequestError, "USD order");
+});
+
+Deno.test("cashfree: parseWebhook requires an INR order", () => {
+  const { g } = gw("SANDBOX");
+  for (const cur of ["USD", undefined, 1]) {
+    const b = successBody();
+    (b.data.order as Record<string, unknown>).order_currency = cur;
+    let e: unknown = null;
+    try {
+      g.parseWebhook(b);
+    } catch (x) {
+      e = x;
+    }
+    assert(e instanceof GatewayPayloadError, String(cur));
+  }
+});
+
+Deno.test("cashfree: orderIdFor is the reference itself", () => {
+  const { g } = gw("SANDBOX");
+  assertEquals(g.orderIdFor("0e000000-0000-4000-8000-000000000001"), "0e000000-0000-4000-8000-000000000001");
+});
+
+Deno.test("cashfree: resumeOrder recovers the session, re-creates a missing order, reports paid / closed", async () => {
+  const customer = { id: "u", phone: "9999999999" };
+  // ACTIVE: the stored order's payment_session_id
+  let m = gw("SANDBOX", [{ body: { order_id: "ord-9", order_status: "ACTIVE", order_amount: 500, order_currency: "INR", payment_session_id: "sess_9" } }]);
+  assertEquals(await m.g.resumeOrder("ord-9", 500, customer), {
+    state: "open",
+    order: { gateway: "cashfree", orderId: "ord-9", checkout: { type: "cashfree", payment_session_id: "sess_9", order_id: "ord-9", environment: "SANDBOX" } },
+  });
+  assertEquals(m.calls.map((c) => `${c.init.method} ${c.url}`), ["GET https://sandbox.cashfree.com/pg/orders/ord-9"]);
+  // 404: POST again with the same order_id
+  m = gw("PRODUCTION", [{ status: 404 }, { body: { order_id: "ord-9", payment_session_id: "sess_new" } }]);
+  const r = await m.g.resumeOrder("ord-9", 500, customer);
+  assertEquals(r.state === "open" ? r.order.checkout : null, { type: "cashfree", payment_session_id: "sess_new", order_id: "ord-9", environment: "PRODUCTION" });
+  assertEquals(m.calls.map((c) => `${c.init.method} ${c.url}`), ["GET https://api.cashfree.com/pg/orders/ord-9", "POST https://api.cashfree.com/pg/orders"]);
+  assertEquals(JSON.parse(m.calls[1].init.body as string).order_id, "ord-9");
+  // PAID / EXPIRED / TERMINATED
+  for (const [cf, state] of [["PAID", "paid"], ["EXPIRED", "closed"], ["TERMINATED", "closed"], ["TERMINATION_REQUESTED", "closed"]]) {
+    m = gw("SANDBOX", [{ body: { order_status: cf, order_amount: 500, payment_session_id: "s" } }]);
+    assertEquals(await m.g.resumeOrder("ord-9", 500, customer), { state } as never, cf);
+    assertEquals(m.calls.length, 1, cf);
+  }
+  // an ACTIVE order for another amount cannot be reused; ACTIVE without a session is an error
+  m = gw("SANDBOX", [{ body: { order_status: "ACTIVE", order_amount: 499, payment_session_id: "s" } }]);
+  assertEquals(await m.g.resumeOrder("ord-9", 500, customer), { state: "closed" });
+  m = gw("SANDBOX", [{ body: { order_status: "ACTIVE", order_amount: 500 } }, { status: 500 }]);
+  assert((await assertRejects(() => m.g.resumeOrder("ord-9", 500, customer))) instanceof GatewayRequestError);
+  assert((await assertRejects(() => m.g.resumeOrder("ord-9", 500, customer))) instanceof GatewayRequestError, "5xx");
+});

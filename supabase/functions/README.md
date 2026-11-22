@@ -4,9 +4,9 @@ Three Supabase Edge Functions (Deno 2) implement `docs/wallet/CONTRACT.md` secti
 
 | function | auth | routes |
 |---|---|---|
-| `wallet` | user JWT + wallet flag | `POST /wallet/keys`, `GET /wallet`, `GET /wallet/events`, `POST /wallet/topups`, `POST /wallet/topups/{id}/complete`; admin only (403 `NOT_ADMIN` otherwise): `POST /wallet/admin/receive`, `GET /wallet/admin/receipts` |
+| `wallet` | user JWT + wallet flag | `POST /wallet/keys`, `GET /wallet`, `GET /wallet/events`, `POST /wallet/topups`, `POST /wallet/topups/{id}/complete`; admin only (403 `NOT_ADMIN` otherwise): `POST /wallet/admin/receive`, `GET /wallet/admin/receipts`. User JWT only (no wallet flag): `GET /wallet/config`, `POST /checkout/orders/{id}/pay`, `POST /checkout/tickets/{id}/pay`, `POST /checkout/{gateway_order_id}/confirm` |
 | `till` | user JWT + wallet flag + till signature (not on register) | `POST /tills/register`, `GET /tills/sync`, `POST /payments/redeem`, `GET /tills/payments?limit=`, `POST /payments/{id}/refund`, `POST /wallets/{id}/freeze`, `POST /wallets/{id}/unfreeze`, `GET /events/{eid}/settlement`, `POST /events/{eid}/close` |
-| `gateway-webhook` | HMAC (`x-gateway-signature`), **no JWT** | `POST /` |
+| `gateway-webhook` | Cashfree `x-webhook-signature` (secret key) or dummy HMAC (`x-gateway-signature`), **no JWT** | `POST /` |
 
 Each `index.ts` only wires `Deno.serve` to `handle(req, deps)` in `handler.ts`, where
 `deps = { db: { rpc(name, args) }, auth: { userFromJwt(token) }, env, now() }` and `now()` is in milliseconds.
@@ -72,13 +72,28 @@ In production, `db.rpc(name, args)` calls `public.wallet_svc_<name>` through the
   - user_id is the lowercase UUID. ts must be within ±300 s; failures are 400.
   - `device_id` must match `^[A-Za-z0-9._:-]{1,128}$`.
   - Public keys must pass `isValidP256PublicKey`.
-- **Top-ups:**
-  - `POST /wallet/topups` makes a fresh UUID reference, calls `gateway.createOrder(ref, amount)` (order id `dummy_order_<ref>`), then `create_topup`.
-  - `complete` (dummy only) credits with `dummy_pay_<topup_id>`. Someone else's top-up reads as 404.
+- **Payments** (Cashfree, `docs/superpowers/specs/2026-11-21-cashfree-payments-design.md`):
+  - Every gateway order is opened in SQL first (`open_gateway_order`: owner, pending, catalog price, party gate), then
+    created at the gateway for the server's amount. A creation failure marks the row `failed` (502). A retry while
+    an order is open reuses it: `GET /orders/{id}` for a fresh `payment_session_id`, or `POST /orders` with the same
+    `order_id` when Cashfree does not know it.
+  - `POST /wallet/topups {amount, phone?}` → `create_topup` (min / max_topup) with `orderIdFor(ref)`, then the
+    gateway order. In `cashfree_production` it needs app_config `token_loads_enabled` (else 409 `TOKEN_LOADS_OFF`).
+  - `POST /checkout/{orders|tickets}/{id}/pay {phone?}` → `{gateway_order_id, gateway, amount, checkout}`. 404 for
+    someone else's row, 409 `PRICE_MISMATCH` / `SOLD_OUT` / `PARTY_UNAVAILABLE`, 409 `PHONE_REQUIRED` when neither
+    the body nor the profile has a phone. A given phone is normalised (+91 / 0 stripped, 10 digits) and saved.
+  - `POST /checkout/{gateway_order_id}/confirm` → `{status: paid | pending | failed, outcome?, balance?, code?}` from
+    Cashfree's order status; PAID with a payment id is credited through `credit_gateway_order` (a replay is paid).
+  - `GET /wallet/config` → `{gateway_mode, token_loads_enabled}` (the app hides the test-mode copy outside dummy).
+  - `complete` (dummy only) credits with `dummy_pay_<topup_id>` through `credit_gateway_order`. Someone else's
+    top-up reads as 404.
 - **Webhook:**
-  - The HMAC is checked over the raw bytes before parsing; a mismatch is 401.
-  - Events other than `payment.captured` get 200 `{status:'ignored'}`.
-  - Crediting is idempotent in SQL.
+  - The signature is checked over the raw bytes before parsing; a mismatch (or a Cashfree timestamp more than 5
+    minutes off) is 401. `GATEWAY_WEBHOOK_SECRET` is needed in dummy mode only.
+  - Events other than a successful payment get 200 `{status:'ignored'}`.
+  - Crediting is idempotent in SQL. Replays and final refusals (`AMOUNT_MISMATCH`, `NOT_FOUND`, ...) answer 200 so
+    the gateway stops retrying; only transient failures are 500. An amount that is not whole rupees is never
+    credited: it is alerted as `gateway_amount_mismatch`.
 
 ## Deploy
 

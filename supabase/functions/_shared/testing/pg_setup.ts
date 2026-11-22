@@ -20,6 +20,14 @@ export const SETUP_FILES = [
   "migrations/202611170003_token_checkout.sql",
   "migrations/202611170004_lot_expiry_cron.sql",
   "migrations/202611170005_admin_receive_test_tokens.sql",
+  "migrations/202611170006_ledger_check_definer.sql",
+  "migrations/202611170007_organizer_roles.sql",
+  "migrations/202611170008_organizer_overview_admin_flag.sql",
+  "migrations/202611210009_token_validity_1y.sql",
+  "migrations/202611210010_parties.sql",
+  "migrations/202611210011_party_capacity_cancel.sql",
+  "migrations/202611220012_gateway_orders.sql",
+  "migrations/202611220013_gateway_checkout.sql",
   "functions/_shared/testing/seed.sql",
 ];
 

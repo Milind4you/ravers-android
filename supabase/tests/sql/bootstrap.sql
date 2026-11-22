@@ -117,10 +117,13 @@ grant select on public.tickets to authenticated;
 grant all on public.tickets to service_role;
 
 -- public.profiles: minimal stub of the live app table (only the columns the wallet reads: id = the auth user,
--- display_name). organizer_overview (202611170007) reads the admins' display names from it.
+-- display_name, email, phone). organizer_overview (202611170007) reads the admins' display names from it;
+-- checkout_customer (202611220013) reads email / phone and saves the checkout phone.
 create table if not exists public.profiles (
     id           uuid primary key references auth.users (id) on delete cascade,
-    display_name text
+    display_name text,
+    email        text not null default '',
+    phone        text not null default ''
 );
 alter table public.profiles enable row level security;
 revoke all on public.profiles from public, anon, authenticated;

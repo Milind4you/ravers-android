@@ -19,6 +19,15 @@ const NOW = 1_800_000_000_000;
 function setup(handlers: Record<string, (a: Record<string, unknown>) => unknown> = {}, env: Record<string, string | undefined> = { GATEWAY_MODE: "dummy" }) {
   const db = new FakeDb({
     flags_for: () => ({ wallet_enabled: true, staff: [], is_admin: false }),
+    open_gateway_order: (a) => ({
+      ok: true,
+      id: "99999999-9999-4999-8999-999999999999",
+      reused: false,
+      gateway_order_id: a.p_gateway_order_id,
+      amount: a.p_amount,
+      expires_at: a.p_expires_at,
+    }),
+    fail_gateway_order: () => ({ ok: true, status: "failed" }),
     ...handlers,
   });
   const auth = new FakeAuth().add("tok-user", USER).add("tok-other", OTHER);
@@ -235,12 +244,12 @@ Deno.test("wallet: GET /wallet and /wallet/events pass the SQL result through", 
 // ---------------------------------------------------------------------------------------------
 // Top-ups
 
-Deno.test("wallet/topups: topup without eid creates universal topup", async () => {
+Deno.test("wallet/topups: topup without eid creates universal topup and opens its gateway order", async () => {
   const { call, db } = setup({ create_topup: () => ({ ok: true, topup_id: TOPUP }) });
   const r = await call("POST", "/wallet/topups", { body: { amount: 500 } });
   assertEquals(r.status, 200);
   const co = r.body.checkout as { type: string; order_id: string };
-  assertMatch(r.body, { ok: true, topup_id: TOPUP, gateway: "dummy" });
+  assertMatch(r.body, { ok: true, topup_id: TOPUP, gateway: "dummy", gateway_order_id: co.order_id });
   assertEquals(co.type, "dummy");
   assert(/^dummy_order_[0-9a-f-]{36}$/.test(co.order_id), co.order_id);
   assertEquals(db.called("create_topup")[0].args, {
@@ -249,6 +258,16 @@ Deno.test("wallet/topups: topup without eid creates universal topup", async () =
     p_gateway: "dummy",
     p_gateway_order_id: co.order_id,
   });
+  assertEquals(db.called("open_gateway_order")[0].args, {
+    p_user: USER,
+    p_kind: "topup",
+    p_ref: TOPUP,
+    p_amount: 500,
+    p_gateway: "dummy",
+    p_gateway_order_id: co.order_id,
+    p_expires_at: new Date(NOW + 30 * 60 * 1000).toISOString(),
+  });
+  assertEquals(db.called("checkout_customer").length, 0, "the dummy gateway needs no phone");
 });
 
 Deno.test("wallet/topups: topup with legacy eid still works (eid ignored, never sent to SQL)", async () => {
@@ -300,23 +319,41 @@ Deno.test("wallet/topups: SQL declines map (TOPUP_INVALID/EVENT_CLOSED 409, NOT_
   }
 });
 
-Deno.test("wallet/topups/{id}/complete: owner completes with dummy_pay_<id>", async () => {
+Deno.test("wallet/topups/{id}/complete: owner completes through credit_gateway_order with dummy_pay_<id>", async () => {
+  let n = 0;
   const { call, db } = setup({
     topup_owner: () => ({ ok: true, user_id: USER, gateway_order_id: "dummy_order_x", amount: 500, status: "created" }),
-    credit_topup: () => ({ ok: true, topup_id: TOPUP, status: "credited", balance: 500 }),
+    credit_gateway_order: () => ({ ok: true, replay: n++ > 0, id: "g", kind: "topup", ref_id: TOPUP, status: "paid", balance: 500 }),
   });
   let r = await call("POST", `/wallet/topups/${TOPUP}/complete`);
   assertEquals(r.status, 200);
   assertEquals(r.body, { status: "credited", balance: 500, ok: true });
   assertEquals(db.called("topup_owner")[0].args, { p_topup: TOPUP });
-  assertEquals(db.called("credit_topup")[0].args, {
+  assertEquals(db.called("credit_gateway_order")[0].args, {
     p_gateway_order_id: "dummy_order_x",
-    p_gateway_payment_id: `dummy_pay_${TOPUP}`,
+    p_payment_id: `dummy_pay_${TOPUP}`,
     p_amount: 500,
+    p_method: null,
   });
   r = await call("POST", `/wallet/topups/${TOPUP.toUpperCase()}/complete`, { body: {} });
   assertEquals(r.status, 200, "upper-case id is normalised");
+  assertEquals(r.body, { status: "already_credited", balance: 500, ok: true });
   assertEquals(db.called("topup_owner")[1].args, { p_topup: TOPUP });
+});
+
+Deno.test("wallet/topups/{id}/complete: a top-up without a gateway order (made before 0012) is credited directly", async () => {
+  const { call, db } = setup({
+    topup_owner: () => ({ ok: true, user_id: USER, gateway_order_id: "dummy_order_old", amount: 500, status: "created" }),
+    credit_gateway_order: () => ({ ok: false, code: "NOT_FOUND" }),
+    credit_topup: () => ({ ok: true, topup_id: TOPUP, status: "credited", balance: 500 }),
+  });
+  const r = await call("POST", `/wallet/topups/${TOPUP}/complete`);
+  assertEquals(r.body, { status: "credited", balance: 500, ok: true });
+  assertEquals(db.called("credit_topup")[0].args, {
+    p_gateway_order_id: "dummy_order_old",
+    p_gateway_payment_id: `dummy_pay_${TOPUP}`,
+    p_amount: 500,
+  });
 });
 
 Deno.test("wallet/topups/{id}/complete: not the owner / unknown / bad id", async () => {
@@ -325,7 +362,7 @@ Deno.test("wallet/topups/{id}/complete: not the owner / unknown / bad id", async
       a.p_topup === TOPUP
         ? { ok: true, user_id: OTHER, gateway_order_id: "o", amount: 500, status: "created" }
         : { ok: false, code: "NOT_FOUND" },
-    credit_topup: () => ({ ok: true, status: "credited", balance: 1 }),
+    credit_gateway_order: () => ({ ok: true, replay: false, status: "paid", balance: 1 }),
   });
   let r = await call("POST", `/wallet/topups/${TOPUP}/complete`);
   assertEquals(r.status, 404, "someone else's topup");
@@ -335,14 +372,14 @@ Deno.test("wallet/topups/{id}/complete: not the owner / unknown / bad id", async
   assertEquals(r.status, 400, "bad id");
   r = await call("POST", `/wallet/topups/${TOPUP}/complete`, { body: "{" });
   assertEquals(r.status, 400, "bad json");
-  assertEquals(db.called("credit_topup").length, 0);
+  assertEquals(db.called("credit_gateway_order").length, 0);
 });
 
-Deno.test("wallet/topups/{id}/complete: credit_topup declines map", async () => {
-  for (const [code, status] of [["TOPUP_INVALID", 409], ["NOT_FOUND", 404]] as const) {
+Deno.test("wallet/topups/{id}/complete: credit declines map", async () => {
+  for (const [code, status] of [["TOPUP_INVALID", 409], ["AMOUNT_MISMATCH", 409], ["BAD_REQUEST", 400]] as const) {
     const { call } = setup({
       topup_owner: () => ({ ok: true, user_id: USER, gateway_order_id: "o", amount: 500, status: "created" }),
-      credit_topup: () => ({ ok: false, code }),
+      credit_gateway_order: () => ({ ok: false, code }),
     });
     const r = await call("POST", `/wallet/topups/${TOPUP}/complete`);
     assertEquals(r.status, status);
@@ -559,4 +596,334 @@ Deno.test("wallet/admin/receive: a late retry of a committed receipt gets its or
   // a lookup failure falls back to the plain decline
   s = adminSetup({ admin_find_replay: () => ({ ok: false, code: "SOMETHING" }) });
   assertMatch((await s.call("POST", "/wallet/admin/receive", { body: await receiveBody({ ts: NOW_S - 600 }) })).body, { status: "DECLINED", code: "EXPIRED" });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Cashfree: POST /wallet/topups, POST /checkout/{orders|tickets}/{id}/pay, POST /checkout/{id}/confirm,
+// GET /wallet/config. Fake keys and a mocked fetch only.
+
+const CF_ENV = {
+  GATEWAY_MODE: "cashfree_sandbox",
+  CASHFREE_APP_ID: "fake_app_id",
+  CASHFREE_SECRET_KEY: "fake_secret_key",
+  SUPABASE_URL: "https://proj.example.test",
+};
+const CF_PROD = { ...CF_ENV, GATEWAY_MODE: "cashfree_production" };
+const CF = "https://sandbox.cashfree.com/pg";
+const ORDER = "66666666-6666-4666-8666-666666666666";
+const TICKET = "77777777-7777-4777-8777-777777777777";
+const GW_ORDER = "88888888-8888-4888-8888-888888888888";
+
+type Reply = { status?: number; body?: unknown };
+
+function cfSetup(handlers: Record<string, (a: Record<string, unknown>) => unknown> = {}, replies: Reply[] = [], env: Record<string, string> = CF_ENV) {
+  const t = setup({
+    gateway_ref_total: (a) => (a.p_user === USER ? { ok: true, amount: 4999 } : { ok: false, code: "NOT_FOUND" }),
+    checkout_customer: (a) => ({ ok: true, phone: a.p_phone ?? "+91 99999 00000", email: "me@ravers.test" }),
+    ...handlers,
+  }, env);
+  const fetched: { method: string; url: string; body: unknown }[] = [];
+  t.deps.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+    fetched.push({ method: init?.method ?? "GET", url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    const r = replies.shift() ?? { status: 500 };
+    return Promise.resolve(new Response(JSON.stringify(r.body ?? {}), { status: r.status ?? 200 }));
+  }) as typeof fetch;
+  return { ...t, fetched };
+}
+
+const created = (orderId: unknown, session = "session_1") => ({ body: { order_id: orderId, payment_session_id: session, order_status: "ACTIVE" } });
+
+Deno.test("checkout/pay: creates the Cashfree order for the server's amount and returns its checkout", async () => {
+  const { call, db, fetched } = cfSetup({}, [created("x")]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`, { body: {} });
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  const gid = r.body.gateway_order_id as string;
+  assert(/^[0-9a-f-]{36}$/.test(gid), gid);
+  assertEquals(r.body, {
+    gateway_order_id: gid,
+    gateway: "cashfree",
+    amount: 4999,
+    checkout: { type: "cashfree", payment_session_id: "session_1", order_id: "x", environment: "SANDBOX" },
+    ok: true,
+  });
+  assertEquals(db.called("gateway_ref_total")[0].args, { p_user: USER, p_kind: "order", p_ref: ORDER });
+  assertEquals(db.called("checkout_customer")[0].args, { p_user: USER, p_phone: null });
+  assertEquals(db.called("open_gateway_order")[0].args, {
+    p_user: USER,
+    p_kind: "order",
+    p_ref: ORDER,
+    p_amount: 4999,
+    p_gateway: "cashfree",
+    p_gateway_order_id: gid,
+    p_expires_at: new Date(NOW + 30 * 60 * 1000).toISOString(),
+  });
+  assertEquals(fetched.length, 1);
+  assertEquals(fetched[0].method, "POST");
+  assertEquals(fetched[0].url, `${CF}/orders`);
+  assertMatch(fetched[0].body, {
+    order_id: gid,
+    order_amount: 4999,
+    order_currency: "INR",
+    customer_details: { customer_id: USER, customer_phone: "9999900000", customer_email: "me@ravers.test" },
+  });
+});
+
+Deno.test("checkout/pay: tickets go through the same path with kind ticket", async () => {
+  const { call, db } = cfSetup({}, [created("t")]);
+  const r = await call("POST", `/checkout/tickets/${TICKET}/pay`);
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(db.called("gateway_ref_total")[0].args.p_kind, "ticket");
+  assertEquals(db.called("open_gateway_order")[0].args.p_kind, "ticket");
+});
+
+Deno.test("checkout/pay: another user's order (or a missing one) is 404, nothing opened or charged", async () => {
+  const { call, db, fetched } = cfSetup();
+  let r = await call("POST", `/checkout/orders/${ORDER}/pay`, { token: "tok-other" });
+  assertEquals(r.status, 404);
+  assertMatch(r.body, { ok: false, code: "NOT_FOUND" });
+  r = await call("POST", `/checkout/tickets/not-a-uuid/pay`);
+  assertEquals(r.status, 400);
+  assertEquals(db.called("open_gateway_order").length, 0);
+  assertEquals(db.called("checkout_customer").length, 0, "no phone saved for someone else's order");
+  assertEquals(fetched.length, 0);
+});
+
+Deno.test("checkout/pay: a total that differs from catalog_prices is PRICE_MISMATCH; party gate codes pass through", async () => {
+  for (const code of ["PRICE_MISMATCH", "SOLD_OUT", "PARTY_UNAVAILABLE"]) {
+    const { call, fetched } = cfSetup({ open_gateway_order: () => ({ ok: false, code }) });
+    const r = await call("POST", `/checkout/tickets/${TICKET}/pay`);
+    assertEquals(r.status, 409, code);
+    assertMatch(r.body, { ok: false, code });
+    assertEquals(fetched.length, 0, "no Cashfree order");
+  }
+});
+
+Deno.test("checkout/pay: no phone given and none in the profile -> PHONE_REQUIRED", async () => {
+  for (const phone of [null, "", "12345", "+1 415 555 0100"]) {
+    const { call, db, fetched } = cfSetup({ checkout_customer: () => ({ ok: true, phone, email: null }) });
+    const r = await call("POST", `/checkout/orders/${ORDER}/pay`, { body: {} });
+    assertEquals(r.status, 409, String(phone));
+    assertMatch(r.body, { ok: false, code: "PHONE_REQUIRED" });
+    assertEquals(db.called("open_gateway_order").length, 0);
+    assertEquals(fetched.length, 0);
+  }
+});
+
+Deno.test("checkout/pay: a given phone is normalised (+91 / 0 stripped) and saved; a bad one is 400", async () => {
+  for (const [given, want] of [["+91 98765-43210", "9876543210"], ["09876543210", "9876543210"], ["9876543210", "9876543210"]]) {
+    const { call, db } = cfSetup({}, [created("x")]);
+    const r = await call("POST", `/checkout/orders/${ORDER}/pay`, { body: { phone: given } });
+    assertEquals(r.status, 200, given);
+    assertEquals(db.called("checkout_customer")[0].args, { p_user: USER, p_phone: want });
+  }
+  for (const phone of ["98765", "abcdefghij", 9876543210, "+44 9876543210", "1".repeat(40)]) {
+    const { call, db } = cfSetup();
+    const r = await call("POST", `/checkout/orders/${ORDER}/pay`, { body: { phone } });
+    assertEquals(r.status, 400, String(phone));
+    assertEquals(db.called("checkout_customer").length, 0);
+  }
+});
+
+Deno.test("checkout/pay: retrying an open order returns the same gateway_order_id with a fresh session", async () => {
+  const reused = () => ({ ok: true, id: "g", reused: true, gateway_order_id: GW_ORDER, amount: 4999, expires_at: "x" });
+  const { call, fetched } = cfSetup({ open_gateway_order: reused }, [
+    { body: { order_id: GW_ORDER, order_status: "ACTIVE", order_amount: 4999, order_currency: "INR", payment_session_id: "sess_again" } },
+  ]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(r.body.gateway_order_id, GW_ORDER);
+  assertMatch(r.body.checkout as Record<string, unknown>, { payment_session_id: "sess_again", order_id: GW_ORDER });
+  assertEquals(fetched.map((f) => `${f.method} ${f.url}`), [`GET ${CF}/orders/${GW_ORDER}`], "no second order");
+});
+
+Deno.test("checkout/pay: a reused order unknown to Cashfree is created again with the same order_id", async () => {
+  const reused = () => ({ ok: true, id: "g", reused: true, gateway_order_id: GW_ORDER, amount: 4999, expires_at: "x" });
+  const { call, fetched } = cfSetup({ open_gateway_order: reused }, [{ status: 404 }, created(GW_ORDER, "sess_new")]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(r.body.gateway_order_id, GW_ORDER);
+  assertEquals(fetched.map((f) => f.method), ["GET", "POST"]);
+  assertMatch(fetched[1].body, { order_id: GW_ORDER, order_amount: 4999 });
+});
+
+Deno.test("checkout/pay: a reused order Cashfree expired is marked failed and replaced once", async () => {
+  let n = 0;
+  const { call, db } = cfSetup({
+    open_gateway_order: (a) =>
+      n++ === 0
+        ? { ok: true, id: "g", reused: true, gateway_order_id: GW_ORDER, amount: 4999, expires_at: "x" }
+        : { ok: true, id: "g2", reused: false, gateway_order_id: a.p_gateway_order_id, amount: 4999, expires_at: "x" },
+  }, [{ body: { order_status: "EXPIRED", order_amount: 4999 } }, created("new")]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(db.called("fail_gateway_order")[0].args, { p_gateway_order_id: GW_ORDER });
+  assert(r.body.gateway_order_id !== GW_ORDER, "a new gateway order");
+});
+
+Deno.test("checkout/pay: a reused order Cashfree reports PAID is confirmed (credited) and answered ORDER_ALREADY_PAID", async () => {
+  const reused = () => ({ ok: true, id: "g", reused: true, gateway_order_id: GW_ORDER, amount: 4999, expires_at: "x" });
+  const { call, db } = cfSetup({
+    open_gateway_order: reused,
+    gateway_order_status: () => ({ ok: true, gateway_order_id: GW_ORDER, user_id: USER, gateway: "cashfree", status: "created", kind: "order" }),
+    credit_gateway_order: () => ({ ok: true, replay: false, status: "paid", kind: "order" }),
+  }, [
+    { body: { order_status: "PAID", order_amount: 4999 } },
+    { body: { order_status: "PAID", order_amount: 4999 } },
+    { body: [{ cf_payment_id: 42, payment_status: "SUCCESS", payment_group: "upi" }] },
+  ]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 409);
+  assertMatch(r.body, { ok: false, code: "ORDER_ALREADY_PAID" });
+  assertEquals(db.called("credit_gateway_order")[0].args, { p_gateway_order_id: GW_ORDER, p_payment_id: "42", p_amount: 4999, p_method: "upi" });
+});
+
+Deno.test("checkout/pay: Cashfree order creation failing marks the gateway order failed (502)", async () => {
+  for (const reply of [{ status: 500 }, { status: 400, body: { message: "bad phone" } }, { body: {} }]) {
+    const { call, db } = cfSetup({}, [reply]);
+    const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+    assertEquals(r.status, 502, JSON.stringify(reply));
+    assertMatch(r.body, { ok: false, code: "INTERNAL" });
+    const gid = db.called("open_gateway_order")[0].args.p_gateway_order_id;
+    assertEquals(db.called("fail_gateway_order")[0].args, { p_gateway_order_id: gid });
+  }
+});
+
+Deno.test("checkout routes need no wallet flag (store orders and passes are for everyone)", async () => {
+  const { call, db } = cfSetup({ flags_for: () => ({ wallet_enabled: false, staff: [], is_admin: false }) }, [created("x")]);
+  assertEquals((await call("POST", `/checkout/orders/${ORDER}/pay`)).status, 200);
+  assertEquals((await call("GET", "/wallet/config")).status, 200);
+  assertEquals(db.called("flags_for").length, 0);
+  assertEquals((await call("POST", `/checkout/orders/${ORDER}/pay`, { token: null })).status, 401, "still signed in only");
+});
+
+// ---- confirm
+
+function confirmSetup(replies: Reply[], over: Record<string, (a: Record<string, unknown>) => unknown> = {}, rowOver: Record<string, unknown> = {}) {
+  const row = { ok: true, id: "g", kind: "topup", ref_id: TOPUP, user_id: USER, amount: 500, gateway: "cashfree", gateway_order_id: GW_ORDER, status: "created", ...rowOver };
+  let credits = 0;
+  const t = cfSetup({
+    gateway_order_status: () => ({ ...row }),
+    credit_gateway_order: () => {
+      const replay = credits++ > 0;
+      row.status = "paid";
+      (row as Record<string, unknown>).outcome = "paid";
+      return { ok: true, replay, id: "g", kind: "topup", ref_id: TOPUP, status: "paid", balance: 500 };
+    },
+    gateway_amount_alert: () => ({ ok: false, code: "AMOUNT_MISMATCH" }),
+    ...over,
+  }, replies);
+  return { ...t, confirm: (token?: string) => t.call("POST", `/checkout/${GW_ORDER}/confirm`, { token }) };
+}
+
+const paidOrder = (amount: unknown = 500) => ({ body: { order_id: GW_ORDER, order_status: "PAID", order_amount: amount, order_currency: "INR" } });
+const payments = (pid: unknown = "pay_77") => ({ body: [{ cf_payment_id: pid, payment_status: "SUCCESS", payment_group: "net_banking" }] });
+
+Deno.test("checkout/confirm: Cashfree PAID credits once; a second confirm is a replay (no second credit)", async () => {
+  const { confirm, db, fetched } = confirmSetup([paidOrder(), payments()]);
+  let r = await confirm();
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(r.body, { status: "paid", outcome: "paid", replay: false, balance: 500, ok: true });
+  assertEquals(db.called("credit_gateway_order")[0].args, { p_gateway_order_id: GW_ORDER, p_payment_id: "pay_77", p_amount: 500, p_method: "netbanking" });
+  assertEquals(fetched.map((f) => f.url), [`${CF}/orders/${GW_ORDER}`, `${CF}/orders/${GW_ORDER}/payments`]);
+  r = await confirm();
+  assertEquals(r.body, { status: "paid", outcome: "paid", replay: true, ok: true });
+  assertEquals(db.called("credit_gateway_order").length, 1, "credited once");
+  assertEquals(fetched.length, 2, "a paid row needs no gateway call");
+});
+
+Deno.test("checkout/confirm: someone else's or an unknown gateway order is 404; a bad id is 400", async () => {
+  let t = confirmSetup([], {}, { user_id: OTHER });
+  assertEquals((await t.confirm()).status, 404);
+  t = confirmSetup([], { gateway_order_status: () => ({ ok: false, code: "NOT_FOUND" }) });
+  assertEquals((await t.confirm()).status, 404);
+  assertEquals((await t.call("POST", "/checkout/bad%20id/confirm")).status, 400);
+  assertEquals(t.fetched.length, 0);
+});
+
+Deno.test("checkout/confirm: ACTIVE, PAID without a payment id, and unknown at Cashfree are pending (never credited)", async () => {
+  for (const replies of [
+    [{ body: { order_status: "ACTIVE", order_amount: 500 } }],
+    [paidOrder(), { body: [{ cf_payment_id: 1, payment_status: "PENDING" }] }],
+    [paidOrder(), { body: [] }],
+    [{ status: 404 }],
+  ] as Reply[][]) {
+    const { confirm, db } = confirmSetup(replies);
+    const r = await confirm();
+    assertEquals(r.body, { status: "pending", ok: true }, JSON.stringify(replies));
+    assertEquals(db.called("credit_gateway_order").length, 0);
+    assertEquals(db.called("fail_gateway_order").length, 0);
+  }
+});
+
+Deno.test("checkout/confirm: EXPIRED / TERMINATED is failed and the row is marked failed", async () => {
+  for (const st of ["EXPIRED", "TERMINATED"]) {
+    const { confirm, db } = confirmSetup([{ body: { order_status: st, order_amount: 500 } }]);
+    assertEquals((await confirm()).body, { status: "failed", ok: true }, st);
+    assertEquals(db.called("fail_gateway_order")[0].args, { p_gateway_order_id: GW_ORDER });
+  }
+});
+
+Deno.test("checkout/confirm: a non-whole amount is alerted, not credited; SQL refusals are failed with their code", async () => {
+  let t = confirmSetup([paidOrder(500.5), payments()]);
+  assertEquals((await t.confirm()).body, { status: "failed", code: "AMOUNT_MISMATCH", ok: true });
+  assertEquals(t.db.called("credit_gateway_order").length, 0);
+  assertEquals(t.db.called("gateway_amount_alert")[0].args, { p_gateway_order_id: GW_ORDER, p_payment_id: "pay_77", p_paid_amount: 500.5 });
+  t = confirmSetup([paidOrder(), payments()], { credit_gateway_order: () => ({ ok: false, code: "AMOUNT_MISMATCH" }) });
+  assertEquals((await t.confirm()).body, { status: "failed", code: "AMOUNT_MISMATCH", ok: true });
+});
+
+Deno.test("checkout/confirm: a Cashfree outage is 502 (the app retries), nothing changes", async () => {
+  const { confirm, db } = confirmSetup([{ status: 503 }]);
+  assertEquals((await confirm()).status, 502);
+  assertEquals(db.called("credit_gateway_order").length + db.called("fail_gateway_order").length, 0);
+});
+
+Deno.test("checkout/confirm: the dummy gateway reports the row's state without any gateway call", async () => {
+  const t = setup({ gateway_order_status: () => ({ ok: true, user_id: USER, gateway: "dummy", gateway_order_id: GW_ORDER, status: "created" }) });
+  assertEquals((await t.call("POST", `/checkout/${GW_ORDER}/confirm`)).body, { status: "pending", ok: true });
+});
+
+// ---- top-ups in Cashfree modes
+
+Deno.test("wallet/topups (cashfree): creates top-up, gateway order and Cashfree order with the same id", async () => {
+  const { call, db, fetched } = cfSetup({ create_topup: () => ({ ok: true, topup_id: TOPUP }) }, [created("x")]);
+  const r = await call("POST", "/wallet/topups", { body: { amount: 500, phone: "9876543210" } });
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  const gid = db.called("create_topup")[0].args.p_gateway_order_id;
+  assertEquals(r.body.gateway_order_id, gid);
+  assertEquals(db.called("open_gateway_order")[0].args.p_gateway_order_id, gid);
+  assertEquals(db.called("open_gateway_order")[0].args.p_ref, TOPUP);
+  assertMatch(fetched[0].body, { order_id: gid, order_amount: 500 });
+  assertEquals(db.called("payment_config").length, 0, "sandbox ignores token_loads_enabled");
+});
+
+Deno.test("wallet/topups (cashfree_production): token loads off -> TOKEN_LOADS_OFF before anything is created", async () => {
+  const { call, db, fetched } = cfSetup({ payment_config: () => ({ ok: true, token_loads_enabled: false }), create_topup: () => ({ ok: true, topup_id: TOPUP }) }, [], CF_PROD);
+  const r = await call("POST", "/wallet/topups", { body: { amount: 500 } });
+  assertEquals(r.status, 409);
+  assertMatch(r.body, { ok: false, code: "TOKEN_LOADS_OFF" });
+  assertEquals(db.called("create_topup").length, 0);
+  assertEquals(fetched.length, 0);
+  // passes and merch still work in production with token loads off
+  const p = cfSetup({ payment_config: () => ({ ok: true, token_loads_enabled: false }) }, [created("x")], CF_PROD);
+  assertEquals((await p.call("POST", `/checkout/orders/${ORDER}/pay`)).status, 200);
+  // on: allowed
+  const on = cfSetup({ payment_config: () => ({ ok: true, token_loads_enabled: true }), create_topup: () => ({ ok: true, topup_id: TOPUP }) }, [created("x")], CF_PROD);
+  assertEquals((await on.call("POST", "/wallet/topups", { body: { amount: 500 } })).status, 200);
+});
+
+Deno.test("wallet/topups (cashfree): /complete is dummy-only (404)", async () => {
+  const { call } = cfSetup();
+  assertEquals((await call("POST", `/wallet/topups/${TOPUP}/complete`)).status, 404);
+});
+
+Deno.test("wallet/config: gateway_mode and effective token loads", async () => {
+  let t = setup();
+  assertEquals((await t.call("GET", "/wallet/config")).body, { gateway_mode: "dummy", token_loads_enabled: true, ok: true });
+  t = cfSetup();
+  assertEquals((await t.call("GET", "/wallet/config")).body, { gateway_mode: "cashfree_sandbox", token_loads_enabled: true, ok: true });
+  t = cfSetup({ payment_config: () => ({ ok: true, token_loads_enabled: false }) }, [], CF_PROD);
+  assertEquals((await t.call("GET", "/wallet/config")).body, { gateway_mode: "cashfree_production", token_loads_enabled: false, ok: true });
+  t = setup({}, { GATEWAY_MODE: "cashfree_sandbox" }); // credentials missing
+  assertEquals((await t.call("GET", "/wallet/config")).body, { gateway_mode: null, token_loads_enabled: false, ok: true });
 });

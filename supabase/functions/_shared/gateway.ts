@@ -12,6 +12,7 @@ import { bytesToHex } from "./qr.ts";
 
 /** Payment methods the app and ledger know. Cashfree payment groups all map onto these. */
 export type PaymentMethod = "upi" | "card" | "netbanking" | "wallet";
+export const PAYMENT_METHODS: readonly PaymentMethod[] = ["upi", "card", "netbanking", "wallet"];
 
 export interface GatewayCustomer {
   id: string;
@@ -50,6 +51,12 @@ export interface WebhookPayment {
   method?: PaymentMethod;
 }
 
+/**
+ * resumeOrder's answer for a gateway order we already opened: still payable (with fresh checkout data),
+ * already paid at the gateway, or no longer payable (expired, terminated, or for another amount).
+ */
+export type ResumedOrder = { state: "open"; order: GatewayOrder } | { state: "paid" } | { state: "closed" };
+
 /** `ignored` covers well-formed events this integration does not act on (e.g. payment.failed). */
 export type ParsedWebhook = WebhookPayment | { event: "ignored" };
 
@@ -60,6 +67,13 @@ export interface GatewayAdapter {
    * generated before our row exists, because create_topup needs the gateway order id up front.
    */
   createOrder(ref: string, amount: number, customer: GatewayCustomer): Promise<GatewayOrder>;
+  /** The gateway order id createOrder(ref, ...) will use, so our row can exist before the gateway call. */
+  orderIdFor(ref: string): string;
+  /**
+   * Checkout data for an order we opened earlier (the session id is not stored). An order the gateway
+   * does not know (its creation failed) is created again with the same order id.
+   */
+  resumeOrder(orderId: string, amount: number, customer: GatewayCustomer): Promise<ResumedOrder>;
   /** True iff the raw body carries a valid gateway signature. */
   verifyWebhook(rawBody: Uint8Array, headers: Headers): Promise<boolean>;
   /** Validates a parsed webhook body. Throws GatewayPayloadError when malformed. */
@@ -107,10 +121,19 @@ export class DummyGateway implements GatewayAdapter {
   readonly name = "dummy";
   constructor(private readonly webhookSecret: string | undefined) {}
 
+  orderIdFor(ref: string): string {
+    return ref.startsWith("dummy_order_") ? ref : `dummy_order_${ref}`;
+  }
+
   createOrder(ref: string, amount: number, _customer?: GatewayCustomer): Promise<GatewayOrder> {
     if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("amount must be a positive integer");
-    const orderId = `dummy_order_${ref}`;
+    const orderId = this.orderIdFor(ref);
     return Promise.resolve({ gateway: this.name, orderId, checkout: { type: "dummy", order_id: orderId } });
+  }
+
+  /** The dummy gateway keeps no state: an open order is always resumable. */
+  resumeOrder(orderId: string, amount: number, customer: GatewayCustomer): Promise<ResumedOrder> {
+    return this.createOrder(orderId, amount, customer).then((order) => ({ state: "open", order }));
   }
 
   async verifyWebhook(rawBody: Uint8Array, headers: Headers): Promise<boolean> {
@@ -139,12 +162,30 @@ export class DummyGateway implements GatewayAdapter {
     if (typeof b.amount !== "number" || !Number.isSafeInteger(b.amount) || b.amount <= 0) {
       throw new GatewayPayloadError("bad amount");
     }
-    return { event: "payment.captured", orderId: b.order_id, paymentId: b.payment_id, amount: b.amount };
+    const evt: WebhookPayment = { event: "payment.captured", orderId: b.order_id, paymentId: b.payment_id, amount: b.amount };
+    if (b.method !== undefined) {
+      if (!PAYMENT_METHODS.includes(b.method as PaymentMethod)) throw new GatewayPayloadError("bad method");
+      evt.method = b.method as PaymentMethod;
+    }
+    return evt;
   }
 }
 
+export type GatewayMode = "dummy" | "cashfree_sandbox" | "cashfree_production";
+
+/** GATEWAY_MODE when it yields a usable gateway (gatewayFromEnv), else null (payments unavailable). */
+export function gatewayModeFromEnv(env: Env): GatewayMode | null {
+  return gatewayFromEnv(env) ? env.GATEWAY_MODE as GatewayMode : null;
+}
+
+/** Outbound fetch and clock for the gateway (handlers pass deps.fetch / deps.now; tests mock both). */
+export interface GatewayRuntime {
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
 /** The configured gateway, or null when GATEWAY_MODE or its credentials are missing (routes answer 503). */
-export function gatewayFromEnv(env: Env): GatewayAdapter | null {
+export function gatewayFromEnv(env: Env, rt: GatewayRuntime = {}): GatewayAdapter | null {
   const mode = env.GATEWAY_MODE;
   if (mode === "dummy") return new DummyGateway(env.GATEWAY_WEBHOOK_SECRET);
   if (mode === "cashfree_sandbox" || mode === "cashfree_production") {
@@ -157,6 +198,8 @@ export function gatewayFromEnv(env: Env): GatewayAdapter | null {
       secretKey,
       environment: mode === "cashfree_sandbox" ? "SANDBOX" : "PRODUCTION",
       notifyUrl: `${base}/functions/v1/gateway-webhook`,
+      fetch: rt.fetch,
+      now: rt.now,
     });
   }
   return null;
