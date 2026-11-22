@@ -232,7 +232,14 @@ private fun PaymentView(
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
     var errorTitle by rememberSaveable { mutableStateOf("Couldn't place order") }
-    val total = items.sumOf { it.total }
+    val session = LocalSession.current
+    val gatewayMode = session.gatewayConfig.mode
+    // Card / UPI through Cashfree: the order saved for this checkout (the server then takes it out of the
+    // Vault, so it is kept here for retries) and whether the server asked for a mobile number.
+    var savedOrder by remember { mutableStateOf<Order?>(null) }
+    var askPhone by remember { mutableStateOf(false) }
+    val shownItems = savedOrder?.items ?: items
+    val total = shownItems.sumOf { it.total }
     val tokenOption = rememberTokenOption(total)
     var tokensSelected by rememberSaveable { mutableStateOf(false) }
     val payingWithTokens = tokensSelected && tokenOption?.enabled == true
@@ -321,7 +328,67 @@ private fun PaymentView(
         }
     }
 
-    val enabled = items.isNotEmpty() && !vault.isBusy && !payments.isBusy &&
+    // Cashfree: save the order (as the simulated flow does), then pay route -> SDK -> server confirm. Runs in
+    // the screen's scope so the SDK never outlives this screen; a lost result is confirmed on resume.
+    fun payWithGateway(phone: String? = null) {
+        if (isPlacingOrder) return
+        val act = activity ?: run { errorTitle = "Couldn't place order"; errorMessage = "Open the app again and retry."; return }
+        isPlacingOrder = true
+        errorMessage = null
+        scope.launch {
+            try {
+                val order = savedOrder ?: run {
+                    val method = runCatching { payments.resolve(selectedMethodID, paymentDraft) }
+                        .onFailure { if (it is CancellationException) throw it }
+                        .getOrNull()
+                    method?.let { selectedMethodID = it.id }
+                    val kind = method?.kind ?: paymentDraft.kind
+                    vault.placeOrder(requestID, items, address, kind.raw, fromVault, method?.id).also { savedOrder = it }
+                }
+                when (val r = session.payWithGateway(act, phone) { p -> session.gatewayPayments.payOrder(order.id, p) }) {
+                    is GatewayPayResult.Paid -> {
+                        haptics.confirm()
+                        onPlaced(order.copy(paymentStatus = "paid"))
+                        session.scope.launch { vault.load() }
+                    }
+                    GatewayPayResult.Processing -> {
+                        errorTitle = PAYMENT_PROCESSING_TITLE
+                        errorMessage = PAYMENT_PROCESSING
+                    }
+                    is GatewayPayResult.Failed -> {
+                        haptics.reject()
+                        errorTitle = PAYMENT_FAILED_TITLE
+                        errorMessage = r.message
+                    }
+                    GatewayPayResult.PhoneRequired -> askPhone = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                haptics.reject()
+                errorTitle = "Couldn't place order"
+                errorMessage = e.message ?: "We couldn't save your order. Please try again."
+            } finally {
+                isPlacingOrder = false
+            }
+        }
+    }
+
+    // Card / UPI: the dummy gateway keeps the simulated sheet; Cashfree pays for real.
+    fun proceed() {
+        if (isPlacingOrder) return
+        if (payingWithTokens) return payWithTokens()
+        scope.launch {
+            when (session.gatewayConfig.current()) {
+                GatewayMode.Dummy -> gateway = TestPaymentPhase.Review
+                GatewayMode.Cashfree -> payWithGateway()
+                GatewayMode.Unavailable -> { errorTitle = "Couldn't place order"; errorMessage = PAYMENTS_UNAVAILABLE }
+                null -> { errorTitle = "Couldn't place order"; errorMessage = gatewayModeUnknownMessage() }
+            }
+        }
+    }
+
+    val enabled = shownItems.isNotEmpty() && !vault.isBusy && !payments.isBusy &&
         (payingWithTokens || paymentIsValid(payments.methods, selectedMethodID, paymentDraft))
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
@@ -335,14 +402,14 @@ private fun PaymentView(
             }
             RvButton(
                 if (payingWithTokens) "PAY ${RaveTokens.number(total.toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(total)}",
-                onClick = { if (!isPlacingOrder) { if (payingWithTokens) payWithTokens() else gateway = TestPaymentPhase.Review } },
+                onClick = ::proceed,
                 enabled = enabled,
                 loading = isPlacingOrder,
                 leadingSymbol = "lock.fill",
             )
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { items.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { shownItems.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             SectionHeader("Ship to", action = "Edit", onAction = { if (!isPlacingOrder) onBack() })
             RvCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(RvSpace.l)) {
@@ -360,7 +427,7 @@ private fun PaymentView(
             selectedMethodID, { selectedMethodID = it; tokensSelected = false }, paymentDraft, { paymentDraft = it },
             tokens = tokenOption, tokensSelected = payingWithTokens, onSelectTokens = { tokensSelected = true },
         )
-        if (!payingWithTokens) Text(
+        if (!payingWithTokens && showsTestModeCopy(gatewayMode)) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
             style = RvType.bodyS,
             color = Rv.TextDim,
@@ -371,6 +438,7 @@ private fun PaymentView(
     }
     }
     RvAlert(errorTitle, errorMessage) { errorMessage = null }
+    if (askPhone) PhonePrompt(onSubmit = { askPhone = false; payWithGateway(it) }, onDismiss = { askPhone = false })
 }
 
 @Composable
@@ -402,8 +470,11 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                 Eyebrow("// Order placed", color = Rv.Red)
                 Text("ORDER PLACED", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
-                    if (order.paidWithTokens) "Paid with Rave Tokens. Track your items and delivery under Vault → Orders."
-                    else "Test payment approved. No money was charged. Track your items and delivery under Vault → Orders.",
+                    when {
+                        order.paidWithTokens -> "Paid with Rave Tokens. Track your items and delivery under Vault → Orders."
+                        order.paymentStatus == "paid" -> "Payment received. Track your items and delivery under Vault → Orders."
+                        else -> "Test payment approved. No money was charged. Track your items and delivery under Vault → Orders."
+                    },
                     style = RvType.body,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
@@ -416,7 +487,15 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                     }
                     RvDivider()
                     ReceiptRow("Payment") {
-                        Text(if (order.paidWithTokens) "PAID · ${RaveTokens.number(order.total.toLong())} TOKENS" else "TEST · APPROVED", style = RvType.monoS, color = Rv.Success)
+                        Text(
+                            when {
+                                order.paidWithTokens -> "PAID · ${RaveTokens.number(order.total.toLong())} TOKENS"
+                                order.paymentStatus == "paid" -> "PAID"
+                                else -> "TEST · APPROVED"
+                            },
+                            style = RvType.monoS,
+                            color = Rv.Success,
+                        )
                     }
                     RvDivider()
                     ReceiptRow("Total") { Price(order.total) }

@@ -128,6 +128,9 @@ private fun AuthenticatedAppView(session: AppSession) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             launch { session.vault.load() }
             launch { session.matches.load() }
+            // Card / UPI: the gateway mode, and any payment whose result was lost (app killed, callback missed).
+            launch { session.gatewayConfig.refresh() }
+            launch { session.confirmPendingPayments() }
             // Wallet flags: only when the wallet is compiled in; otherwise no call is made. With the
             // wallet on, refresh the cached snapshot once per start/resume for the LIVE pay bar (no polling).
             if (BuildConfig.WALLET_ENABLED) launch {

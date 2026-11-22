@@ -92,6 +92,13 @@ import com.ravers.app.features.checkout.TEST_PAYMENT_APPROVED_MS
 import com.ravers.app.features.checkout.TEST_PAYMENT_PROCESSING_MS
 import com.ravers.app.features.checkout.TestPaymentGateway
 import com.ravers.app.features.checkout.TestPaymentPhase
+import com.ravers.app.features.checkout.GatewayMode
+import com.ravers.app.features.checkout.GatewayPayResult
+import com.ravers.app.features.checkout.PAYMENTS_UNAVAILABLE
+import com.ravers.app.features.checkout.PAYMENT_PROCESSING
+import com.ravers.app.features.checkout.PAYMENT_PROCESSING_TITLE
+import com.ravers.app.features.checkout.PhonePrompt
+import com.ravers.app.features.checkout.payWithGateway
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
@@ -129,6 +136,7 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
         store.refreshKeyState()
         store.refresh()
     }
+    LaunchedEffect(session) { session.confirmPendingPayments() }
 
     Column(
         // No side padding: the Vault list already insets its items by the gutter.
@@ -480,6 +488,49 @@ private fun TopUpScreen(onClose: () -> Unit) {
     var agreed by rememberSaveable { mutableStateOf(false) }
     var phase by remember { mutableStateOf<TestPaymentPhase?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var errorTitle by remember { mutableStateOf(LOAD_FAILED_TITLE) }
+    // Cashfree: the screen's own scope, so the SDK never outlives it (a lost result is confirmed on resume).
+    val scope = rememberCoroutineScope()
+    val activity = LocalContext.current.findFragmentActivity()
+    var paying by remember { mutableStateOf(false) }
+    var askPhone by remember { mutableStateOf(false) }
+
+    fun fail(title: String, message: String) { errorTitle = title; error = message }
+
+    // Pay route -> SDK -> server confirm; the dummy gateway keeps the simulated sheet below.
+    fun payWithGateway(phone: String? = null) {
+        if (paying) return
+        val act = activity ?: return fail(LOAD_FAILED_TITLE, "Open the app again and retry.")
+        paying = true
+        scope.launch {
+            try {
+                when (val r = session.payWithGateway(act, phone) { p -> session.gatewayPayments.startTopup(amount, p) }) {
+                    is GatewayPayResult.Paid -> {
+                        haptics.confirm()
+                        store.load()
+                        onClose()
+                    }
+                    GatewayPayResult.Processing -> fail(PAYMENT_PROCESSING_TITLE, PAYMENT_PROCESSING)
+                    is GatewayPayResult.Failed -> { haptics.reject(); fail(LOAD_FAILED_TITLE, r.message) }
+                    GatewayPayResult.PhoneRequired -> askPhone = true
+                }
+            } finally {
+                paying = false
+            }
+        }
+    }
+
+    fun proceed() {
+        if (paying) return
+        scope.launch {
+            when (session.gatewayConfig.current()) {
+                GatewayMode.Dummy -> phase = TestPaymentPhase.Review
+                GatewayMode.Cashfree -> payWithGateway()
+                GatewayMode.Unavailable -> fail(LOAD_FAILED_TITLE, PAYMENTS_UNAVAILABLE)
+                null -> fail(LOAD_FAILED_TITLE, WalletMessages.NETWORK)
+            }
+        }
+    }
 
 
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
@@ -530,8 +581,9 @@ private fun TopUpScreen(onClose: () -> Unit) {
             Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
                 RvButton(
                     "PAY ${Fmt.rupees(amount)} FOR ${RaveTokens.label(amount)}",
-                    onClick = { phase = TestPaymentPhase.Review },
+                    onClick = ::proceed,
                     enabled = agreed,
+                    loading = paying,
                 )
             }
         }
@@ -551,8 +603,8 @@ private fun TopUpScreen(onClose: () -> Unit) {
                                 phase = null
                                 onClose()
                             }
-                            is WalletResult.Declined -> { phase = null; error = WalletMessages.forCode(r.code, r.message) }
-                            is WalletResult.Failure -> { phase = null; error = WalletMessages.forFailure(r.kind) }
+                            is WalletResult.Declined -> { phase = null; fail(LOAD_FAILED_TITLE, WalletMessages.forCode(r.code, r.message)) }
+                            is WalletResult.Failure -> { phase = null; fail(LOAD_FAILED_TITLE, WalletMessages.forFailure(r.kind)) }
                         }
                     }
                 },
@@ -560,8 +612,11 @@ private fun TopUpScreen(onClose: () -> Unit) {
             )
         }
     }
-    error?.let { RvAlert("Couldn't load Rave Tokens", it) { error = null } }
+    error?.let { RvAlert(errorTitle, it) { error = null } }
+    if (askPhone) PhonePrompt(onSubmit = { askPhone = false; payWithGateway(it) }, onDismiss = { askPhone = false })
 }
+
+private const val LOAD_FAILED_TITLE = "Couldn't load Rave Tokens"
 
 // endregion
 

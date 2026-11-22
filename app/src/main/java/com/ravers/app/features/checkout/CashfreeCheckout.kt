@@ -172,10 +172,17 @@ internal class SdkSession(private val clear: () -> Unit) {
         p.finish(outcome)
     }
 
-    /** Clears the SDK callback only if [p] still owns it (a newer call has registered its own). */
+    /**
+     * Clears the SDK callback only if [p] still owns it (a newer call has registered its own). [clear] runs
+     * inside the lock, so a newer [run] can't register its callback between the check and the clear.
+     */
     private fun release(p: Pending) {
-        val owned = synchronized(this) { (inFlight === p).also { if (it) inFlight = null } }
-        if (owned) clear()
+        synchronized(this) {
+            if (inFlight === p) {
+                inFlight = null
+                clear()
+            }
+        }
     }
 }
 

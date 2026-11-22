@@ -13,7 +13,11 @@ import com.ravers.app.core.wallet.WalletFlags
 import com.ravers.app.core.storage.LocalPrefs
 import com.ravers.app.core.wallet.SharedPrefsWalletKv
 import com.ravers.app.features.auth.AuthViewModel
+import com.ravers.app.features.checkout.GatewayConfigStore
 import com.ravers.app.features.checkout.PaymentMethodStore
+import com.ravers.app.features.checkout.PendingPayments
+import com.ravers.app.services.GatewayPayments
+import com.ravers.app.services.WalletService
 import com.ravers.app.features.match.MatchStore
 import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
@@ -91,6 +95,9 @@ enum class AppTab(val label: String, val symbol: String, val selectedSymbol: Str
 
 private const val WALLET_FLAGS_KEY = "wallet.flags.v1"
 
+/** Per-user file for pending gateway order ids and the last known gateway mode. */
+private fun paymentsFileName(userID: String) = "ravers_payments_${userID.lowercase()}"
+
 class AppSession(val userID: String, context: Context, val scope: CoroutineScope) {
     private val appContext = context.applicationContext
     private val prefs = LocalPrefs(context, userID)
@@ -114,6 +121,27 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     private val walletLazy = lazy { WalletStore.create(appContext, userID) }
     val wallet: WalletStore by walletLazy
     val till by lazy { TillStore.create(appContext, userID) }
+
+    // Card / UPI payments (Cashfree). Not behind the wallet flag: store orders and passes are for everyone.
+    private val paymentsKv by lazy { SharedPrefsWalletKv(appContext.getSharedPreferences(paymentsFileName(userID), Context.MODE_PRIVATE)) }
+    val gatewayPayments: GatewayPayments by lazy { WalletService() }
+    /** Gateway orders opened on this device whose outcome the server hasn't settled yet. */
+    val pendingPayments by lazy { PendingPayments(paymentsKv) }
+    /** The server's gateway mode (dummy keeps today's simulated checkout). */
+    val gatewayConfig by lazy { GatewayConfigStore(gatewayPayments, paymentsKv) }
+
+    /**
+     * Confirms every remembered gateway order (app start, resume, Vault / Wallet open). A newly paid one
+     * refreshes Vault and, when it is loaded, the wallet balance.
+     */
+    suspend fun confirmPendingPayments() {
+        if (pendingPayments.ids.isEmpty()) return
+        val summary = pendingPayments.confirmAll(gatewayPayments)
+        if (summary.paid > 0 || summary.failed > 0) {
+            vault.load()
+            if (walletLazy.isInitialized()) wallet.load(refreshRole = false)
+        }
+    }
     private val organizerLazy = lazy { OrganizerStore.create(userID) }
     /** Organizer screens (admins / super admins); created only when an Organizer screen opens. */
     val organizer: OrganizerStore by organizerLazy
@@ -150,6 +178,7 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
             .remove("raverse.demo-social.${userID.lowercase()}")
             .remove("raverse.blocked.${userID.lowercase()}")
             .apply()
+        context.deleteSharedPreferences(paymentsFileName(userID))
         // Wallet per-user state (registration, counter, cached balances). The ledger stays on the server.
         if (BuildConfig.WALLET_ENABLED) context.deleteSharedPreferences(SharedPrefsWalletKv.fileName(userID))
     }

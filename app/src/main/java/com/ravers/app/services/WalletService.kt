@@ -10,6 +10,11 @@ import com.ravers.app.core.wallet.AdminReceiptsResponse
 import com.ravers.app.core.wallet.AdminReceiveRequest
 import com.ravers.app.core.wallet.AdminReceiveResponse
 import com.ravers.app.core.wallet.FailureKind
+import com.ravers.app.core.wallet.GatewayConfigResponse
+import com.ravers.app.core.wallet.GatewayConfirmResponse
+import com.ravers.app.core.wallet.PayRequest
+import com.ravers.app.features.checkout.PayStart
+import com.ravers.app.features.checkout.parsePayStart
 import com.ravers.app.core.wallet.KeyRegisterRequest
 import com.ravers.app.core.wallet.KeyRegisterResponse
 import com.ravers.app.core.wallet.OpenEventsResponse
@@ -161,13 +166,35 @@ interface WalletServicing {
     suspend fun adminReceipts(): WalletResult<AdminReceiptsResponse>
 }
 
+/**
+ * Card / UPI payments through the gateway (Cashfree), on the `wallet` function's ungated routes. The pay
+ * routes answer a [PayStart]; [confirmPayment] is the only source of truth for whether money moved.
+ */
+interface GatewayPayments {
+    /** GET /wallet/config */
+    suspend fun gatewayConfig(): WalletResult<GatewayConfigResponse>
+    /** POST /wallet/topups {amount, phone?} (Rave Tokens load) */
+    suspend fun startTopup(amount: Long, phone: String?): WalletResult<PayStart>
+    /** POST /checkout/orders/{id}/pay {phone?} */
+    suspend fun payOrder(orderId: String, phone: String?): WalletResult<PayStart>
+    /** POST /checkout/tickets/{id}/pay {phone?} */
+    suspend fun payTicket(ticketId: String, phone: String?): WalletResult<PayStart>
+    /** POST /checkout/{gateway_order_id}/confirm */
+    suspend fun confirmPayment(gatewayOrderId: String): WalletResult<GatewayConfirmResponse>
+}
+
+/** A gateway order id as the server accepts it in a path (`^[A-Za-z0-9_.:-]{1,128}$`). */
+private val GATEWAY_ORDER_ID = Regex("^[A-Za-z0-9_.:-]{1,128}$")
+
+fun isGatewayOrderId(value: String): Boolean = GATEWAY_ORDER_ID.matches(value)
+
 class WalletService(
     private val client: FunctionsClient = FunctionsClient(
         functionUrl = BuildConfig.FUNCTIONS_URL + "/wallet",
         transport = OkHttpTransport(),
         tokens = SupabaseAccessTokens,
     ),
-) : WalletServicing {
+) : WalletServicing, GatewayPayments {
 
     /** POST /wallet/keys */
     override suspend fun registerKey(request: KeyRegisterRequest): WalletResult<KeyRegisterResponse> =
@@ -198,6 +225,39 @@ class WalletService(
     /** GET /wallet/admin/receipts */
     override suspend fun adminReceipts(): WalletResult<AdminReceiptsResponse> =
         client.call("GET", "/wallet/admin/receipts", AdminReceiptsResponse.serializer())
+
+    override suspend fun gatewayConfig(): WalletResult<GatewayConfigResponse> =
+        client.call("GET", "/wallet/config", GatewayConfigResponse.serializer())
+
+    override suspend fun startTopup(amount: Long, phone: String?): WalletResult<PayStart> =
+        payStart("/wallet/topups", FunctionsClient.encode(TopupRequest.serializer(), TopupRequest(amount, phone)))
+
+    override suspend fun payOrder(orderId: String, phone: String?): WalletResult<PayStart> {
+        val id = canonicalUuid(orderId) ?: return WalletResult.Declined("BAD_REQUEST", "invalid order id")
+        return payStart("/checkout/orders/$id/pay", FunctionsClient.encode(PayRequest.serializer(), PayRequest(phone)))
+    }
+
+    override suspend fun payTicket(ticketId: String, phone: String?): WalletResult<PayStart> {
+        val id = canonicalUuid(ticketId) ?: return WalletResult.Declined("BAD_REQUEST", "invalid ticket id")
+        return payStart("/checkout/tickets/$id/pay", FunctionsClient.encode(PayRequest.serializer(), PayRequest(phone)))
+    }
+
+    override suspend fun confirmPayment(gatewayOrderId: String): WalletResult<GatewayConfirmResponse> {
+        if (!isGatewayOrderId(gatewayOrderId)) return WalletResult.Declined("BAD_REQUEST", "invalid gateway order id")
+        return client.call("POST", "/checkout/$gatewayOrderId/confirm", GatewayConfirmResponse.serializer(), body = "{}".encodeToByteArray())
+    }
+
+    /** A pay route's reply as a [PayStart]; an unreadable 2xx is a server failure. */
+    private suspend fun payStart(path: String, body: ByteArray): WalletResult<PayStart> =
+        when (val r = client.call("POST", path, JsonObject.serializer(), body = body)) {
+            is WalletResult.Approved -> try {
+                WalletResult.Approved(parsePayStart(r.value.toString()))
+            } catch (e: IllegalArgumentException) {
+                WalletResult.Failure(FailureKind.Server, "unreadable pay response")
+            }
+            is WalletResult.Declined -> r
+            is WalletResult.Failure -> r
+        }
 }
 
 /** Lower-case canonical UUID, or null (ids are interpolated into paths, so they must be UUIDs). */

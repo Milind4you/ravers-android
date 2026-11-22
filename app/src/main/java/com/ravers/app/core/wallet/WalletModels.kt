@@ -164,7 +164,27 @@ data class OpenEvent(
 
 /** POST /wallet/topups. */
 @Serializable
-data class TopupRequest(val amount: Long)
+data class TopupRequest(val amount: Long, val phone: String? = null)
+
+/** Body of the checkout pay routes (`phone` only when the user just typed it; nulls are omitted). */
+@Serializable
+data class PayRequest(val phone: String? = null)
+
+/** GET /wallet/config. `gateway_mode` is `dummy`, `cashfree_sandbox`, `cashfree_production` or null (none). */
+@Serializable
+data class GatewayConfigResponse(
+    @SerialName("gateway_mode") val gatewayMode: String? = null,
+    @SerialName("token_loads_enabled") val tokenLoadsEnabled: Boolean = false,
+)
+
+/** POST /checkout/{gateway_order_id}/confirm: the server's word on a gateway payment. */
+@Serializable
+data class GatewayConfirmResponse(
+    /** `paid`, `pending` or `failed`. */
+    val status: String,
+    val code: String? = null,
+    val balance: Long? = null,
+)
 
 @Serializable
 data class TopupResponse(

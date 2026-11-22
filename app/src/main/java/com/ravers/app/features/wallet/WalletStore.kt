@@ -807,6 +807,8 @@ object WalletMessages {
         "RATE_LIMITED" -> "Too many attempts, wait a moment."
         "NOT_FOUND" -> "Not found."
         "PRICE_MISMATCH" -> "Prices changed. Refresh and try again."
+        "TOKEN_LOADS_OFF" -> "Loading Rave Tokens isn't available right now."
+        "PHONE_REQUIRED" -> "Add your mobile number to pay."
         "INSUFFICIENT_FUNDS", "INSUFFICIENT_BALANCE" -> "Not enough Rave Tokens."
         "FROZEN" -> "Your wallet is blocked. Contact support."
         "NOT_ADMIN" -> "Only RAVERS.IN admins can receive tokens."

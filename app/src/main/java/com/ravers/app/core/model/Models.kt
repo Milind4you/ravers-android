@@ -1,5 +1,8 @@
 package com.ravers.app.core.model
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.serialization.SerialName
@@ -314,10 +317,11 @@ fun isUuid(value: String): Boolean = uuidRegex.matches(value)
 fun sameUuid(a: String?, b: String?): Boolean = a != null && b != null && a.equals(b, ignoreCase = true)
 
 /**
- * No payment gateway is connected yet, so checkout simulates payment and rows stay
- * "pending" on the server. While [TEST] is true the app presents those as test-paid
- * (passes show their QR). Set it to false once a gateway confirms real payments.
+ * With the dummy gateway, checkout simulates payment and rows stay "pending" on the server. While [TEST]
+ * is true the app presents those as test-paid (passes show their QR). It is false once the server reports
+ * a Cashfree gateway (GatewayConfigStore), where only a confirmed payment counts. Compose state, so
+ * screens update when the mode arrives.
  */
 object PaymentMode {
-    const val TEST = true
+    var TEST: Boolean by mutableStateOf(true)
 }

@@ -148,6 +148,8 @@ fun VaultView(
     var showLoadKicks by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vault.load() }
+    val session = LocalSession.current
+    LaunchedEffect(Unit) { session.confirmPendingPayments() }
     if (walletEnabled && shownTab == VaultTab.Passes) WalletFreshness()
     LaunchedEffect(requestedTab) {
         requestedTab?.let {
