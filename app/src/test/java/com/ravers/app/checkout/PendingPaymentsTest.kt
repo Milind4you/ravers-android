@@ -346,6 +346,34 @@ class PendingPaymentsTest {
         assertFalse(topUpPayBlocked(pending))
     }
 
+    @Test fun `a cancelled token load the server still holds as pending doesn't block PAY`() = runBlocking {
+        val pending = PendingPayments(FakeKv())
+        val r = runGatewayPayment(
+            phone = null,
+            pending = pending,
+            start = { WalletResult.Approved(PayStart.Checkout("cf_9", checkout)) },
+            openSdk = { SdkOutcome.Cancelled },
+            confirm = { WalletResult.Approved(GatewayConfirmResponse("pending")) },
+            topup = true,
+        )
+        assertEquals(GatewayPayResult.Processing, r)
+        assertEquals(listOf("cf_9"), pending.ids) // still recovered later
+        assertFalse(topUpPayBlocked(pending))
+    }
+
+    @Test fun `a pending start (no SDK) followed by processing still blocks PAY`() = runBlocking {
+        val pending = PendingPayments(FakeKv())
+        runGatewayPayment(
+            phone = null,
+            pending = pending,
+            start = { WalletResult.Approved(PayStart.Pending("cf_10")) },
+            openSdk = { error("no SDK") },
+            confirm = { WalletResult.Failure(FailureKind.Network, "IOException") },
+            topup = true,
+        )
+        assertTrue(topUpPayBlocked(pending))
+    }
+
     @Test fun `a pending pass or order payment doesn't block token loads`() {
         val pending = PendingPayments(FakeKv())
         pending.remember("cf_8")

@@ -184,7 +184,9 @@ fun topUpPayBlocked(pending: PendingPayments): Boolean = pending.hasPendingTopup
  * a checkout, then always the server's confirm, whatever the SDK said. A pending start skips the SDK.
  * PHONE_REQUIRED becomes [GatewayPayResult.PhoneRequired] only when no phone was sent, so the prompt
  * appears at most once per attempt. When the SDK couldn't run and the server has no payment, the result
- * is [PAYMENT_SCREEN_FAILED] (the id is kept for recovery, but no longer blocks a new token load).
+ * is [PAYMENT_SCREEN_FAILED]. After a Cancelled SDK a pending answer stays [GatewayPayResult.Processing].
+ * In both cases the id is kept for recovery but no longer blocks a new token load. After Returned (or a
+ * pending start) a processing token load keeps blocking PAY, since the user may have paid.
  */
 suspend fun runGatewayPayment(
     phone: String?,
@@ -206,22 +208,34 @@ suspend fun runGatewayPayment(
         is PayStart.Pending -> begun.gatewayOrderId
     }
     pending.remember(id, topup)
-    var sdkFailed = false
-    if (begun is PayStart.Checkout) {
-        sdkFailed = try {
-            openSdk(begun.checkout) is SdkOutcome.Failed
+    // null: no SDK step (a pending start), so the user may have paid earlier.
+    val outcome: SdkOutcome? = if (begun is PayStart.Checkout) {
+        try {
+            openSdk(begun.checkout)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            true
+        } catch (e: Exception) {
+            SdkOutcome.Failed(e.message ?: "SDK error")
         }
+    } else {
+        null
     }
     val result = pending.settle(id, confirm(id))
-    if (sdkFailed && result is GatewayPayResult.Processing) {
-        pending.unblock(id)
-        return GatewayPayResult.Failed(PAYMENT_SCREEN_FAILED)
+    if (result !is GatewayPayResult.Processing) return result
+    return when (outcome) {
+        is SdkOutcome.Failed -> {
+            pending.unblock(id)
+            GatewayPayResult.Failed(PAYMENT_SCREEN_FAILED)
+        }
+        // The user backed out: they may load again straight away (a second load is credited in full);
+        // the old id stays for recovery.
+        SdkOutcome.Cancelled -> {
+            pending.unblock(id)
+            result
+        }
+        // Returned, or no SDK step: they may really have paid, so a token load stays blocked.
+        SdkOutcome.Returned, null -> result
     }
-    return result
 }
 
 /**
