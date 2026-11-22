@@ -1,6 +1,6 @@
 // deno test _shared/gateway_test.ts   (from supabase/functions)
 import { DummyGateway, gatewayFromEnv, GatewayPayloadError, hmacSha256Hex, timingSafeEqual } from "./gateway.ts";
-import { assert, assertEquals } from "./testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "./testing/assert.ts";
 
 Deno.test("gateway: HMAC-SHA256 hex (RFC 4231 test case 2)", async () => {
   assertEquals(
@@ -24,7 +24,7 @@ Deno.test("gateway: gatewayFromEnv only accepts dummy", () => {
 
 Deno.test("gateway: dummy createOrder / verifyWebhook / parseWebhook", async () => {
   const g = new DummyGateway("s3cret");
-  const o = await g.createOrder("abc", 500);
+  const o = await g.createOrder("abc", 500, { id: "u", phone: "9999999999" });
   assertEquals(o, { gateway: "dummy", orderId: "dummy_order_abc", checkout: { type: "dummy", order_id: "dummy_order_abc" } });
   let threw = false;
   try {
@@ -45,6 +45,7 @@ Deno.test("gateway: dummy createOrder / verifyWebhook / parseWebhook", async () 
     paymentId: "p",
     amount: 5,
   });
+  assert((await assertRejects(() => g.fetchOrder("dummy_order_abc"))).name === "GatewayOrderNotFoundError");
   assertEquals(g.parseWebhook({ event: "refund.created" }), { event: "ignored" });
   for (const b of [null, [], {}, { event: "payment.captured", order_id: "o", payment_id: "p", amount: 2 ** 53 }]) {
     let e: unknown = null;

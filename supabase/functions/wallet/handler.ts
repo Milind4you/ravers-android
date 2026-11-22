@@ -207,7 +207,10 @@ const routes: Route<Ctx>[] = [
     const b = parseJsonObject(body);
     // Tokens are universal: a legacy `eid` in the body is ignored and never sent to SQL.
     const amount = requireInt(b.amount, "amount", 1, Number.MAX_SAFE_INTEGER);
-    const order = await gw.createOrder(crypto.randomUUID(), amount);
+    const order = await gw.createOrder(crypto.randomUUID(), amount, {
+      id: user.id,
+      phone: "", // Task 3 supplies the real profile phone; the dummy gateway ignores it
+    });
     const r = expectOk(
       "create_topup",
       await deps.db.rpc("create_topup", {

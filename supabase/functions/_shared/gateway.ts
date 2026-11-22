@@ -1,11 +1,30 @@
-// Payment gateway adapter (wallet-plan section 10 decision 1). Only the dummy gateway exists; a
-// real adapter (Razorpay, Cashfree, ...) implements the same interface later.
+// Payment gateway adapter (wallet-plan section 10 decision 1). The dummy gateway and the Cashfree
+// gateway (cashfree.ts) implement the same interface.
 //
-// Env: GATEWAY_MODE must be "dummy" (anything else disables top-ups: 503), and
-// GATEWAY_WEBHOOK_SECRET is the HMAC-SHA256 key for gateway-webhook signatures.
+// Env: GATEWAY_MODE is dummy | cashfree_sandbox | cashfree_production (anything else disables
+// payments: 503). Dummy uses GATEWAY_WEBHOOK_SECRET (HMAC-SHA256 key for gateway-webhook
+// signatures); Cashfree uses CASHFREE_APP_ID and CASHFREE_SECRET_KEY (the secret also signs
+// Cashfree's webhooks) and notifies SUPABASE_URL/functions/v1/gateway-webhook.
 
+import { CashfreeGateway, GatewayOrderNotFoundError } from "./cashfree.ts";
 import type { Env } from "./http.ts";
 import { bytesToHex } from "./qr.ts";
+
+/** Payment methods the app and ledger know. Cashfree payment groups all map onto these. */
+export type PaymentMethod = "upi" | "card" | "netbanking" | "wallet";
+
+export interface GatewayCustomer {
+  id: string;
+  phone: string;
+  email?: string;
+}
+
+export interface GatewayOrderStatus {
+  status: "PAID" | "ACTIVE" | "EXPIRED" | "TERMINATED";
+  paymentId?: string;
+  amount: number;
+  method?: PaymentMethod;
+}
 
 export interface GatewayOrder {
   /** Gateway name stored in wallet.topups.gateway. */
@@ -13,7 +32,14 @@ export interface GatewayOrder {
   /** Unique gateway order id (wallet.topups.gateway_order_id). */
   orderId: string;
   /** What the app needs to run checkout. */
-  checkout: { type: string; order_id: string };
+  checkout:
+    | { type: "dummy"; order_id: string }
+    | {
+      type: "cashfree";
+      payment_session_id: string;
+      order_id: string;
+      environment: "SANDBOX" | "PRODUCTION";
+    };
 }
 
 export interface WebhookPayment {
@@ -21,6 +47,7 @@ export interface WebhookPayment {
   orderId: string;
   paymentId: string;
   amount: number;
+  method?: PaymentMethod;
 }
 
 /** `ignored` covers well-formed events this integration does not act on (e.g. payment.failed). */
@@ -29,15 +56,19 @@ export type ParsedWebhook = WebhookPayment | { event: "ignored" };
 export interface GatewayAdapter {
   readonly name: string;
   /**
-   * Creates a gateway order for `amount` tokens. `topupId` is our merchant reference (receipt): a
-   * fresh uuid generated before the wallet.topups row exists, because create_topup needs the
-   * gateway order id up front.
+   * Creates a gateway order for `amount` rupees. `ref` is our merchant reference: a fresh uuid
+   * generated before our row exists, because create_topup needs the gateway order id up front.
    */
-  createOrder(topupId: string, amount: number): Promise<GatewayOrder>;
+  createOrder(ref: string, amount: number, customer: GatewayCustomer): Promise<GatewayOrder>;
   /** True iff the raw body carries a valid gateway signature. */
   verifyWebhook(rawBody: Uint8Array, headers: Headers): Promise<boolean>;
   /** Validates a parsed webhook body. Throws GatewayPayloadError when malformed. */
   parseWebhook(body: unknown): ParsedWebhook;
+  /**
+   * Server-side order status. Throws GatewayOrderNotFoundError (cashfree.ts) when the gateway does
+   * not know the order, so a caller can create it again with the same order id.
+   */
+  fetchOrder(orderId: string): Promise<GatewayOrderStatus>;
 }
 
 export class GatewayPayloadError extends Error {
@@ -76,9 +107,9 @@ export class DummyGateway implements GatewayAdapter {
   readonly name = "dummy";
   constructor(private readonly webhookSecret: string | undefined) {}
 
-  createOrder(topupId: string, amount: number): Promise<GatewayOrder> {
+  createOrder(ref: string, amount: number, _customer?: GatewayCustomer): Promise<GatewayOrder> {
     if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("amount must be a positive integer");
-    const orderId = `dummy_order_${topupId}`;
+    const orderId = `dummy_order_${ref}`;
     return Promise.resolve({ gateway: this.name, orderId, checkout: { type: "dummy", order_id: orderId } });
   }
 
@@ -89,6 +120,11 @@ export class DummyGateway implements GatewayAdapter {
     // Compare even when the header is malformed, so timing reveals nothing about the secret.
     const same = timingSafeEqual(given, expected);
     return same && /^[0-9a-f]{64}$/.test(given);
+  }
+
+  /** The dummy gateway keeps no orders: completion goes through POST /wallet/topups/:id/complete. */
+  fetchOrder(orderId: string): Promise<GatewayOrderStatus> {
+    return Promise.reject(new GatewayOrderNotFoundError(orderId));
   }
 
   parseWebhook(body: unknown): ParsedWebhook {
@@ -107,8 +143,21 @@ export class DummyGateway implements GatewayAdapter {
   }
 }
 
-/** The configured gateway, or null when GATEWAY_MODE is not "dummy" (routes answer 503). */
+/** The configured gateway, or null when GATEWAY_MODE or its credentials are missing (routes answer 503). */
 export function gatewayFromEnv(env: Env): GatewayAdapter | null {
-  if (env.GATEWAY_MODE !== "dummy") return null;
-  return new DummyGateway(env.GATEWAY_WEBHOOK_SECRET);
+  const mode = env.GATEWAY_MODE;
+  if (mode === "dummy") return new DummyGateway(env.GATEWAY_WEBHOOK_SECRET);
+  if (mode === "cashfree_sandbox" || mode === "cashfree_production") {
+    const appId = env.CASHFREE_APP_ID;
+    const secretKey = env.CASHFREE_SECRET_KEY;
+    const base = env.SUPABASE_URL?.replace(/\/+$/, "");
+    if (!appId || !secretKey || !base) return null;
+    return new CashfreeGateway({
+      appId,
+      secretKey,
+      environment: mode === "cashfree_sandbox" ? "SANDBOX" : "PRODUCTION",
+      notifyUrl: `${base}/functions/v1/gateway-webhook`,
+    });
+  }
+  return null;
 }
