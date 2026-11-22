@@ -33,6 +33,8 @@ drop function if exists wallet_private.open_gateway_order(uuid, text, uuid, bigi
 drop function if exists wallet_private.credit_gateway_order(text, text, bigint, text);
 drop function if exists wallet_private.gateway_order_status(text);
 drop function if exists wallet_private.expire_gateway_orders();
+drop function if exists wallet_private.gateway_alert(text, uuid, jsonb);
+drop index if exists wallet.alerts_gateway_once;
 drop table if exists wallet.gateway_orders;
 
 -- spend_tokens_for_order as in 202611170003.

@@ -421,3 +421,74 @@ begin
     perform tst.eq(wallet_private.expire_gateway_orders(), 0, 'second sweep: nothing left');
 end;
 $$;
+
+-- ---------------------------------------------------------------- (g) refused credits leave a trace; gateway alerts deduplicated
+create function pg_temp.alerts(p_kind text, p_gw uuid) returns bigint language sql stable as $$
+    select count(*) from wallet.alerts where kind = p_kind and subject = p_gw::text;
+$$;
+
+do $$
+declare
+    u   uuid := tst.mk_user('00000022-0000-4000-8000-000000000051', 'g1.22@test');
+    ord uuid := pg_temp.mk_order(u, jsonb_build_array(pg_temp.item('sin-1', 1)), 4999);
+    gid uuid;
+    tid uuid;
+    gt  uuid;
+    gp  uuid := (select id from wallet.gateway_orders where gateway_order_id = 't22_ord_3');
+    g1  uuid := (select id from wallet.gateway_orders where gateway_order_id = 't22_ord_1');
+    a   jsonb;
+    n   bigint;
+    j   jsonb;
+begin
+    gid := (pg_temp.open(u, 'order', ord, 4999, 't22_mm_1')->>'id')::uuid;
+
+    -- AMOUNT_MISMATCH: an alert with both amounts, nothing else changes; a retry adds no second alert
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_mm_1', 'pay_22_mm', 5000, 'upi'), 'AMOUNT_MISMATCH',
+                     'mismatch');
+    perform tst.eq(pg_temp.alerts('gateway_amount_mismatch', gid), 1::bigint, 'mismatch alerted');
+    select detail into a from wallet.alerts where kind = 'gateway_amount_mismatch' and subject = gid::text;
+    perform tst.eq(a->>'gateway_order_id', 't22_mm_1', 'mismatch alert: gateway order id');
+    perform tst.eq(a->>'payment_id', 'pay_22_mm', 'mismatch alert: payment id');
+    perform tst.eq((a->>'amount')::bigint, 4999::bigint, 'mismatch alert: our amount');
+    perform tst.eq((a->>'paid_amount')::bigint, 5000::bigint, 'mismatch alert: their amount');
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_mm_1', 'pay_22_mm', 5000, 'upi'), 'AMOUNT_MISMATCH',
+                     'mismatch retry');
+    perform tst.eq(pg_temp.alerts('gateway_amount_mismatch', gid), 1::bigint, 'mismatch retry: still one alert');
+    perform tst.eq((pg_temp.gw('t22_mm_1')).status, 'created', 'mismatch: gateway order unchanged');
+    perform tst.eq((select payment_status from public.orders where id = ord), 'pending', 'mismatch: order unchanged');
+    perform tst.eq((select count(*) from wallet.ledger_txns where ref_id = gid), 0::bigint, 'mismatch: no ledger');
+    -- another payment id is a separate alert
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_mm_1', 'pay_22_mm2', 1, 'upi'), 'AMOUNT_MISMATCH',
+                     'mismatch, other payment');
+    perform tst.eq(pg_temp.alerts('gateway_amount_mismatch', gid), 2::bigint, 'other payment id: second alert');
+
+    -- TOPUP_INVALID from credit_topup: alerted once, nothing credited
+    j := public.wallet_svc_create_topup(u, 300, 'cashfree', 't22_ti_1');
+    tid := (j->>'topup_id')::uuid;
+    gt := (pg_temp.open(u, 'topup', tid, 300, 't22_ti_1')->>'id')::uuid;
+    update wallet.topups set status = 'failed' where id = tid;
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_ti_1', 'pay_22_ti', 300, 'upi'), 'TOPUP_INVALID',
+                     'top-up refused by credit_topup');
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_ti_1', 'pay_22_ti', 300, 'upi'), 'TOPUP_INVALID',
+                     'top-up refused again');
+    perform tst.eq(pg_temp.alerts('gateway_topup_refused', gt), 1::bigint, 'top-up refusal alerted once');
+    select detail into a from wallet.alerts where kind = 'gateway_topup_refused' and subject = gt::text;
+    perform tst.eq(a->>'payment_id' || '/' || (a->>'amount') || '/' || (a->>'paid_amount') || '/' || (a->>'code'),
+                   'pay_22_ti/300/300/TOPUP_INVALID', 'top-up refusal alert detail');
+    perform tst.eq((pg_temp.gw('t22_ti_1')).status, 'created', 'top-up refusal: gateway order unchanged');
+    perform tst.eq(tst.balance(u), 0::bigint, 'top-up refusal: no tokens');
+
+    -- duplicate payment on a paid order and a reused payment id: retries add no second alert
+    n := pg_temp.alerts('gateway_duplicate_payment', gp);
+    perform tst.ok(public.wallet_svc_credit_gateway_order('t22_ord_3', 'pay_22_dup', 9998, 'upi'), 'duplicate payment');
+    perform tst.ok(public.wallet_svc_credit_gateway_order('t22_ord_3', 'pay_22_dup', 9998, 'upi'), 'duplicate payment again');
+    perform tst.eq(pg_temp.alerts('gateway_duplicate_payment', gp), n + 1, 'duplicate payment alerted once');
+    perform tst.eq((select detail->>'payment_id' from wallet.alerts where kind = 'gateway_duplicate_payment'
+                     and subject = gp::text and detail->>'payment_id' = 'pay_22_dup'), 'pay_22_dup',
+                   'duplicate alert carries payment_id');
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_mm_1', 'pay_22_1', 4999, 'upi'), 'BAD_REQUEST', 'reused id');
+    perform tst.code(public.wallet_svc_credit_gateway_order('t22_mm_1', 'pay_22_1', 4999, 'upi'), 'BAD_REQUEST', 'reused id again');
+    perform tst.eq(pg_temp.alerts('gateway_payment_reused', gid), 1::bigint, 'reuse alerted once');
+    perform tst.eq(pg_temp.alerts('gateway_payment_unapplied', g1), 1::bigint, 'unapplied alerted once (replayed in b)');
+end;
+$$;

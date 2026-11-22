@@ -48,6 +48,22 @@
 -- The catalog price sums move into order_catalog_price / pass_catalog_price, shared with
 -- spend_tokens_for_order (202611170003) and spend_tokens_for_ticket (202611210011), which are replaced
 -- (create or replace, same behaviour).
+-- Alerts (wallet.alerts, subject = the gateway order id, detail carries gateway_order_id and payment_id):
+--   gateway_amount_mismatch   - AMOUNT_MISMATCH: amount = ours, paid_amount = theirs; nothing else changes;
+--   gateway_topup_refused     - credit_topup refused the top-up (TOPUP_INVALID; code in the detail);
+--   gateway_payment_reused    - the payment id already paid another gateway order;
+--   gateway_duplicate_payment - another payment id on an order that is paid already;
+--   gateway_payment_unapplied - needs_refund (above).
+-- Each (kind, gateway order, payment id) is alerted once (alerts_gateway_once; wallet_private.gateway_alert
+-- inserts with on conflict do nothing), so webhook retries and replays add no rows.
+--
+-- For Task 3 (the edge), which must handle:
+--   * payment groups: map every Cashfree payment group onto upi | card | netbanking | wallet (unknown groups
+--     -> wallet); anything else is BAD_REQUEST here and the webhook would be retried forever;
+--   * reused rows ({reused: true}): GET /orders/{gateway_order_id} for the payment_session_id (not stored
+--     here); on a 404 (the Cashfree order was never created) POST /orders again with the same order_id;
+--   * replays ({replay: true}) and the refusals above: answer the webhook 200 so Cashfree stops retrying.
+--
 -- Public wrappers (service_role only): wallet_svc_open_gateway_order, wallet_svc_credit_gateway_order,
 -- wallet_svc_gateway_order_status. Reverse with 202611220012_gateway_orders.down.sql.
 
@@ -260,6 +276,23 @@ $$;
 -- Gateway orders
 -- ===========================================================================
 
+-- One alert per (kind, gateway order, payment id) for the gateway alert kinds.
+create unique index alerts_gateway_once on wallet.alerts (kind, subject, (detail->>'payment_id'))
+    where kind in ('gateway_amount_mismatch', 'gateway_topup_refused', 'gateway_payment_reused',
+                   'gateway_duplicate_payment', 'gateway_payment_unapplied');
+
+-- Inserts a gateway alert unless the same (kind, gateway order, payment id) is alerted already.
+create function wallet_private.gateway_alert(p_kind text, p_gateway_order uuid, p_detail jsonb)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+    insert into wallet.alerts (kind, subject, detail)
+    values (p_kind, p_gateway_order::text, p_detail)
+    on conflict do nothing;
+$$;
+
 create function wallet_private.open_gateway_order(
     p_user uuid, p_kind text, p_ref uuid, p_amount bigint, p_gateway text, p_gateway_order_id text,
     p_expires_at timestamptz)
@@ -423,15 +456,17 @@ begin
        for update;
 
     if p_amount <> r_gw.amount then
+        perform wallet_private.gateway_alert('gateway_amount_mismatch', r_gw.id,
+            jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id,
+                               'amount', r_gw.amount, 'paid_amount', p_amount));
         return wallet_private.err('AMOUNT_MISMATCH');
     end if;
 
     if r_gw.status = 'paid' then
         if r_gw.paid_payment_id is distinct from p_payment_id then
-            insert into wallet.alerts (kind, subject, detail)
-            values ('gateway_duplicate_payment', r_gw.id::text,
-                    jsonb_build_object('gateway_order_id', p_gateway_order_id, 'paid_payment_id', r_gw.paid_payment_id,
-                                       'duplicate_payment_id', p_payment_id, 'amount', p_amount));
+            perform wallet_private.gateway_alert('gateway_duplicate_payment', r_gw.id,
+                jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id,
+                                   'paid_payment_id', r_gw.paid_payment_id, 'amount', p_amount));
         end if;
         return jsonb_strip_nulls(jsonb_build_object(
             'ok', true, 'replay', true, 'id', r_gw.id, 'kind', r_gw.kind, 'ref_id', r_gw.ref_id,
@@ -444,15 +479,17 @@ begin
     -- that already paid another gateway order.
     perform pg_advisory_xact_lock(1381388849 /* 'RVR1' */, hashtext(p_payment_id));
     if exists (select 1 from wallet.gateway_orders g where g.paid_payment_id = p_payment_id and g.id <> r_gw.id) then
-        insert into wallet.alerts (kind, subject, detail)
-        values ('gateway_payment_reused', r_gw.id::text,
-                jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id, 'amount', p_amount));
+        perform wallet_private.gateway_alert('gateway_payment_reused', r_gw.id,
+            jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id, 'amount', p_amount));
         return wallet_private.err('BAD_REQUEST');
     end if;
 
     if r_gw.kind = 'topup' then
         v_res := wallet_private.credit_topup(p_gateway_order_id, p_payment_id, p_amount);
         if (v_res->>'ok') is distinct from 'true' then
+            perform wallet_private.gateway_alert('gateway_topup_refused', r_gw.id,
+                jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id,
+                                   'amount', r_gw.amount, 'paid_amount', p_amount, 'code', v_res->>'code'));
             return v_res;
         end if;
         v_outcome := 'paid';
@@ -489,10 +526,9 @@ begin
                 raise exception 'credit_gateway_order: ticket % could not be refunded', r_gw.ref_id;
             end if;
         elsif v_outcome = 'needs_refund' then
-            insert into wallet.alerts (kind, subject, detail)
-            values ('gateway_payment_unapplied', r_gw.id::text,
-                    jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id,
-                                       'kind', r_gw.kind, 'ref_id', r_gw.ref_id, 'amount', p_amount));
+            perform wallet_private.gateway_alert('gateway_payment_unapplied', r_gw.id,
+                jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id,
+                                   'kind', r_gw.kind, 'ref_id', r_gw.ref_id, 'amount', p_amount));
         end if;
     end if;
 
@@ -590,7 +626,8 @@ revoke all on function wallet_private.credit_gateway_order(text, text, bigint, t
     from public, anon, authenticated, service_role;
 revoke all on function wallet_private.gateway_order_status(text)          from public, anon, authenticated, service_role;
 revoke all on function wallet_private.expire_gateway_orders()             from public, anon, authenticated, service_role;
--- The price helpers are only called by the definer RPCs (as the owner), so nobody gets EXECUTE.
+revoke all on function wallet_private.gateway_alert(text, uuid, jsonb)    from public, anon, authenticated, service_role;
+-- The price helpers and gateway_alert are only called by the definer RPCs (as the owner), so nobody gets EXECUTE.
 grant execute on function wallet_private.open_gateway_order(uuid, text, uuid, bigint, text, text, timestamptz) to service_role;
 grant execute on function wallet_private.credit_gateway_order(text, text, bigint, text) to service_role;
 grant execute on function wallet_private.gateway_order_status(text) to service_role;

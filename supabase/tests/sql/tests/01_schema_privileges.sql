@@ -72,7 +72,7 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 74, 'wallet_private function count (52 + 4 trigger functions, incl. 0009 extend_wallet_lots, + 9 party helpers of 0010 + 3 of 0011: party_ticket_problem, ticket_party_gate, refund_ticket + 6 of 0012: order_catalog_price, pass_catalog_price, open_gateway_order, credit_gateway_order, gateway_order_status, expire_gateway_orders)');
+    perform tst.eq(n, 75, 'wallet_private function count (52 + 4 trigger functions, incl. 0009 extend_wallet_lots, + 9 party helpers of 0010 + 3 of 0011: party_ticket_problem, ticket_party_gate, refund_ticket + 7 of 0012: order_catalog_price, pass_catalog_price, open_gateway_order, credit_gateway_order, gateway_order_status, expire_gateway_orders, gateway_alert)');
     -- get_wallet runs expire_lots first, so it (and its wrapper) must be VOLATILE.
     perform tst.eq((select provolatile from pg_proc where oid = 'wallet_private.get_wallet(uuid)'::regprocedure), 'v'::"char",
                    'get_wallet is volatile');
