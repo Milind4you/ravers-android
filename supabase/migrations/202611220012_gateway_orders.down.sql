@@ -1,8 +1,9 @@
 -- Reverses 202611220012_gateway_orders.sql: unschedules wallet_expire_gateway_orders, drops the gateway
 -- order functions, wrappers and wallet.gateway_orders, restores spend_tokens_for_order (202611170003) and
--- spend_tokens_for_ticket (202611210011) without the shared price helpers, drops the helpers,
--- tickets.payment_method and token_loads_enabled, and restores orders_payment_method_check and the ledger
--- txn kinds (202611210011). Refuses while any gateway order exists or anything was paid by netbanking /
+-- spend_tokens_for_ticket (202611210011) without the shared price helpers, drops the helpers and
+-- token_loads_enabled, and restores orders_payment_method_check, the ledger txn kinds (202611210011) and the
+-- live tickets_payment_method_check (null, upi, card, tokens). tickets.payment_method itself predates this
+-- migration on live and is kept. Refuses while any gateway order exists or anything was paid by netbanking /
 -- wallet or through a gateway order (those rows cannot fit the old checks, and the gateway orders are the
 -- record of captured money).
 
@@ -11,7 +12,7 @@ begin
     if exists (select 1 from wallet.gateway_orders)
        or exists (select 1 from wallet.ledger_txns x where x.kind = 'gateway_payment')
        or exists (select 1 from public.orders o where o.payment_method in ('netbanking', 'wallet'))
-       or exists (select 1 from public.tickets t where t.payment_method is not null) then
+       or exists (select 1 from public.tickets t where t.payment_method in ('netbanking', 'wallet')) then
         raise exception 'cannot reverse: gateway orders or gateway payments exist';
     end if;
 end $$;
@@ -172,7 +173,9 @@ alter table wallet.ledger_txns add constraint ledger_txns_kind_check check
     (kind in ('topup', 'payment', 'reversal', 'forfeit', 'payout', 'adjustment', 'order', 'ticket',
               'admin_receipt', 'test_grant', 'test_reclass', 'refund'));
 
-alter table public.tickets drop column if exists payment_method;
+alter table public.tickets drop constraint if exists tickets_payment_method_check;
+alter table public.tickets add constraint tickets_payment_method_check
+    check (payment_method is null or payment_method in ('upi', 'card', 'tokens'));
 
 alter table public.orders drop constraint orders_payment_method_check;
 alter table public.orders add constraint orders_payment_method_check check (payment_method in ('upi', 'card', 'tokens'));

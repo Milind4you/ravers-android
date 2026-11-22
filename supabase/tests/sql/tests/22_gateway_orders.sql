@@ -107,8 +107,8 @@ begin
                      where table_schema = 'public' and table_name = 'tickets' and column_name = 'payment_method'),
                    'YES', 'tickets.payment_method is nullable');
     perform tst.eq(pg_get_constraintdef((select oid from pg_constraint where conname = 'tickets_payment_method_check')),
-                   'CHECK ((payment_method = ANY (ARRAY[''upi''::text, ''card''::text, ''tokens''::text, ''netbanking''::text, ''wallet''::text])))',
-                   'tickets_payment_method_check same as orders');
+                   'CHECK (((payment_method IS NULL) OR (payment_method = ANY (ARRAY[''upi''::text, ''card''::text, ''tokens''::text, ''netbanking''::text, ''wallet''::text]))))',
+                   'tickets_payment_method_check: null or the orders methods');
     perform tst.eq(pg_get_constraintdef((select oid from pg_constraint where conname = 'ledger_txns_kind_check'))
                    like '%''gateway_payment''%', true, 'ledger kind gateway_payment');
     foreach f in array array['public.wallet_svc_open_gateway_order(uuid, text, uuid, bigint, text, text, timestamptz)',

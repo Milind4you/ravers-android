@@ -42,8 +42,8 @@
 -- 30-minute order_expiry_time; the cron job runs every 10 minutes as wallet_expire_gateway_orders, skipped
 -- where pg_cron is missing). Tickets and orders stay pending, so they can be paid again.
 --
--- Also: orders_payment_method_check gains netbanking and wallet; public.tickets gets a nullable
--- payment_method with the same check; ledger txn kind 'gateway_payment'; app_config token_loads_enabled =
+-- Also: orders_payment_method_check gains netbanking and wallet; public.tickets.payment_method (nullable,
+-- already on live; added if missing) gets the same methods in tickets_payment_method_check; ledger txn kind 'gateway_payment'; app_config token_loads_enabled =
 -- true (the edge reads it; the owner keeps it off in cashfree_production until the RBI question is cleared).
 -- The catalog price sums move into order_catalog_price / pass_catalog_price, shared with
 -- spend_tokens_for_order (202611170003) and spend_tokens_for_ticket (202611210011), which are replaced
@@ -75,9 +75,12 @@ alter table public.orders drop constraint orders_payment_method_check;
 alter table public.orders add constraint orders_payment_method_check
     check (payment_method in ('upi', 'card', 'tokens', 'netbanking', 'wallet'));
 
-alter table public.tickets add column payment_method text null;
+-- Live already has tickets.payment_method (nullable) with tickets_payment_method_check = null or
+-- ('upi','card','tokens'); a fresh database may not. Keep the column, widen the check.
+alter table public.tickets add column if not exists payment_method text null;
+alter table public.tickets drop constraint if exists tickets_payment_method_check;
 alter table public.tickets add constraint tickets_payment_method_check
-    check (payment_method in ('upi', 'card', 'tokens', 'netbanking', 'wallet'));
+    check (payment_method is null or payment_method in ('upi', 'card', 'tokens', 'netbanking', 'wallet'));
 
 alter table wallet.ledger_txns drop constraint ledger_txns_kind_check;
 alter table wallet.ledger_txns add constraint ledger_txns_kind_check check

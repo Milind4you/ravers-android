@@ -47,10 +47,15 @@ alter default privileges for role postgres grant all on sequences to anon, authe
 alter default privileges for role postgres grant all on functions to anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------
--- public.orders / public.tickets: stubs of the live app tables (columns, checks, RLS policies and grants
--- as on the real project, 16 Nov 2026). They are not created by any wallet migration; the token checkout
--- migration (202611170003) only widens orders_payment_method_check and adds the spend RPCs. The
--- payment_method check here is the ORIGINAL ('upi','card') so that widening is exercised.
+-- public.orders / public.tickets: stubs of the live app tables (columns, checks, indexes, RLS policies and
+-- grants as on the real project, re-checked read-only on 23 Nov 2026). They are not created by any wallet
+-- migration. Deliberate differences from live:
+--   * orders_payment_method_check is the ORIGINAL ('upi','card') so 202611170003's widening is exercised
+--     (live already has 'tokens' from it);
+--   * id has default gen_random_uuid() (live has no default; the app sends the id) so tests can insert
+--     without one;
+--   * live's app trigger ticket_creates_event_room (chat rooms, outside the wallet) is not stubbed.
+-- tickets.payment_method and its check exist on live before 202611220012 (null, upi, card, tokens).
 create table if not exists public.orders (
     id               uuid primary key default gen_random_uuid(),
     user_id          uuid not null references auth.users (id) on delete cascade,
@@ -61,7 +66,7 @@ create table if not exists public.orders (
     payment_method   text not null,
     payment_status   text not null default 'pending',
     status           text not null default 'Placed',
-    checkout_source  text,
+    checkout_source  text not null,
     placed_at        timestamptz not null default now(),
     constraint orders_checkout_source_check check (checkout_source in ('direct', 'vault')),
     constraint orders_currency_check check (currency = 'INR'),
@@ -72,12 +77,13 @@ create table if not exists public.orders (
     constraint orders_status_check check (status in ('Placed', 'Confirmed', 'Shipped', 'Delivered', 'Cancelled')),
     constraint orders_total_check check (total between 0 and 1000000000)
 );
+create index if not exists orders_user_placed_at on public.orders (user_id, placed_at desc);
 alter table public.orders enable row level security;
-drop policy if exists orders_insert_own on public.orders;
-create policy orders_insert_own on public.orders for insert to authenticated
-    with check (user_id = auth.uid() and payment_status = 'pending' and status = 'Placed');
+drop policy if exists orders_insert_own_pending on public.orders;
+create policy orders_insert_own_pending on public.orders for insert to authenticated
+    with check (user_id = (select auth.uid()) and payment_status = 'pending' and status = 'Placed');
 drop policy if exists orders_select_own on public.orders;
-create policy orders_select_own on public.orders for select to authenticated using (user_id = auth.uid());
+create policy orders_select_own on public.orders for select to authenticated using (user_id = (select auth.uid()));
 revoke all on public.orders from public, anon, authenticated;
 grant select on public.orders to authenticated;
 grant all on public.orders to service_role;
@@ -95,23 +101,27 @@ create table if not exists public.tickets (
     status         text not null default 'Pending',
     code           text unique,
     booked_at      timestamptz not null default now(),
-    constraint tickets_event_id_check check (coalesce(event->>'id', '') <> '' and event->>'id' = event_id),
-    constraint tickets_tier_price_check check (jsonb_typeof(tier->'price') = 'number'
-                                               and (tier->>'price')::numeric * quantity = total),
+    payment_method text,
+    constraint tickets_check check (coalesce(length(event->>'id'), 0) > 0 and event_id = event->>'id'),
+    constraint tickets_check1 check (jsonb_typeof(tier->'price') = 'number'
+                                     and (tier->>'price')::numeric * quantity::numeric = total::numeric),
     constraint tickets_currency_check check (currency = 'INR'),
     constraint tickets_event_check check (jsonb_typeof(event) = 'object'),
     constraint tickets_tier_check check (jsonb_typeof(tier) = 'object'),
+    constraint tickets_payment_method_check check (payment_method is null or payment_method in ('upi', 'card', 'tokens')),
     constraint tickets_payment_status_check check (payment_status in ('pending', 'paid', 'failed', 'refunded')),
     constraint tickets_quantity_check check (quantity between 1 and 20),
     constraint tickets_status_check check (status in ('Pending', 'Confirmed', 'Used', 'Cancelled')),
+    constraint tickets_total_check check (total between 0 and 1000000000),
     constraint tickets_user_id_event_id_key unique (user_id, event_id)
 );
+create index if not exists tickets_user_booked_at on public.tickets (user_id, booked_at desc);
 alter table public.tickets enable row level security;
-drop policy if exists tickets_insert_own on public.tickets;
-create policy tickets_insert_own on public.tickets for insert to authenticated
-    with check (user_id = auth.uid() and payment_status = 'pending' and code is null);
+drop policy if exists tickets_insert_own_pending on public.tickets;
+create policy tickets_insert_own_pending on public.tickets for insert to authenticated
+    with check (user_id = (select auth.uid()) and payment_status = 'pending' and status = 'Pending' and code is null);
 drop policy if exists tickets_select_own on public.tickets;
-create policy tickets_select_own on public.tickets for select to authenticated using (user_id = auth.uid());
+create policy tickets_select_own on public.tickets for select to authenticated using (user_id = (select auth.uid()));
 revoke all on public.tickets from public, anon, authenticated;
 grant select on public.tickets to authenticated;
 grant all on public.tickets to service_role;
