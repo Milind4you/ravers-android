@@ -92,13 +92,19 @@ import com.ravers.app.features.checkout.TEST_PAYMENT_APPROVED_MS
 import com.ravers.app.features.checkout.TEST_PAYMENT_PROCESSING_MS
 import com.ravers.app.features.checkout.TestPaymentGateway
 import com.ravers.app.features.checkout.TestPaymentPhase
-import com.ravers.app.features.checkout.GatewayMode
 import com.ravers.app.features.checkout.GatewayPayResult
-import com.ravers.app.features.checkout.PAYMENTS_UNAVAILABLE
+import com.ravers.app.features.checkout.PAYMENTS_UNREACHABLE
+import com.ravers.app.features.checkout.PayAction
+import com.ravers.app.features.checkout.TOPUP_STILL_PROCESSING
+import com.ravers.app.features.checkout.payActionFor
+import com.ravers.app.features.checkout.tokenLoadsShown
+import com.ravers.app.features.checkout.topUpPayBlocked
 import com.ravers.app.features.checkout.PAYMENT_PROCESSING
 import com.ravers.app.features.checkout.PAYMENT_PROCESSING_TITLE
 import com.ravers.app.features.checkout.PhonePrompt
 import com.ravers.app.features.checkout.payWithGateway
+import com.ravers.app.core.wallet.FailureKind
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
@@ -161,13 +167,14 @@ fun WalletVaultSection(modifier: Modifier = Modifier) {
                 KeySetupCard(onError = { alert = it })
 
                 val frozen = snapshot?.isFrozen == true
+                val loadsOn = tokenLoadsShown(session.gatewayConfig)
                 if (snapshot == null || (snapshot.balance <= 0 && snapshot.lots.none { it.remaining > 0 })) {
                     RvEmptyState(
                         symbol = "creditcard",
                         title = "No Rave Tokens yet",
                         message = "Load Rave Tokens once, then pay at any RAVERS.IN party and in the store, even offline.",
-                        actionTitle = if (frozen) null else "LOAD TOKENS",
-                        onAction = if (frozen) null else ({ showTopUp = true }),
+                        actionTitle = if (frozen || !loadsOn) null else "LOAD TOKENS",
+                        onAction = if (frozen || !loadsOn) null else ({ showTopUp = true }),
                     )
                 } else {
                     SectionHeader("Your Rave Tokens")
@@ -352,7 +359,7 @@ fun TokensCard(onPay: () -> Unit, onLoad: () -> Unit, modifier: Modifier = Modif
         Spacer(Modifier.height(RvSpace.m))
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             RvButton("PAY", onPay, Modifier.weight(1f), enabled = readiness.isReady, leadingSymbol = "qrcode", height = 48.dp)
-            RvButton("LOAD", onLoad, Modifier.weight(1f), variant = RvButtonVariant.Secondary, enabled = !readiness.frozen, height = 48.dp)
+            RvButton("LOAD", onLoad, Modifier.weight(1f), variant = RvButtonVariant.Secondary, enabled = !readiness.frozen && tokenLoadsShown(LocalSession.current.gatewayConfig), height = 48.dp)
         }
     }
 }
@@ -504,7 +511,7 @@ private fun TopUpScreen(onClose: () -> Unit) {
         paying = true
         scope.launch {
             try {
-                when (val r = session.payWithGateway(act, phone) { p -> session.gatewayPayments.startTopup(amount, p) }) {
+                when (val r = session.payWithGateway(act, phone, topup = true) { p -> session.gatewayPayments.startTopup(amount, p) }) {
                     is GatewayPayResult.Paid -> {
                         haptics.confirm()
                         store.load()
@@ -514,20 +521,29 @@ private fun TopUpScreen(onClose: () -> Unit) {
                     is GatewayPayResult.Failed -> { haptics.reject(); fail(LOAD_FAILED_TITLE, r.message) }
                     GatewayPayResult.PhoneRequired -> askPhone = true
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                haptics.reject()
+                fail(LOAD_FAILED_TITLE, WalletMessages.forFailure(FailureKind.Server))
             } finally {
                 paying = false
             }
         }
     }
 
+    // An earlier load still unsettled at the gateway: no second PAY (it could charge twice). Re-checked on open.
+    val loadPending = topUpPayBlocked(session.pendingPayments)
+    val loadsOn = tokenLoadsShown(session.gatewayConfig)
+    LaunchedEffect(session) { session.confirmPendingPayments() }
+
     fun proceed() {
-        if (paying) return
+        if (paying || topUpPayBlocked(session.pendingPayments)) return
         scope.launch {
-            when (session.gatewayConfig.current()) {
-                GatewayMode.Dummy -> phase = TestPaymentPhase.Review
-                GatewayMode.Cashfree -> payWithGateway()
-                GatewayMode.Unavailable -> fail(LOAD_FAILED_TITLE, PAYMENTS_UNAVAILABLE)
-                null -> fail(LOAD_FAILED_TITLE, WalletMessages.NETWORK)
+            when (payActionFor(session.gatewayConfig.current())) {
+                PayAction.Simulated -> phase = TestPaymentPhase.Review
+                PayAction.Gateway -> payWithGateway()
+                PayAction.Unreachable -> fail(LOAD_FAILED_TITLE, PAYMENTS_UNREACHABLE)
             }
         }
     }
@@ -576,13 +592,17 @@ private fun TopUpScreen(onClose: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                 }
+                when {
+                    !loadsOn -> RvBanner(WalletMessages.forCode("TOKEN_LOADS_OFF"))
+                    loadPending -> RvBanner(TOPUP_STILL_PROCESSING)
+                }
                 Spacer(Modifier.height(RvSpace.l))
             }
             Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
                 RvButton(
                     "PAY ${Fmt.rupees(amount)} FOR ${RaveTokens.label(amount)}",
                     onClick = ::proceed,
-                    enabled = agreed,
+                    enabled = agreed && !loadPending && loadsOn,
                     loading = paying,
                 )
             }

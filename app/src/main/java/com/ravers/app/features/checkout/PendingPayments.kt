@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ravers.app.core.model.PaymentMode
-import com.ravers.app.core.wallet.FailureKind
 import com.ravers.app.core.wallet.GatewayConfirmResponse
 import com.ravers.app.core.wallet.WalletKv
 import com.ravers.app.core.wallet.WalletResult
@@ -21,30 +20,42 @@ import kotlinx.coroutines.sync.Mutex
 
 /** The server's payment gateway (`GET /wallet/config` `gateway_mode`). */
 enum class GatewayMode {
-    /** Simulated payments: today's test-mode flow and copy. */
+    /** Simulated payments: today's test-mode flow and copy. Also no mode or an unknown one. */
     Dummy,
     /** Cashfree sandbox or production: real checkout, no test-mode copy. */
-    Cashfree,
-    /** No gateway configured on the server: card and UPI can't be paid. */
-    Unavailable;
+    Cashfree;
 
     companion object {
-        fun parse(raw: String?): GatewayMode = when {
-            raw == "dummy" -> Dummy
-            raw == "cashfree_sandbox" || raw == "cashfree_production" -> Cashfree
-            else -> Unavailable
+        fun parse(raw: String?): GatewayMode = when (raw) {
+            "cashfree_sandbox", "cashfree_production" -> Cashfree
+            else -> Dummy
         }
     }
 }
 
-/** The "Test mode: payments are simulated" copy shows only for the dummy gateway (null: not known yet). */
-fun showsTestModeCopy(mode: GatewayMode?): Boolean = mode == GatewayMode.Dummy
+/**
+ * The "Test mode: payments are simulated" copy: shown unless the gateway is Cashfree. Before the mode is
+ * known ([mode] null, nothing cached) it shows, as today.
+ */
+fun showsTestModeCopy(mode: GatewayMode?): Boolean = mode != GatewayMode.Cashfree
+
+/** What a card / UPI pay tap does for a gateway mode (null: not known and couldn't be fetched). */
+enum class PayAction { Simulated, Gateway, Unreachable }
+
+fun payActionFor(mode: GatewayMode?): PayAction = when (mode) {
+    GatewayMode.Dummy -> PayAction.Simulated
+    GatewayMode.Cashfree -> PayAction.Gateway
+    // Never fall back to a simulated payment when we don't know the mode.
+    null -> PayAction.Unreachable
+}
 
 const val PAYMENT_PROCESSING = "Payment processing. We'll update it shortly."
 const val PAYMENT_PROCESSING_TITLE = "Payment processing"
 const val PAYMENT_FAILED = "Payment didn't go through. Try again."
 const val PAYMENT_FAILED_TITLE = "Payment failed"
-const val PAYMENTS_UNAVAILABLE = "Card and UPI payments aren't available right now. Try again later."
+const val PAYMENTS_UNREACHABLE = "Couldn't reach payments. Try again."
+const val PAYMENT_SCREEN_FAILED = "Couldn't open the payment screen. Try again."
+const val TOPUP_STILL_PROCESSING = "Your last load is still processing. We'll update it shortly."
 
 /** What the pay flow tells the screen. */
 sealed interface GatewayPayResult {
@@ -52,7 +63,7 @@ sealed interface GatewayPayResult {
     data class Paid(val balance: Long?) : GatewayPayResult
     /** Not settled yet (or the confirm call was lost): [PAYMENT_PROCESSING]; recovery confirms it later. */
     data object Processing : GatewayPayResult
-    /** Not paid; the order or pass stays pending so it can be paid again. */
+    /** Not paid (as far as the app knows); the order or pass stays pending so it can be paid again. */
     data class Failed(val message: String) : GatewayPayResult
     /** The server needs a mobile number: show [PhonePrompt] and run again with it. */
     data object PhoneRequired : GatewayPayResult
@@ -61,29 +72,44 @@ sealed interface GatewayPayResult {
 /**
  * Gateway orders opened on this device whose outcome isn't known yet. Each id is remembered before the
  * SDK opens and confirmed with the server on app start, resume and when Vault or Wallet opens; it is
- * forgotten once the server says paid or failed. Only ids are stored (no amounts, no personal data).
+ * forgotten once the server says paid or failed (or doesn't know it). Only ids are stored (no amounts,
+ * no personal data). Token loads are also listed separately, so the load sheet can refuse a second PAY
+ * while one is unsettled ([hasPendingTopup]).
  */
 class PendingPayments(private val kv: WalletKv) {
     private val lock = Any()
     private val running = Mutex()
 
-    val ids: List<String>
-        get() = synchronized(lock) { read() }
+    /** True while a token load opened here is still unsettled. Compose state. */
+    var hasPendingTopup by mutableStateOf(read(TOPUPS).isNotEmpty())
+        private set
 
-    /** Remembers [gatewayOrderId], committed to disk before returning. Invalid ids are ignored. */
-    fun remember(gatewayOrderId: String) {
+    val ids: List<String>
+        get() = synchronized(lock) { read(KEY) }
+
+    /** Remembers [gatewayOrderId] ([topup]: a token load), committed to disk before returning. */
+    fun remember(gatewayOrderId: String, topup: Boolean = false) {
         if (!isGatewayOrderId(gatewayOrderId)) return
         synchronized(lock) {
-            val current = read()
-            if (gatewayOrderId in current) return
-            write((current + gatewayOrderId).takeLast(MAX_IDS))
+            val current = read(KEY)
+            val topups = read(TOPUPS)
+            val nextIds = if (gatewayOrderId in current) current else (current + gatewayOrderId).takeLast(MAX_IDS)
+            val nextTopups = (if (topup && gatewayOrderId !in topups) topups + gatewayOrderId else topups).filter { it in nextIds }
+            write(nextIds, nextTopups)
         }
     }
 
     fun forget(gatewayOrderId: String) {
         synchronized(lock) {
-            val current = read()
-            if (gatewayOrderId in current) write(current - gatewayOrderId)
+            write(read(KEY) - gatewayOrderId, read(TOPUPS) - gatewayOrderId)
+        }
+    }
+
+    /** Keeps [gatewayOrderId] for recovery but stops it blocking a new token load. */
+    fun unblock(gatewayOrderId: String) {
+        synchronized(lock) {
+            val topups = read(TOPUPS)
+            if (gatewayOrderId in topups) write(read(KEY), topups - gatewayOrderId)
         }
     }
 
@@ -91,8 +117,8 @@ class PendingPayments(private val kv: WalletKv) {
 
     /**
      * Confirms every remembered order with the server. Paid and failed (or unknown) orders are forgotten;
-     * pending ones and any that couldn't be checked (no connection, server error) are kept. A call while
-     * another is running returns an empty summary.
+     * pending ones and any that couldn't be checked (no connection, server error, other declines) are
+     * kept. A call while another is running returns an empty summary.
      */
     suspend fun confirmAll(service: GatewayPayments): Summary {
         if (!running.tryLock()) return Summary()
@@ -111,7 +137,11 @@ class PendingPayments(private val kv: WalletKv) {
         }
     }
 
-    /** Maps one confirm answer, forgetting [id] when the answer is final. */
+    /**
+     * Maps one confirm answer. Only an explicit `failed` status or NOT_FOUND / BAD_REQUEST (the server will
+     * never know this order for this account) is final and forgets [id]; with `paid` it is forgotten too.
+     * Anything else keeps it and reads as processing.
+     */
     internal fun settle(id: String, result: WalletResult<GatewayConfirmResponse>): GatewayPayResult = when (result) {
         is WalletResult.Approved -> when (result.value.status) {
             "paid" -> GatewayPayResult.Paid(result.value.balance).also { forget(id) }
@@ -119,33 +149,42 @@ class PendingPayments(private val kv: WalletKv) {
                 .also { forget(id) }
             else -> GatewayPayResult.Processing
         }
-        // Transient: try again later.
-        is WalletResult.Declined -> if (result.code == "RATE_LIMITED") GatewayPayResult.Processing
-        // NOT_FOUND / BAD_REQUEST: the server will never know this order (for this account).
-        else GatewayPayResult.Failed(PAYMENT_FAILED).also { forget(id) }
+        is WalletResult.Declined ->
+            if (result.code in FINAL_DECLINES) GatewayPayResult.Failed(PAYMENT_FAILED).also { forget(id) }
+            else GatewayPayResult.Processing
         is WalletResult.Failure -> GatewayPayResult.Processing
     }
 
-    private fun read(): List<String> =
-        kv.getString(KEY)?.split(SEP)?.filter { it.isNotEmpty() && isGatewayOrderId(it) }.orEmpty()
+    private fun read(key: String): List<String> =
+        kv.getString(key)?.split(SEP)?.filter { it.isNotEmpty() && isGatewayOrderId(it) }.orEmpty()
 
-    private fun write(values: List<String>) {
-        kv.edit(sync = true) { putString(KEY, values.joinToString(SEP).ifEmpty { null }) }
+    private fun write(ids: List<String>, topups: List<String>) {
+        kv.edit(sync = true) {
+            putString(KEY, ids.joinToString(SEP).ifEmpty { null })
+            putString(TOPUPS, topups.joinToString(SEP).ifEmpty { null })
+        }
+        hasPendingTopup = topups.isNotEmpty()
     }
 
     private companion object {
         const val KEY = "gateway.pending.v1"
+        const val TOPUPS = "gateway.pending.topups.v1"
         const val SEP = ","
         /** A bound so a server that never settles can't grow this forever. */
         const val MAX_IDS = 20
+        val FINAL_DECLINES = setOf("NOT_FOUND", "BAD_REQUEST")
     }
 }
+
+/** The load sheet's PAY is refused while an earlier load's gateway order is unsettled (no double charge). */
+fun topUpPayBlocked(pending: PendingPayments): Boolean = pending.hasPendingTopup
 
 /**
  * One card / UPI payment: [start] (a pay route, with [phone] when the user just typed one), then the SDK for
  * a checkout, then always the server's confirm, whatever the SDK said. A pending start skips the SDK.
  * PHONE_REQUIRED becomes [GatewayPayResult.PhoneRequired] only when no phone was sent, so the prompt
- * appears at most once per attempt.
+ * appears at most once per attempt. When the SDK couldn't run and the server has no payment, the result
+ * is [PAYMENT_SCREEN_FAILED] (the id is kept for recovery, but no longer blocks a new token load).
  */
 suspend fun runGatewayPayment(
     phone: String?,
@@ -153,6 +192,7 @@ suspend fun runGatewayPayment(
     start: suspend (phone: String?) -> WalletResult<PayStart>,
     openSdk: suspend (GatewayCheckout) -> SdkOutcome,
     confirm: suspend (gatewayOrderId: String) -> WalletResult<GatewayConfirmResponse>,
+    topup: Boolean = false,
 ): GatewayPayResult {
     val begun = when (val r = start(phone)) {
         is WalletResult.Approved -> r.value
@@ -165,29 +205,40 @@ suspend fun runGatewayPayment(
         is PayStart.Checkout -> begun.gatewayOrderId
         is PayStart.Pending -> begun.gatewayOrderId
     }
-    pending.remember(id)
+    pending.remember(id, topup)
+    var sdkFailed = false
     if (begun is PayStart.Checkout) {
-        try {
-            openSdk(begun.checkout)
+        sdkFailed = try {
+            openSdk(begun.checkout) is SdkOutcome.Failed
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Whatever happened in the SDK, the server decides below.
+            true
         }
     }
-    return pending.settle(id, confirm(id))
+    val result = pending.settle(id, confirm(id))
+    if (sdkFailed && result is GatewayPayResult.Processing) {
+        pending.unblock(id)
+        return GatewayPayResult.Failed(PAYMENT_SCREEN_FAILED)
+    }
+    return result
 }
 
 /**
- * The server's gateway mode for this session ([mode] is null until known), cached on the device so a
- * restart in Cashfree mode never shows pending rows as test-paid. Also drives [PaymentMode.TEST].
+ * The server's gateway mode and token-load switch for this session, cached on the device. [mode] is null
+ * only before it has ever been known. Drives [PaymentMode.TEST]: true only once the mode is known as dummy,
+ * so a pending pass never shows as test-paid while the mode is unknown.
  */
 class GatewayConfigStore(private val service: GatewayPayments, private val kv: WalletKv) {
-    var mode by mutableStateOf<GatewayMode?>(kv.getString(KEY)?.let { runCatching { GatewayMode.valueOf(it) }.getOrNull() })
+    var mode by mutableStateOf(kv.getString(MODE)?.let { runCatching { GatewayMode.valueOf(it) }.getOrNull() })
+        private set
+
+    /** `token_loads_enabled`; null until known. */
+    var tokenLoadsEnabled by mutableStateOf(kv.getString(LOADS)?.toBooleanStrictOrNull())
         private set
 
     init {
-        mode?.let(::applyTestMode)
+        PaymentMode.TEST = mode == GatewayMode.Dummy
     }
 
     /** GET /wallet/config; returns the mode, or the last known one when it can't be fetched. */
@@ -196,28 +247,29 @@ class GatewayConfigStore(private val service: GatewayPayments, private val kv: W
             is WalletResult.Approved -> {
                 val m = GatewayMode.parse(r.value.gatewayMode)
                 mode = m
-                applyTestMode(m)
-                kv.edit(sync = false) { putString(KEY, m.name) }
+                tokenLoadsEnabled = r.value.tokenLoadsEnabled
+                PaymentMode.TEST = m == GatewayMode.Dummy
+                kv.edit(sync = false) {
+                    putString(MODE, m.name)
+                    putString(LOADS, r.value.tokenLoadsEnabled.toString())
+                }
             }
             is WalletResult.Declined, is WalletResult.Failure -> Unit
         }
         return mode
     }
 
-    /** The mode for a pay tap: known, or fetched now. Null when it can't be fetched. */
+    /** The mode for a pay tap: known (or cached), or fetched now. Null when it can't be known. */
     suspend fun current(): GatewayMode? = mode ?: refresh()
 
-    private fun applyTestMode(m: GatewayMode) {
-        PaymentMode.TEST = m != GatewayMode.Cashfree
-    }
-
     private companion object {
-        const val KEY = "gateway.mode.v1"
+        const val MODE = "gateway.mode.v1"
+        const val LOADS = "gateway.token_loads.v1"
     }
 }
 
-/** User-facing message for a failed config fetch on a pay tap. */
-internal fun gatewayModeUnknownMessage(): String = WalletMessages.forFailure(FailureKind.Network)
+/** Load buttons show unless the server said token loads are off (unknown: shown; the server still checks). */
+fun tokenLoadsShown(store: GatewayConfigStore): Boolean = store.tokenLoadsEnabled != false
 
 /**
  * Runs [runGatewayPayment] with this session's pending store and gateway, opening the SDK on [activity].
@@ -227,6 +279,7 @@ internal fun gatewayModeUnknownMessage(): String = WalletMessages.forFailure(Fai
 suspend fun com.ravers.app.app.AppSession.payWithGateway(
     activity: androidx.fragment.app.FragmentActivity,
     phone: String?,
+    topup: Boolean = false,
     start: suspend (phone: String?) -> WalletResult<PayStart>,
 ): GatewayPayResult = runGatewayPayment(
     phone = phone,
@@ -234,4 +287,5 @@ suspend fun com.ravers.app.app.AppSession.payWithGateway(
     start = start,
     openSdk = { activity.payWithCashfree(it) },
     confirm = { gatewayPayments.confirmPayment(it) },
+    topup = topup,
 )

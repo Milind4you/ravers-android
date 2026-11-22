@@ -64,6 +64,7 @@ import com.ravers.app.core.model.Order
 import com.ravers.app.core.model.Product
 import com.ravers.app.core.model.ShippingAddress
 import com.ravers.app.core.model.VaultItem
+import com.ravers.app.core.model.sameUuid
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
@@ -235,8 +236,10 @@ private fun PaymentView(
     val session = LocalSession.current
     val gatewayMode = session.gatewayConfig.mode
     // Card / UPI through Cashfree: the order saved for this checkout (the server then takes it out of the
-    // Vault, so it is kept here for retries) and whether the server asked for a mobile number.
-    var savedOrder by remember { mutableStateOf<Order?>(null) }
+    // Vault, so its id is kept, across recreation too, for retries) and whether the server asked for a
+    // mobile number.
+    var savedOrderID by rememberSaveable { mutableStateOf<String?>(null) }
+    val savedOrder = savedOrderID?.let { id -> vault.orders.firstOrNull { sameUuid(it.id, id) } }
     var askPhone by remember { mutableStateOf(false) }
     val shownItems = savedOrder?.items ?: items
     val total = shownItems.sumOf { it.total }
@@ -337,13 +340,17 @@ private fun PaymentView(
         errorMessage = null
         scope.launch {
             try {
-                val order = savedOrder ?: run {
+                val order = savedOrder ?: savedOrderID?.let { id ->
+                    // Recreated screen: the order is saved; find it in the refreshed history.
+                    vault.load()
+                    vault.orders.firstOrNull { sameUuid(it.id, id) }
+                } ?: run {
                     val method = runCatching { payments.resolve(selectedMethodID, paymentDraft) }
                         .onFailure { if (it is CancellationException) throw it }
                         .getOrNull()
                     method?.let { selectedMethodID = it.id }
                     val kind = method?.kind ?: paymentDraft.kind
-                    vault.placeOrder(requestID, items, address, kind.raw, fromVault, method?.id).also { savedOrder = it }
+                    vault.placeOrder(requestID, items, address, kind.raw, fromVault, method?.id).also { savedOrderID = it.id }
                 }
                 when (val r = session.payWithGateway(act, phone) { p -> session.gatewayPayments.payOrder(order.id, p) }) {
                     is GatewayPayResult.Paid -> {
@@ -379,11 +386,10 @@ private fun PaymentView(
         if (isPlacingOrder) return
         if (payingWithTokens) return payWithTokens()
         scope.launch {
-            when (session.gatewayConfig.current()) {
-                GatewayMode.Dummy -> gateway = TestPaymentPhase.Review
-                GatewayMode.Cashfree -> payWithGateway()
-                GatewayMode.Unavailable -> { errorTitle = "Couldn't place order"; errorMessage = PAYMENTS_UNAVAILABLE }
-                null -> { errorTitle = "Couldn't place order"; errorMessage = gatewayModeUnknownMessage() }
+            when (payActionFor(session.gatewayConfig.current())) {
+                PayAction.Simulated -> gateway = TestPaymentPhase.Review
+                PayAction.Gateway -> payWithGateway()
+                PayAction.Unreachable -> { errorTitle = "Couldn't place order"; errorMessage = PAYMENTS_UNREACHABLE }
             }
         }
     }

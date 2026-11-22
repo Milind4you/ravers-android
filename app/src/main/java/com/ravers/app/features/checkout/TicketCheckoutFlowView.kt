@@ -263,11 +263,10 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         if (isBooking) return
         if (payingWithTokens) return payWithTokens()
         scope.launch {
-            when (session.gatewayConfig.current()) {
-                GatewayMode.Dummy -> gateway = TestPaymentPhase.Review
-                GatewayMode.Cashfree -> payWithGateway()
-                GatewayMode.Unavailable -> errorMessage = PAYMENTS_UNAVAILABLE
-                null -> errorMessage = gatewayModeUnknownMessage()
+            when (payActionFor(session.gatewayConfig.current())) {
+                PayAction.Simulated -> gateway = TestPaymentPhase.Review
+                PayAction.Gateway -> payWithGateway()
+                PayAction.Unreachable -> errorMessage = PAYMENTS_UNREACHABLE
             }
         }
     }

@@ -318,10 +318,10 @@ fun sameUuid(a: String?, b: String?): Boolean = a != null && b != null && a.equa
 
 /**
  * With the dummy gateway, checkout simulates payment and rows stay "pending" on the server. While [TEST]
- * is true the app presents those as test-paid (passes show their QR). It is false once the server reports
- * a Cashfree gateway (GatewayConfigStore), where only a confirmed payment counts. Compose state, so
- * screens update when the mode arrives.
+ * is true the app presents those as test-paid (passes show their QR). GatewayConfigStore sets it true only
+ * once the server's mode is known (cached or fetched) as dummy; until then, and with Cashfree, only a
+ * confirmed payment counts. Compose state, so screens update when the mode arrives.
  */
 object PaymentMode {
-    var TEST: Boolean by mutableStateOf(true)
+    var TEST: Boolean by mutableStateOf(false)
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import com.ravers.app.app.LocalSession
+import com.ravers.app.features.checkout.tokenLoadsShown
 import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
@@ -161,13 +162,17 @@ fun PassTokensRow(kicks: EventKicks, onPay: () -> Unit, onLoad: () -> Unit, modi
         if (kicks.canPay) {
             RvButton("PAY", onPay, Modifier.weight(0.8f), variant = RvButtonVariant.Primary, height = RvSpace.touch)
         }
-        RvButton("LOAD", onLoad, Modifier.weight(0.8f), variant = RvButtonVariant.Secondary, leadingSymbol = "plus", height = RvSpace.touch)
+        if (tokenLoadsShown(LocalSession.current.gatewayConfig)) {
+            RvButton("LOAD", onLoad, Modifier.weight(0.8f), variant = RvButtonVariant.Secondary, leadingSymbol = "plus", height = RvSpace.touch)
+        }
     }
 }
 
 /** Event detail, open wallet event with no tokens yet: invite a LOAD. */
 @Composable
 fun LoadTokensPromptCard(onLoad: () -> Unit, modifier: Modifier = Modifier, message: String = "Load Rave Tokens — skip the bar queue") {
+    // Nothing to invite while the server has token loads switched off.
+    if (!tokenLoadsShown(LocalSession.current.gatewayConfig)) return
     RvCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
