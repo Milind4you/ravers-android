@@ -4,10 +4,12 @@
 //   GET  /wallet
 //   GET  /wallet/events
 //   GET  /wallet/config                 {gateway_mode, token_loads_enabled}        (no wallet flag needed)
-//   POST /wallet/topups                 {amount, phone?} -> {topup_id, gateway, gateway_order_id, checkout}
+//   POST /wallet/topups                 {amount, phone?} -> {topup_id, gateway, gateway_order_id, amount, checkout}
 //   POST /wallet/topups/{id}/complete   dummy gateway only
 //   POST /checkout/orders/{id}/pay      {phone?} -> {gateway_order_id, gateway, amount, checkout}  (no wallet flag)
 //   POST /checkout/tickets/{id}/pay     {phone?} -> {gateway_order_id, gateway, amount, checkout}  (no wallet flag)
+//     (either pay route answers {status: "pending", gateway_order_id, ...} without checkout when the order
+//     is already paid at the gateway but not credited yet: the app confirms it instead)
 //   POST /checkout/{gateway_order_id}/confirm -> {status: paid | pending | failed, outcome?, balance?, code?}
 //   POST /wallet/admin/receive          {qr, amount, order_id, eid}  admin or party admin -> 200 APPROVED / DECLINED
 //   GET  /wallet/admin/receipts         admin or party admin: own receipts, newest 50
@@ -32,6 +34,7 @@ import {
   gatewayFromEnv,
   gatewayModeFromEnv,
   type GatewayOrder,
+  type ResumedOrder,
 } from "../_shared/gateway.ts";
 import { creditGatewayPayment } from "../_shared/gateway_credit.ts";
 import {
@@ -135,11 +138,22 @@ async function failGatewayOrder(deps: Deps, gatewayOrderId: string): Promise<voi
   }
 }
 
+/** Checkout data for the app, or (paid at the gateway, not credited yet) just the id to confirm later. */
+type OpenedCheckout = { gatewayOrderId: string; order: GatewayOrder } | { gatewayOrderId: string; pending: true };
+
+/** The pay routes' answer: the checkout, or {status: "pending"} for an order to confirm instead of paying. */
+function checkoutResponse(gw: GatewayAdapter, amount: number, c: OpenedCheckout, extra: Record<string, unknown> = {}): Response {
+  if ("pending" in c) return ok({ status: "pending", ...extra, gateway_order_id: c.gatewayOrderId, gateway: gw.name, amount });
+  return ok({ ...extra, gateway_order_id: c.gatewayOrderId, gateway: gw.name, amount, checkout: c.order.checkout });
+}
+
 /**
  * Opens (or reuses) the gateway order for a ref and returns its checkout data. `firstRef` is the gateway
- * reference to use for a new order (a top-up's, fixed by create_topup); otherwise a fresh uuid. A reused
- * order the gateway reports expired / for another amount is marked failed and replaced once; one the
- * gateway reports paid is confirmed (credited) and answered 409 ORDER_ALREADY_PAID.
+ * reference to use for a new order (a top-up's, fixed by create_topup); otherwise a fresh uuid. A failed
+ * create is looked up first (lost reply, or a double tap's 409): an order that exists is resumed, the row
+ * is only marked failed when there is none (502). A reused order the gateway reports expired / for another
+ * amount is marked failed and replaced once. One the gateway reports paid is confirmed: credited -> 409
+ * ORDER_ALREADY_PAID; not credited (no payment id yet, refused) -> pending.
  */
 async function openCheckout(
   deps: Deps,
@@ -150,7 +164,7 @@ async function openCheckout(
   amount: number,
   customer: GatewayCustomer,
   firstRef?: string,
-): Promise<{ gatewayOrderId: string; order: GatewayOrder }> {
+): Promise<OpenedCheckout> {
   const route = `pay ${kind}`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const gwRef = attempt === 0 && firstRef ? firstRef : crypto.randomUUID();
@@ -167,31 +181,46 @@ async function openCheckout(
       }),
     );
     const gatewayOrderId = String(opened.gateway_order_id);
+    let resumed: ResumedOrder;
     if (opened.reused !== true) {
-      let order: GatewayOrder;
       try {
-        order = await gw.createOrder(gwRef, amount, customer);
+        const order = await gw.createOrder(gwRef, amount, customer);
+        log("info", "gateway_order_created", { kind, gateway_order_id: gatewayOrderId, amount });
+        return { gatewayOrderId, order };
       } catch (e) {
-        await failGatewayOrder(deps, gatewayOrderId);
+        // The order may exist anyway: the reply was lost after Cashfree made it, or a double tap created it
+        // first ("order already exists", 409). Look it up before giving up on the row.
+        let found: ResumedOrder | null = null;
+        try {
+          found = await gw.resumeOrder(gatewayOrderId, amount, customer, { createIfMissing: false });
+        } catch {
+          found = null;
+        }
+        if (found === null || found.state === "missing" || found.state === "closed") {
+          await failGatewayOrder(deps, gatewayOrderId);
+          throw gatewayDown(route, e);
+        }
+        resumed = found;
+      }
+    } else {
+      try {
+        resumed = await gw.resumeOrder(gatewayOrderId, amount, customer);
+      } catch (e) {
         throw gatewayDown(route, e);
       }
-      log("info", "gateway_order_created", { kind, gateway_order_id: gatewayOrderId, amount });
-      return { gatewayOrderId, order };
-    }
-    let resumed;
-    try {
-      resumed = await gw.resumeOrder(gatewayOrderId, amount, customer);
-    } catch (e) {
-      throw gatewayDown(route, e);
     }
     if (resumed.state === "open") {
       log("info", "gateway_order_reused", { kind, gateway_order_id: gatewayOrderId });
       return { gatewayOrderId, order: resumed.order };
     }
     if (resumed.state === "paid") {
+      // Paid at the gateway: credit it now. Only a credit that went through is "already paid"; otherwise the
+      // app confirms later (pending recovery) with this gateway_order_id.
       const st = expectOk("gateway_order_status", await deps.db.rpc("gateway_order_status", { p_gateway_order_id: gatewayOrderId }));
-      await confirmGatewayOrder(deps, gw, st);
-      throw new HttpError("ORDER_ALREADY_PAID");
+      const c = await confirmGatewayOrder(deps, gw, st);
+      if (c.status === "paid") throw new HttpError("ORDER_ALREADY_PAID");
+      log("warn", "gateway_order_paid_not_credited", { kind, gateway_order_id: gatewayOrderId, status: String(c.status) });
+      return { gatewayOrderId, pending: true };
     }
     await failGatewayOrder(deps, gatewayOrderId); // closed at the gateway: make a new one
   }
@@ -238,8 +267,7 @@ async function payRef(ctx: Ctx, kind: "order" | "ticket", idParam: string): Prom
   if (!isIntInRange(total.amount, 1, Number.MAX_SAFE_INTEGER)) throw new HttpError("BAD_REQUEST", "Nothing to pay");
   const amount = total.amount;
   const customer = await checkoutCustomer(deps, user, gw, b);
-  const { gatewayOrderId, order } = await openCheckout(deps, user, gw, kind, refId, amount, customer);
-  return ok({ gateway_order_id: gatewayOrderId, gateway: gw.name, amount, checkout: order.checkout });
+  return checkoutResponse(gw, amount, await openCheckout(deps, user, gw, kind, refId, amount, customer));
 }
 
 function requireAdmin(ctx: Ctx): void {
@@ -405,9 +433,9 @@ const routes: Route<Ctx>[] = [
       }),
     );
     const topupId = requireUuid(r.topup_id, "topup id");
-    const { gatewayOrderId, order } = await openCheckout(deps, user, gw, "topup", topupId, amount, customer, ref);
+    const opened = await openCheckout(deps, user, gw, "topup", topupId, amount, customer, ref);
     log("info", "topup_created", { topup_id: topupId, amount });
-    return ok({ topup_id: r.topup_id, gateway: gw.name, gateway_order_id: gatewayOrderId, checkout: order.checkout });
+    return checkoutResponse(gw, amount, opened, { topup_id: r.topup_id });
   }),
 
   route("POST", "/wallet/topups/:id/complete", async ({ deps, user, body }, params) => {

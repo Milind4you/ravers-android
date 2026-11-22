@@ -100,7 +100,12 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
   gateway_ref_total: [["p_user", "uuid"], ["p_kind", "text"], ["p_ref", "uuid"]],
   checkout_customer: [["p_user", "uuid"], ["p_phone", "text"]],
   fail_gateway_order: [["p_gateway_order_id", "text"]],
-  gateway_amount_alert: [["p_gateway_order_id", "text"], ["p_payment_id", "text"], ["p_paid_amount", "numeric"]],
+  gateway_amount_alert: [
+    ["p_gateway_order_id", "text"],
+    ["p_payment_id", "text"],
+    ["p_paid_amount", "numeric"],
+    ["p_currency", "text"],
+  ],
   payment_config: [],
 };
 

@@ -55,10 +55,32 @@ export interface WebhookPayment {
  * resumeOrder's answer for a gateway order we already opened: still payable (with fresh checkout data),
  * already paid at the gateway, or no longer payable (expired, terminated, or for another amount).
  */
-export type ResumedOrder = { state: "open"; order: GatewayOrder } | { state: "paid" } | { state: "closed" };
+export type ResumedOrder =
+  | { state: "open"; order: GatewayOrder }
+  | { state: "paid" }
+  | { state: "closed" }
+  /** Only with createIfMissing: false: the gateway does not know the order. */
+  | { state: "missing" };
+
+export interface ResumeOptions {
+  /** Default true: an order the gateway does not know is created again with the same order id. */
+  createIfMissing?: boolean;
+}
+
+/**
+ * A correctly signed success event that names our order and payment but cannot be credited: not INR, or an
+ * amount that is missing / not positive. Never credited; the webhook alerts it and refuses it (200).
+ */
+export interface InvalidPayment {
+  event: "invalid";
+  orderId: string;
+  paymentId: string;
+  amount: number | null;
+  currency: string | null;
+}
 
 /** `ignored` covers well-formed events this integration does not act on (e.g. payment.failed). */
-export type ParsedWebhook = WebhookPayment | { event: "ignored" };
+export type ParsedWebhook = WebhookPayment | InvalidPayment | { event: "ignored" };
 
 export interface GatewayAdapter {
   readonly name: string;
@@ -73,7 +95,7 @@ export interface GatewayAdapter {
    * Checkout data for an order we opened earlier (the session id is not stored). An order the gateway
    * does not know (its creation failed) is created again with the same order id.
    */
-  resumeOrder(orderId: string, amount: number, customer: GatewayCustomer): Promise<ResumedOrder>;
+  resumeOrder(orderId: string, amount: number, customer: GatewayCustomer, opts?: ResumeOptions): Promise<ResumedOrder>;
   /** True iff the raw body carries a valid gateway signature. */
   verifyWebhook(rawBody: Uint8Array, headers: Headers): Promise<boolean>;
   /** Validates a parsed webhook body. Throws GatewayPayloadError when malformed. */
@@ -132,7 +154,7 @@ export class DummyGateway implements GatewayAdapter {
   }
 
   /** The dummy gateway keeps no state: an open order is always resumable. */
-  resumeOrder(orderId: string, amount: number, customer: GatewayCustomer): Promise<ResumedOrder> {
+  resumeOrder(orderId: string, amount: number, customer: GatewayCustomer, _opts?: ResumeOptions): Promise<ResumedOrder> {
     return this.createOrder(orderId, amount, customer).then((order) => ({ state: "open", order }));
   }
 

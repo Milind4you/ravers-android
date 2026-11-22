@@ -77,3 +77,9 @@ Deno.test("gateway: dummy orderIdFor / resumeOrder / parseWebhook method", async
   }
   assert(threw, "unknown method");
 });
+
+Deno.test("gateway: dummy resumeOrder lookup-only still resumes (no state to lose)", async () => {
+  const g = new DummyGateway("s");
+  const r = await g.resumeOrder("dummy_order_x", 10, { id: "u", phone: "" }, { createIfMissing: false });
+  assertEquals(r.state, "open");
+});

@@ -753,7 +753,7 @@ Deno.test("checkout/pay: a reused order Cashfree expired is marked failed and re
       n++ === 0
         ? { ok: true, id: "g", reused: true, gateway_order_id: GW_ORDER, amount: 4999, expires_at: "x" }
         : { ok: true, id: "g2", reused: false, gateway_order_id: a.p_gateway_order_id, amount: 4999, expires_at: "x" },
-  }, [{ body: { order_status: "EXPIRED", order_amount: 4999 } }, created("new")]);
+  }, [{ body: { order_status: "EXPIRED", order_amount: 4999, order_currency: "INR" } }, created("new")]);
   const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
   assertEquals(r.status, 200, JSON.stringify(r.body));
   assertEquals(db.called("fail_gateway_order")[0].args, { p_gateway_order_id: GW_ORDER });
@@ -767,8 +767,8 @@ Deno.test("checkout/pay: a reused order Cashfree reports PAID is confirmed (cred
     gateway_order_status: () => ({ ok: true, gateway_order_id: GW_ORDER, user_id: USER, gateway: "cashfree", status: "created", kind: "order" }),
     credit_gateway_order: () => ({ ok: true, replay: false, status: "paid", kind: "order" }),
   }, [
-    { body: { order_status: "PAID", order_amount: 4999 } },
-    { body: { order_status: "PAID", order_amount: 4999 } },
+    { body: { order_status: "PAID", order_amount: 4999, order_currency: "INR" } },
+    { body: { order_status: "PAID", order_amount: 4999, order_currency: "INR" } },
     { body: [{ cf_payment_id: 42, payment_status: "SUCCESS", payment_group: "upi" }] },
   ]);
   const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
@@ -842,7 +842,7 @@ Deno.test("checkout/confirm: someone else's or an unknown gateway order is 404; 
 
 Deno.test("checkout/confirm: ACTIVE, PAID without a payment id, and unknown at Cashfree are pending (never credited)", async () => {
   for (const replies of [
-    [{ body: { order_status: "ACTIVE", order_amount: 500 } }],
+    [{ body: { order_status: "ACTIVE", order_amount: 500, order_currency: "INR" } }],
     [paidOrder(), { body: [{ cf_payment_id: 1, payment_status: "PENDING" }] }],
     [paidOrder(), { body: [] }],
     [{ status: 404 }],
@@ -857,7 +857,7 @@ Deno.test("checkout/confirm: ACTIVE, PAID without a payment id, and unknown at C
 
 Deno.test("checkout/confirm: EXPIRED / TERMINATED is failed and the row is marked failed", async () => {
   for (const st of ["EXPIRED", "TERMINATED"]) {
-    const { confirm, db } = confirmSetup([{ body: { order_status: st, order_amount: 500 } }]);
+    const { confirm, db } = confirmSetup([{ body: { order_status: st, order_amount: 500, order_currency: "INR" } }]);
     assertEquals((await confirm()).body, { status: "failed", ok: true }, st);
     assertEquals(db.called("fail_gateway_order")[0].args, { p_gateway_order_id: GW_ORDER });
   }
@@ -867,7 +867,7 @@ Deno.test("checkout/confirm: a non-whole amount is alerted, not credited; SQL re
   let t = confirmSetup([paidOrder(500.5), payments()]);
   assertEquals((await t.confirm()).body, { status: "failed", code: "AMOUNT_MISMATCH", ok: true });
   assertEquals(t.db.called("credit_gateway_order").length, 0);
-  assertEquals(t.db.called("gateway_amount_alert")[0].args, { p_gateway_order_id: GW_ORDER, p_payment_id: "pay_77", p_paid_amount: 500.5 });
+  assertEquals(t.db.called("gateway_amount_alert")[0].args, { p_gateway_order_id: GW_ORDER, p_payment_id: "pay_77", p_paid_amount: 500.5, p_currency: "INR" });
   t = confirmSetup([paidOrder(), payments()], { credit_gateway_order: () => ({ ok: false, code: "AMOUNT_MISMATCH" }) });
   assertEquals((await t.confirm()).body, { status: "failed", code: "AMOUNT_MISMATCH", ok: true });
 });
@@ -926,4 +926,138 @@ Deno.test("wallet/config: gateway_mode and effective token loads", async () => {
   assertEquals((await t.call("GET", "/wallet/config")).body, { gateway_mode: "cashfree_production", token_loads_enabled: false, ok: true });
   t = setup({}, { GATEWAY_MODE: "cashfree_sandbox" }); // credentials missing
   assertEquals((await t.call("GET", "/wallet/config")).body, { gateway_mode: null, token_loads_enabled: false, ok: true });
+});
+
+// ---- follow-up: double-tap race, create failures, paid-but-not-credited
+
+/** A stateful mock Cashfree: POST of an existing order_id is 409; GET of an unknown one is 404. */
+function fakeCashfree() {
+  const orders = new Map<string, { amount: number; session: string }>();
+  let n = 0;
+  const calls: string[] = [];
+  const hooks: { holdFirstPost?: Promise<void>; postFails?: boolean } = {};
+  let posts = 0;
+  const fn = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const j = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    const id = decodeURIComponent(url.pathname.replace(/^\/pg\/orders\/?/, ""));
+    calls.push(`${init?.method ?? "GET"} ${id || "/orders"}`);
+    if (init?.method === "POST") {
+      const b = JSON.parse(String(init.body));
+      // The first POST can be held before Cashfree registers it (still in flight when the double tap lands).
+      if (posts++ === 0 && hooks.holdFirstPost) await hooks.holdFirstPost;
+      if (orders.has(b.order_id)) return j(409, { code: "order_already_exists" });
+      orders.set(b.order_id, { amount: b.order_amount, session: `sess_${++n}` });
+      if (hooks.postFails) return j(504, { message: "gateway timeout" });
+      return j(200, { order_id: b.order_id, payment_session_id: orders.get(b.order_id)!.session, order_status: "ACTIVE" });
+    }
+    const o = orders.get(id);
+    if (!o) return j(404, { code: "order_not_found" });
+    return j(200, { order_id: id, order_status: "ACTIVE", order_amount: o.amount, order_currency: "INR", payment_session_id: o.session });
+  }) as typeof fetch;
+  return { fn, orders, calls, hooks };
+}
+
+/** open_gateway_order like SQL: one created row per ref, reused while open; fail_gateway_order retires it. */
+function rowStore() {
+  const rows = new Map<string, string>(); // gateway_order_id -> status
+  let open: string | null = null;
+  return {
+    rows,
+    handlers: {
+      open_gateway_order: (a: Record<string, unknown>) => {
+        if (open !== null) return { ok: true, id: "g", reused: true, gateway_order_id: open, amount: a.p_amount, expires_at: "x" };
+        open = a.p_gateway_order_id as string;
+        rows.set(open, "created");
+        return { ok: true, id: "g", reused: false, gateway_order_id: open, amount: a.p_amount, expires_at: "x" };
+      },
+      fail_gateway_order: (a: Record<string, unknown>) => {
+        const id = a.p_gateway_order_id as string;
+        if (rows.get(id) === "created") rows.set(id, "failed");
+        if (open === id) open = null;
+        return { ok: true, status: rows.get(id) };
+      },
+    },
+  };
+}
+
+Deno.test("checkout/pay: double tap: both requests get the same live Cashfree order and the row stays created", async () => {
+  const cf = fakeCashfree();
+  const store = rowStore();
+  const t = cfSetup(store.handlers);
+  t.deps.fetch = cf.fn;
+  // The first request's POST is still in flight when the second request looks the order up (404) and
+  // creates it; the first POST then gets 409 "order already exists" and must resume, not fail.
+  let release!: () => void;
+  cf.hooks.holdFirstPost = new Promise<void>((r) => (release = r));
+  const first = t.call("POST", `/checkout/orders/${ORDER}/pay`);
+  await new Promise((r) => setTimeout(r, 5));
+  const second = t.call("POST", `/checkout/orders/${ORDER}/pay`);
+  await new Promise((r) => setTimeout(r, 5));
+  release();
+  const [a, b] = await Promise.all([first, second]);
+  assertEquals(a.status, 200, JSON.stringify(a.body));
+  assertEquals(b.status, 200, JSON.stringify(b.body));
+  assertEquals(a.body.gateway_order_id, b.body.gateway_order_id);
+  const gid = a.body.gateway_order_id as string;
+  assertEquals((a.body.checkout as Record<string, unknown>).payment_session_id, "sess_1");
+  assertEquals((b.body.checkout as Record<string, unknown>).payment_session_id, "sess_1");
+  assertEquals(cf.orders.size, 1, "one Cashfree order");
+  assertEquals(cf.calls, ["POST /orders", `GET ${gid}`, "POST /orders", `GET ${gid}`], "second: 404 then create; first: 409 then lookup");
+  assertEquals(store.rows.get(gid), "created");
+  assertEquals(t.db.called("fail_gateway_order").length, 0);
+});
+
+Deno.test("checkout/pay: a create that failed but did reach Cashfree is resumed, not failed", async () => {
+  const cf = fakeCashfree();
+  const store = rowStore();
+  const t = cfSetup(store.handlers);
+  t.deps.fetch = cf.fn;
+  cf.hooks.postFails = true; // the order is made, the reply is lost (timeout)
+  const r = await t.call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  const gid = r.body.gateway_order_id as string;
+  assertEquals((r.body.checkout as Record<string, unknown>).payment_session_id, "sess_1");
+  assertEquals(cf.calls, ["POST /orders", `GET ${gid}`]);
+  assertEquals(store.rows.get(gid), "created");
+});
+
+Deno.test("checkout/pay: Cashfree 'order already exists' (409) on create resumes the live order", async () => {
+  const { call, db } = cfSetup({}, [
+    { status: 409, body: { code: "order_already_exists" } },
+    { body: { order_status: "ACTIVE", order_amount: 4999, order_currency: "INR", payment_session_id: "sess_live" } },
+  ]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertMatch(r.body.checkout as Record<string, unknown>, { payment_session_id: "sess_live" });
+  assertEquals(db.called("fail_gateway_order").length, 0);
+});
+
+Deno.test("checkout/pay: a create failure with nothing at Cashfree still marks the row failed (502)", async () => {
+  const { call, db } = cfSetup({}, [{ status: 500 }, { status: 404 }]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 502);
+  assertEquals(db.called("fail_gateway_order").length, 1);
+});
+
+Deno.test("checkout/pay: a create failure whose lookup also fails marks the row failed (502)", async () => {
+  const { call, db } = cfSetup({}, [{ status: 500 }, { status: 503 }]);
+  const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+  assertEquals(r.status, 502);
+  assertEquals(db.called("fail_gateway_order").length, 1);
+});
+
+Deno.test("checkout/pay: Cashfree PAID but nothing credited yet (no payment id / refused) is pending, not ORDER_ALREADY_PAID", async () => {
+  const reused = () => ({ ok: true, id: "g", reused: true, gateway_order_id: GW_ORDER, amount: 4999, expires_at: "x" });
+  const status = () => ({ ok: true, gateway_order_id: GW_ORDER, user_id: USER, gateway: "cashfree", status: "created", kind: "order" });
+  const paid = { body: { order_status: "PAID", order_amount: 4999, order_currency: "INR" } };
+  for (const [name, replies, credit] of [
+    ["no payment id yet", [paid, paid, { body: [] }], () => ({ ok: true, replay: false, status: "paid" })],
+    ["credit refused", [paid, paid, { body: [{ cf_payment_id: 9, payment_status: "SUCCESS", payment_group: "upi" }] }], () => ({ ok: false, code: "AMOUNT_MISMATCH" })],
+  ] as const) {
+    const { call } = cfSetup({ open_gateway_order: reused, gateway_order_status: status, credit_gateway_order: credit }, [...replies] as Reply[]);
+    const r = await call("POST", `/checkout/orders/${ORDER}/pay`);
+    assertEquals(r.status, 200, name);
+    assertEquals(r.body, { status: "pending", gateway_order_id: GW_ORDER, gateway: "cashfree", amount: 4999, ok: true }, name);
+  }
 });

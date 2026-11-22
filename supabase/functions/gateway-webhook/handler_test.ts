@@ -217,15 +217,56 @@ Deno.test("webhook (cashfree): a non-whole amount is never credited; it is alert
     p_gateway_order_id: "0e000000-0000-4000-8000-000000000123",
     p_payment_id: "5114915102",
     p_paid_amount: 499.5,
+    p_currency: "INR",
   });
 });
 
-Deno.test("webhook (cashfree): failed / dropped payments are ignored; a non-INR order is malformed", async () => {
+Deno.test("webhook (cashfree): failed / dropped payments are ignored", async () => {
   const { post, db } = cfSetup();
   assertEquals((await post({ type: "PAYMENT_FAILED_WEBHOOK", data: {} })).body, { status: "ignored", ok: true });
   assertEquals((await post(cfEvent(499, { payment_status: "USER_DROPPED" }))).body, { status: "ignored", ok: true });
-  const usd = cfEvent();
-  usd.data.order.order_currency = "USD";
-  assertEquals((await post(usd)).status, 400);
   assertEquals(db.calls.length, 0);
+});
+
+Deno.test("webhook (cashfree): signed but invalid (non-INR, non-positive / missing amount) is alerted and refused with 200", async () => {
+  const lines: string[] = [];
+  const prev = setLogSink((_l, line) => lines.push(line));
+  try {
+    for (const [cur, amt, paid] of [["USD", 499, 499], [undefined, 499, 499], ["INR", 0, 0], ["INR", -5, -5], ["INR", "499", null]] as const) {
+      const { post, db } = cfSetup();
+      const e = cfEvent(amt);
+      if (cur === undefined) delete (e.data.order as Record<string, unknown>).order_currency;
+      else e.data.order.order_currency = cur;
+      const r = await post(e);
+      assertEquals(r.status, 200, `${String(cur)} ${String(amt)}`);
+      assertEquals(r.body, { status: "refused", code: "AMOUNT_MISMATCH", ok: true });
+      assertEquals(db.called("credit_gateway_order").length, 0);
+      assertEquals(db.called("gateway_amount_alert")[0].args, {
+        p_gateway_order_id: "0e000000-0000-4000-8000-000000000123",
+        p_payment_id: "5114915102",
+        p_paid_amount: paid,
+        p_currency: cur ?? null,
+      });
+    }
+  } finally {
+    setLogSink(prev);
+  }
+  const logged = lines.filter((l) => l.includes("webhook_invalid_payment"));
+  assertEquals(logged.length, 5, "logged every time");
+  for (const l of logged) {
+    const o = JSON.parse(l);
+    assertEquals(Object.keys(o).sort(), ["currency", "event", "gateway_order_id", "level", "payment_id"].sort(), l);
+  }
+});
+
+Deno.test("webhook (cashfree): an invalid payment for an unknown order is still 200 refused", async () => {
+  const db = new FakeDb({ gateway_amount_alert: () => ({ ok: false, code: "NOT_FOUND" }) });
+  const deps = makeDeps(db, new FakeAuth(), CF_ENV, NOW);
+  const raw = rawBody({ ...cfEvent(), data: { ...cfEvent().data, order: { ...cfEvent().data.order, order_currency: "USD" } } });
+  const ts = String(NOW);
+  const res = await handle(new Request("http://edge.local/functions/v1/gateway-webhook", {
+    method: "POST", body: new Uint8Array(raw), headers: { "x-webhook-timestamp": ts, "x-webhook-signature": await cfSign(ts, raw) },
+  }), deps);
+  assertEquals(res.status, 200);
+  assertEquals(await bodyOf(res), { status: "refused", code: "NOT_FOUND", ok: true });
 });

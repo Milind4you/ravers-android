@@ -5,7 +5,7 @@
 // positive number is never rounded into a credit: gateway_amount_alert (202611220013) records the same
 // 'gateway_amount_mismatch' alert and answers AMOUNT_MISMATCH.
 
-import type { PaymentMethod } from "./gateway.ts";
+import type { InvalidPayment, PaymentMethod } from "./gateway.ts";
 import { type Db, log } from "./http.ts";
 
 export interface CapturedPayment {
@@ -49,7 +49,12 @@ export async function creditGatewayPayment(db: Db, p: CapturedPayment): Promise<
     log("error", "gateway_amount_not_whole", ids);
     return asResult(
       "gateway_amount_alert",
-      await db.rpc("gateway_amount_alert", { p_gateway_order_id: p.orderId, p_payment_id: p.paymentId, p_paid_amount: p.amount }),
+      await db.rpc("gateway_amount_alert", {
+        p_gateway_order_id: p.orderId,
+        p_payment_id: p.paymentId,
+        p_paid_amount: p.amount,
+        p_currency: "INR", // captured payments are INR (parseWebhook / getOrder check it)
+      }),
     );
   }
   const r = asResult(
@@ -64,4 +69,21 @@ export async function creditGatewayPayment(db: Db, p: CapturedPayment): Promise<
   if (r.ok) log("info", r.replay ? "gateway_credit_replay" : "gateway_credit", { ...ids, status: r.status });
   else log(r.code === "NOT_FOUND" ? "warn" : "error", "gateway_credit_refused", { ...ids, code: r.code });
   return r;
+}
+
+/**
+ * A signed payment that names our order but cannot be credited (not INR, amount missing or not positive):
+ * logged with ids only, alerted through gateway_amount_alert, answered as a refusal. Never credited.
+ */
+export async function refuseInvalidPayment(db: Db, p: InvalidPayment): Promise<CreditResult> {
+  log("error", "webhook_invalid_payment", { gateway_order_id: p.orderId, payment_id: p.paymentId, currency: p.currency });
+  return asResult(
+    "gateway_amount_alert",
+    await db.rpc("gateway_amount_alert", {
+      p_gateway_order_id: p.orderId,
+      p_payment_id: p.paymentId,
+      p_paid_amount: p.amount,
+      p_currency: p.currency,
+    }),
+  );
 }

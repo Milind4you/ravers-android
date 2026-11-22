@@ -747,6 +747,14 @@ Deno.test({
       assertEquals(retry.status, 200);
       assertEquals(await sql("select string_agg(status, ',' order by created_at) from wallet.gateway_orders where ref_id = :'r'::uuid", { r: ord3 }), "failed,created");
 
+      // a correctly signed payment in another currency: alerted once, refused with 200, never credited
+      const usd = success(tgid, 700, 900003);
+      usd.data.order.order_currency = "USD";
+      assertEquals((await signedHook(usd)).body, { status: "refused", code: "AMOUNT_MISMATCH", ok: true });
+      assertEquals((await signedHook(usd)).status, 200);
+      assertEquals(await sql("select count(*) || '/' || max(detail->>'currency') from wallet.alerts where kind = 'gateway_amount_mismatch' and detail->>'payment_id' = '900003'"), "1/USD");
+      assertEquals(await balance(P), 700);
+
       // GET /wallet/config
       assertEquals((await wallet(P.token, "GET", "/wallet/config", undefined, cfDeps)).body, { gateway_mode: "cashfree_sandbox", token_loads_enabled: true, ok: true });
     });

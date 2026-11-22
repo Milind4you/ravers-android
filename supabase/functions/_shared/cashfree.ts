@@ -16,6 +16,7 @@ import {
   type ParsedWebhook,
   type PaymentMethod,
   type ResumedOrder,
+  type ResumeOptions,
   timingSafeEqual,
 } from "./gateway.ts";
 
@@ -194,13 +195,20 @@ export class CashfreeGateway implements GatewayAdapter {
     const payment = asRecord(data?.payment);
     if (!order || !payment) throw new GatewayPayloadError("data missing");
     if (payment.payment_status !== "SUCCESS") return { event: "ignored" };
-    if (order.order_currency !== "INR") throw new GatewayPayloadError("order_currency must be INR");
     if (typeof order.order_id !== "string" || !ORDER_ID_RE.test(order.order_id)) throw new GatewayPayloadError("bad order_id");
     const pid = typeof payment.cf_payment_id === "number" && Number.isSafeInteger(payment.cf_payment_id) ? String(payment.cf_payment_id) : payment.cf_payment_id;
     if (typeof pid !== "string" || !PAYMENT_ID_RE.test(pid)) throw new GatewayPayloadError("bad cf_payment_id");
     // order_amount is what we created the order for; payment_amount may include surcharges.
     const amount = order.order_amount;
-    if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) throw new GatewayPayloadError("bad order_amount");
+    if (order.order_currency !== "INR" || typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) {
+      return {
+        event: "invalid",
+        orderId: order.order_id,
+        paymentId: pid,
+        amount: typeof amount === "number" && Number.isFinite(amount) ? amount : null,
+        currency: typeof order.order_currency === "string" ? order.order_currency : null,
+      };
+    }
     return {
       event: "payment.captured",
       orderId: order.order_id,
@@ -217,7 +225,7 @@ export class CashfreeGateway implements GatewayAdapter {
     if (!o || typeof o.order_amount !== "number" || !Number.isFinite(o.order_amount)) {
       throw new GatewayRequestError("get order: bad order_amount");
     }
-    if (o.order_currency !== undefined && o.order_currency !== "INR") throw new GatewayRequestError("get order: not INR");
+    if (o.order_currency !== "INR") throw new GatewayRequestError("get order: not INR"); // missing counts as not INR
     return o;
   }
 
@@ -250,15 +258,24 @@ export class CashfreeGateway implements GatewayAdapter {
 
   /**
    * An order opened earlier: ACTIVE for the same amount -> its payment_session_id; unknown at Cashfree
-   * (creation failed) -> POST /orders again with the same order_id; PAID -> paid; anything else -> closed.
+   * (creation failed) -> POST /orders again with the same order_id (a 409 "already exists" from a racing
+   * request reads the order again), or {state: "missing"} with createIfMissing: false; PAID -> paid;
+   * anything else -> closed.
    */
-  async resumeOrder(orderId: string, amount: number, customer: GatewayCustomer): Promise<ResumedOrder> {
+  async resumeOrder(orderId: string, amount: number, customer: GatewayCustomer, opts: ResumeOptions = {}): Promise<ResumedOrder> {
     let o: Record<string, unknown>;
     try {
       o = await this.getOrder(orderId);
     } catch (e) {
-      if (e instanceof GatewayOrderNotFoundError) return { state: "open", order: await this.createOrder(orderId, amount, customer) };
-      throw e;
+      if (!(e instanceof GatewayOrderNotFoundError)) throw e;
+      if (opts.createIfMissing === false) return { state: "missing" };
+      try {
+        return { state: "open", order: await this.createOrder(orderId, amount, customer) };
+      } catch (c) {
+        // Another request created it in between ("order already exists"): read that one instead.
+        if (!(c instanceof GatewayRequestError && c.status === 409)) throw c;
+        o = await this.getOrder(orderId);
+      }
     }
     if (o.order_status === "PAID") return { state: "paid" };
     if (o.order_status !== "ACTIVE" || o.order_amount !== amount) return { state: "closed" };

@@ -12,10 +12,11 @@
 -- fail_gateway_order(gateway_order_id): marks a 'created' gateway order 'failed' (the Cashfree order could
 --   not be created, or Cashfree says it expired / was terminated) so the ref can get a new one. A row in any
 --   other state is left alone. {ok, status} | NOT_FOUND.
--- gateway_amount_alert(gateway_order_id, payment_id, paid_amount numeric): the gateway reported an amount
---   that is not a whole positive number of rupees, so it cannot reach credit_gateway_order (bigint). Records
---   the same 'gateway_amount_mismatch' alert credit_gateway_order would (once per payment id) and answers
---   AMOUNT_MISMATCH; nothing is credited. NOT_FOUND for an unknown gateway order.
+-- gateway_amount_alert(gateway_order_id, payment_id, paid_amount numeric, currency text): a signed payment
+--   that cannot be credited: an amount that is not a whole positive number of rupees (it cannot reach
+--   credit_gateway_order, bigint), a missing amount (null), or a currency other than INR. Records the same
+--   'gateway_amount_mismatch' alert credit_gateway_order would (once per payment id; detail adds currency)
+--   and answers AMOUNT_MISMATCH; nothing is credited. NOT_FOUND for an unknown gateway order.
 -- payment_config(): {ok, token_loads_enabled} (app_config token_loads_enabled; missing or not a boolean
 --   reads as false). The edge refuses top-ups in cashfree_production when it is false.
 --
@@ -90,7 +91,8 @@ begin
 end;
 $$;
 
-create function wallet_private.gateway_amount_alert(p_gateway_order_id text, p_payment_id text, p_paid_amount numeric)
+create function wallet_private.gateway_amount_alert(p_gateway_order_id text, p_payment_id text, p_paid_amount numeric,
+                                                   p_currency text)
 returns jsonb
 language plpgsql
 security definer
@@ -108,7 +110,7 @@ begin
     end if;
     perform wallet_private.gateway_alert('gateway_amount_mismatch', r.id,
         jsonb_build_object('gateway_order_id', p_gateway_order_id, 'payment_id', p_payment_id,
-                           'amount', r.amount, 'paid_amount', p_paid_amount));
+                           'amount', r.amount, 'paid_amount', p_paid_amount, 'currency', p_currency));
     return wallet_private.err('AMOUNT_MISMATCH');
 end;
 $$;
@@ -140,9 +142,10 @@ create function public.wallet_svc_fail_gateway_order(p_gateway_order_id text)
 returns jsonb language sql security definer set search_path = ''
 as $$ select wallet_private.fail_gateway_order(p_gateway_order_id); $$;
 
-create function public.wallet_svc_gateway_amount_alert(p_gateway_order_id text, p_payment_id text, p_paid_amount numeric)
+create function public.wallet_svc_gateway_amount_alert(p_gateway_order_id text, p_payment_id text, p_paid_amount numeric,
+                                                       p_currency text)
 returns jsonb language sql security definer set search_path = ''
-as $$ select wallet_private.gateway_amount_alert(p_gateway_order_id, p_payment_id, p_paid_amount); $$;
+as $$ select wallet_private.gateway_amount_alert(p_gateway_order_id, p_payment_id, p_paid_amount, p_currency); $$;
 
 create function public.wallet_svc_payment_config()
 returns jsonb language sql stable security definer set search_path = ''
@@ -155,16 +158,16 @@ as $$ select wallet_private.payment_config(); $$;
 revoke all on function wallet_private.gateway_ref_total(uuid, text, uuid)               from public, anon, authenticated, service_role;
 revoke all on function wallet_private.checkout_customer(uuid, text)                     from public, anon, authenticated, service_role;
 revoke all on function wallet_private.fail_gateway_order(text)                          from public, anon, authenticated, service_role;
-revoke all on function wallet_private.gateway_amount_alert(text, text, numeric)         from public, anon, authenticated, service_role;
+revoke all on function wallet_private.gateway_amount_alert(text, text, numeric, text)         from public, anon, authenticated, service_role;
 revoke all on function wallet_private.payment_config()                                  from public, anon, authenticated, service_role;
 
 revoke all on function public.wallet_svc_gateway_ref_total(uuid, text, uuid)            from public, anon, authenticated;
 revoke all on function public.wallet_svc_checkout_customer(uuid, text)                  from public, anon, authenticated;
 revoke all on function public.wallet_svc_fail_gateway_order(text)                       from public, anon, authenticated;
-revoke all on function public.wallet_svc_gateway_amount_alert(text, text, numeric)      from public, anon, authenticated;
+revoke all on function public.wallet_svc_gateway_amount_alert(text, text, numeric, text)      from public, anon, authenticated;
 revoke all on function public.wallet_svc_payment_config()                               from public, anon, authenticated;
 grant execute on function public.wallet_svc_gateway_ref_total(uuid, text, uuid)         to service_role;
 grant execute on function public.wallet_svc_checkout_customer(uuid, text)               to service_role;
 grant execute on function public.wallet_svc_fail_gateway_order(text)                    to service_role;
-grant execute on function public.wallet_svc_gateway_amount_alert(text, text, numeric)   to service_role;
+grant execute on function public.wallet_svc_gateway_amount_alert(text, text, numeric, text)   to service_role;
 grant execute on function public.wallet_svc_payment_config()                            to service_role;

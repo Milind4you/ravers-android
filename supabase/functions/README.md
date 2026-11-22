@@ -92,8 +92,12 @@ In production, `db.rpc(name, args)` calls `public.wallet_svc_<name>` through the
     minutes off) is 401. `GATEWAY_WEBHOOK_SECRET` is needed in dummy mode only.
   - Events other than a successful payment get 200 `{status:'ignored'}`.
   - Crediting is idempotent in SQL. Replays and final refusals (`AMOUNT_MISMATCH`, `NOT_FOUND`, ...) answer 200 so
-    the gateway stops retrying; only transient failures are 500. An amount that is not whole rupees is never
-    credited: it is alerted as `gateway_amount_mismatch`.
+    the gateway stops retrying; only transient failures are 500. A signed payment that is not INR, or whose
+    amount is missing, not positive or not whole rupees, is never credited: it is logged (ids only), alerted as
+    `gateway_amount_mismatch` and refused with 200.
+  - A failed create is looked up at Cashfree before the row is marked failed (a lost reply or a double tap's
+    409 "already exists" resumes the live order). An order paid at Cashfree but not credited yet answers
+    `{status: "pending", gateway_order_id}` (confirm it) instead of 409 `ORDER_ALREADY_PAID`.
 
 ## Deploy
 

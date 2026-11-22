@@ -17,7 +17,7 @@ begin
     foreach f in array array['public.wallet_svc_gateway_ref_total(uuid, text, uuid)',
                              'public.wallet_svc_checkout_customer(uuid, text)',
                              'public.wallet_svc_fail_gateway_order(text)',
-                             'public.wallet_svc_gateway_amount_alert(text, text, numeric)',
+                             'public.wallet_svc_gateway_amount_alert(text, text, numeric, text)',
                              'public.wallet_svc_payment_config()'] loop
         perform tst.eq(has_function_privilege('service_role', f, 'EXECUTE'), true, 'service_role executes ' || f);
         perform tst.eq(has_function_privilege('authenticated', f, 'EXECUTE'), false, 'authenticated cannot run ' || f);
@@ -71,14 +71,21 @@ begin
     perform tst.eq(public.wallet_svc_fail_gateway_order('t23_ord_2')->>'status', 'paid', 'a paid order stays paid');
 
     -- gateway_amount_alert: one alert per payment id, AMOUNT_MISMATCH, nothing credited
-    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', 'pay_23_frac', 4999.5), 'AMOUNT_MISMATCH', 'alert');
-    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', 'pay_23_frac', 4999.5), 'AMOUNT_MISMATCH', 'again');
+    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', 'pay_23_frac', 4999.5, 'INR'), 'AMOUNT_MISMATCH', 'alert');
+    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', 'pay_23_frac', 4999.5, 'INR'), 'AMOUNT_MISMATCH', 'again');
     perform tst.eq((select count(*) from wallet.alerts where kind = 'gateway_amount_mismatch' and subject = gid::text),
                    1::bigint, 'alerted once');
     perform tst.eq((select detail->>'paid_amount' from wallet.alerts where kind = 'gateway_amount_mismatch'
                      and subject = gid::text), '4999.5', 'alert carries the reported amount');
-    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_nope', 'p', 1), 'NOT_FOUND', 'unknown order');
-    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', '', 1), 'BAD_REQUEST', 'payment id required');
+    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_nope', 'p', 1, 'INR'), 'NOT_FOUND', 'unknown order');
+    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', '', 1, 'INR'), 'BAD_REQUEST', 'payment id required');
+    -- a signed payment in another currency / with no amount: alerted the same way, once per payment id
+    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', 'pay_23_usd', 4999, 'USD'), 'AMOUNT_MISMATCH', 'USD');
+    perform tst.code(public.wallet_svc_gateway_amount_alert('t23_ord_1', 'pay_23_none', null, null), 'AMOUNT_MISMATCH', 'none');
+    perform tst.eq((select detail->>'currency' || '/' || (detail->>'paid_amount') from wallet.alerts
+                     where kind = 'gateway_amount_mismatch' and detail->>'payment_id' = 'pay_23_usd'), 'USD/4999', 'currency in detail');
+    perform tst.eq((select count(*) from wallet.alerts where kind = 'gateway_amount_mismatch' and subject = gid::text),
+                   3::bigint, 'one alert per payment id');
     perform tst.eq((select status from wallet.gateway_orders where gateway_order_id = 't23_ord_1'), 'failed', 'not credited');
 
     -- payment_config
