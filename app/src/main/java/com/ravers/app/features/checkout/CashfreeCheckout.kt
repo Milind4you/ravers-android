@@ -7,7 +7,9 @@ import com.cashfree.pg.core.api.callback.CFCheckoutResponseCallback
 import com.cashfree.pg.core.api.utils.CFErrorResponse
 import com.cashfree.pg.core.api.webcheckout.CFWebCheckoutPayment
 import com.ravers.app.core.wallet.WalletJson
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -100,30 +102,80 @@ suspend fun FragmentActivity.payWithCashfree(c: GatewayCheckout): SdkOutcome {
         "PRODUCTION" -> CFSession.Environment.PRODUCTION
         else -> return SdkOutcome.Failed("Unknown payment environment")
     }
-    return suspendCancellableCoroutine { cont ->
-        try {
-            val session = CFSession.CFSessionBuilder()
-                .setEnvironment(env)
-                .setPaymentSessionID(sessionId)
-                .setOrderId(c.orderId)
-                .build()
-            val payment = CFWebCheckoutPayment.CFWebCheckoutPaymentBuilder()
-                .setSession(session)
-                .build()
-            val service = CFPaymentGatewayService.getInstance()
-            service.setCheckoutCallback(object : CFCheckoutResponseCallback {
-                override fun onPaymentVerify(orderID: String?) {
-                    if (cont.isActive) cont.resume(SdkOutcome.Returned)
-                }
+    val activity = this
+    return CashfreeSdkSession.run { onResult ->
+        val session = CFSession.CFSessionBuilder()
+            .setEnvironment(env)
+            .setPaymentSessionID(sessionId)
+            .setOrderId(c.orderId)
+            .build()
+        val payment = CFWebCheckoutPayment.CFWebCheckoutPaymentBuilder()
+            .setSession(session)
+            .build()
+        val service = CFPaymentGatewayService.getInstance()
+        service.setCheckoutCallback(object : CFCheckoutResponseCallback {
+            override fun onPaymentVerify(orderID: String?) = onResult(SdkOutcome.Returned)
 
-                override fun onPaymentFailure(error: CFErrorResponse?, orderID: String?) {
-                    if (cont.isActive) cont.resume(sdkFailureOutcome(error?.code, error?.message))
-                }
-            })
-            service.doPayment(this@payWithCashfree, payment)
-        } catch (e: Exception) {
-            if (cont.isActive) cont.resume(SdkOutcome.Failed(e.message?.takeIf { it.isNotBlank() } ?: DEFAULT_FAILURE))
+            override fun onPaymentFailure(error: CFErrorResponse?, orderID: String?) =
+                onResult(sdkFailureOutcome(error?.code, error?.message))
+        })
+        service.doPayment(activity, payment)
+    }
+}
+
+/** The SDK is a singleton with one callback slot, so there is one in-flight checkout at a time. */
+private val CashfreeSdkSession = SdkSession(clear = {
+    try {
+        CFPaymentGatewayService.getInstance().setCheckoutCallback(object : CFCheckoutResponseCallback {
+            override fun onPaymentVerify(orderID: String?) = Unit
+            override fun onPaymentFailure(error: CFErrorResponse?, orderID: String?) = Unit
+        })
+    } catch (_: Exception) {
+    }
+})
+
+/**
+ * Owns the single in-flight SDK checkout. Guarantees: every [run] resumes exactly once; a new [run]
+ * resumes the previous one with [SdkOutcome.Cancelled]; cancelling or finishing releases the SDK
+ * callback via [clear] so the singleton never retains the continuation or the activity.
+ */
+internal class SdkSession(private val clear: () -> Unit) {
+    private class Pending(val cont: CancellableContinuation<SdkOutcome>) {
+        private val done = AtomicBoolean(false)
+        fun finish(outcome: SdkOutcome) {
+            if (done.compareAndSet(false, true) && cont.isActive) cont.resume(outcome)
         }
+        fun abandon() { done.set(true) }
+    }
+
+    private var inFlight: Pending? = null
+
+    /** [start] launches the SDK and must call its argument when the SDK reports back. */
+    suspend fun run(start: ((SdkOutcome) -> Unit) -> Unit): SdkOutcome =
+        suspendCancellableCoroutine { cont ->
+            val p = Pending(cont)
+            val previous = synchronized(this) { inFlight.also { inFlight = p } }
+            previous?.finish(SdkOutcome.Cancelled)
+            cont.invokeOnCancellation {
+                p.abandon()
+                release(p)
+            }
+            try {
+                start { outcome -> complete(p, outcome) }
+            } catch (e: Exception) {
+                complete(p, SdkOutcome.Failed(e.message?.takeIf { it.isNotBlank() } ?: DEFAULT_FAILURE))
+            }
+        }
+
+    private fun complete(p: Pending, outcome: SdkOutcome) {
+        release(p)
+        p.finish(outcome)
+    }
+
+    /** Clears the SDK callback only if [p] still owns it (a newer call has registered its own). */
+    private fun release(p: Pending) {
+        val owned = synchronized(this) { (inFlight === p).also { if (it) inFlight = null } }
+        if (owned) clear()
     }
 }
 

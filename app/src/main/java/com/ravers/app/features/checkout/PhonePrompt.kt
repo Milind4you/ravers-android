@@ -10,6 +10,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 
 /**
@@ -20,8 +22,9 @@ import androidx.compose.ui.text.input.KeyboardType
 fun PhonePrompt(onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val phone = normalizePhone(text)
+    val dismiss = { text = ""; onDismiss() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismiss,
         title = { Text("Mobile number") },
         text = {
             OutlinedTextField(
@@ -30,12 +33,13 @@ fun PhonePrompt(onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
                 singleLine = true,
                 label = { Text("10-digit mobile number") },
                 isError = text.isNotBlank() && phone == null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { phone?.let(onSubmit) }),
             )
         },
         confirmButton = {
             TextButton(onClick = { phone?.let(onSubmit) }, enabled = phone != null) { Text("Continue") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
 }

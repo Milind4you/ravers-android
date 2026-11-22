@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Overrides the Cashfree SDK defaults (true / 4): no SDK telemetry and no SDK logcat output. -->
+    <bool name="cashfree_pg_core_reporting_enabled">false</bool>
+    <!-- CFLoggerService prints errors only while level < 7, so 7 is the quietest setting. -->
+    <integer name="cashfree_pg_logging_level">7</integer>
+</resources>
