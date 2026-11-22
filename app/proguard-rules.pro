@@ -18,3 +18,12 @@
 -dontwarn java.lang.management.**
 -dontwarn io.ktor.**
 -dontwarn kotlinx.serialization.**
+
+# Cashfree PG SDK (com.cashfree.pg:api). The AARs already ship these as consumer rules; repeated here
+# so a future SDK upgrade can't silently drop them. It resolves its checkout activities/services reflectively.
+-keep class com.cashfree.pg.** { *; }
+-keep interface com.cashfree.pg.** { *; }
+-keepattributes Exceptions
+-keepattributes MethodParameters
+-keepparameternames
+-dontwarn com.cashfree.pg.**
