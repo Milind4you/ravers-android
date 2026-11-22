@@ -98,7 +98,8 @@ UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_univers
      202611170002_universal_tokens_functions 202611170003_token_checkout 202611170004_lot_expiry_cron
      202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
      202611170007_organizer_roles 202611170008_organizer_overview_admin_flag
-     202611210009_token_validity_1y 202611210010_parties 202611210011_party_capacity_cancel)
+     202611210009_token_validity_1y 202611210010_parties 202611210011_party_capacity_cancel
+     202611220012_gateway_orders)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -167,6 +168,22 @@ run_step "seed: re-run keeps the edited pass price" sql -c "
          or (select (x->>'price')::int from public.parties p, jsonb_array_elements(p.passes) x
               where p.id = 'evt-bassment-004' and x->>'id' = 'deck') <> 2900 then
         raise exception 'seed re-run reverted the edited price';
+      end if;
+    end \$\$"
+
+# ---------------------------------------------------------------- down refuses gateway orders
+# 202611220012's guard must raise (22_gateway_orders made gateway orders and payments); rolled back.
+out="$("${PSQL[@]}" -1 -f "$MIG/202611220012_gateway_orders.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: gateway orders or gateway payments exist'; then
+    pass "down: 202611220012 refuses gateway orders (rolled back)"
+else
+    fail "down: 202611220012 refuses gateway orders (rolled back)" "$out"
+fi
+run_step "refused 0012 down left gateway orders in place" sql -c "
+    do \$\$ begin
+      if to_regclass('wallet.gateway_orders') is null
+         or to_regprocedure('wallet_private.order_catalog_price(jsonb)') is null then
+        raise exception 'rolled back too little';
       end if;
     end \$\$"
 
@@ -346,10 +363,28 @@ snapshot_0011() {
       select 'trigger ' || tgname from pg_trigger where tgrelid = 'public.tickets'::regclass and not tgisinternal
       order by 1"
 }
+# What 202611220012 replaces (spend_tokens_for_order of 0003, spend_tokens_for_ticket of 0011, the ledger txn
+# kinds, the orders / tickets checks and columns, app_config), so its down can be checked to put them back exactly.
+snapshot_0012() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid in ('public.spend_tokens_for_order(uuid)'::regprocedure,
+                       'public.spend_tokens_for_ticket(uuid)'::regprocedure)
+      union all
+      select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+       where conrelid in ('wallet.ledger_txns'::regclass, 'public.orders'::regclass, 'public.tickets'::regclass)
+      union all
+      select 'column ' || table_name || '.' || column_name || ' ' || data_type from information_schema.columns
+       where table_schema = 'public' and table_name in ('orders', 'tickets')
+      union all
+      select 'config ' || key || '=' || value::text from wallet.app_config
+      order by 1"
+}
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
          202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer \
          202611170007_organizer_roles 202611170008_organizer_overview_admin_flag 202611210009_token_validity_1y \
-         202611210010_parties 202611210011_party_capacity_cancel; do
+         202611210010_parties 202611210011_party_capacity_cancel 202611220012_gateway_orders; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
     fi
@@ -361,6 +396,9 @@ for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 2
     fi
     if [ "$m" = 202611210011_party_capacity_cancel ]; then
         snapshot_0011 > "$WORK/before_0011.txt" || fail "snapshot before 0011"
+    fi
+    if [ "$m" = 202611220012_gateway_orders ]; then
+        snapshot_0012 > "$WORK/before_0012.txt" || fail "snapshot before 0012"
     fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
@@ -399,6 +437,14 @@ run_step "rev: legacy balance now a lot, no drift" sql -c "
 for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
     m="${UPS[$i]}"
     run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202611220012_gateway_orders ]; then
+        snapshot_0012 > "$WORK/after_0012_down.txt" || fail "snapshot after 0012 down"
+        if [ -s "$WORK/before_0012.txt" ] && diff -u "$WORK/before_0012.txt" "$WORK/after_0012_down.txt" > "$WORK/diff_0012.txt"; then
+            pass "down: 202611220012 restores spend_tokens_for_order / _ticket, the checks, columns and config exactly"
+        else
+            fail "down: 202611220012 restores spend_tokens_for_order / _ticket, the checks, columns and config exactly" "$(cat "$WORK/diff_0012.txt" 2>/dev/null)"
+        fi
+    fi
     if [ "$m" = 202611210011_party_capacity_cancel ]; then
         snapshot_0011 > "$WORK/after_0011_down.txt" || fail "snapshot after 0011 down"
         if [ -s "$WORK/before_0011.txt" ] && diff -u "$WORK/before_0011.txt" "$WORK/after_0011_down.txt" > "$WORK/diff_0011.txt"; then
@@ -467,7 +513,7 @@ for m in "${UPS[@]}"; do run_step "re-apply up: $m" sql -f "$MIG/$m.sql"; done
 run_step "re-applied schema works" sql -c "
     do \$\$ begin
       if (public.wallet_svc_open_events()->>'ok') <> 'true' then raise exception 'open_events failed'; end if;
-      if (select count(*) from wallet.app_config) <> 13 then raise exception 'app_config not seeded'; end if;
+      if (select count(*) from wallet.app_config) <> 14 then raise exception 'app_config not seeded'; end if;
       if (select value from wallet.app_config where key = 'test_tokens_enabled') <> 'false'::jsonb then
         raise exception 'test tokens on after a plain migration';
       end if;
