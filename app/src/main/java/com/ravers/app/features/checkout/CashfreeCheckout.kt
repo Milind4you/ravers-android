@@ -1,6 +1,10 @@
 package com.ravers.app.features.checkout
 
+import android.os.Handler
+import android.os.Looper
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.cashfree.pg.api.CFPaymentGatewayService
 import com.cashfree.pg.core.api.CFSession
 import com.cashfree.pg.core.api.callback.CFCheckoutResponseCallback
@@ -103,11 +107,62 @@ suspend fun FragmentActivity.payWithCashfree(c: GatewayCheckout): SdkOutcome {
         else -> return SdkOutcome.Failed("Unknown payment environment")
     }
     val activity = this
-    return CashfreeSdkSession.run { onResult ->
+    // The SDK callback can be lost (seen on a release build: the screen waited forever after a paid
+    // checkout). Coming back to this activity after the checkout covered it also ends the wait, after a
+    // short grace for a late callback; the caller confirms with the server either way.
+    val watcher = SdkReturnWatcher()
+    val main = Handler(Looper.getMainLooper())
+    var observer: LifecycleEventObserver? = null
+    try {
+        return CashfreeSdkSession.run { onResult ->
+            observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> watcher.onPause()
+                    Lifecycle.Event.ON_RESUME ->
+                        if (watcher.onResume()) main.postDelayed({ onResult(SdkOutcome.Returned) }, RETURN_GRACE_MS)
+                    else -> Unit
+                }
+            }.also { activity.lifecycle.addObserver(it) }
+            startCheckout(activity, env, sessionId, c.orderId, onResult)
+        }
+    } finally {
+        observer?.let { activity.lifecycle.removeObserver(it) }
+    }
+}
+
+/** Waits after a resume for the SDK's own callback before treating the checkout as returned. */
+private const val RETURN_GRACE_MS = 1_500L
+
+/**
+ * Tells when the user is back from the checkout screen: a resume that follows a pause seen after the
+ * checkout started. Fires once.
+ */
+class SdkReturnWatcher {
+    private var paused = false
+    private var fired = false
+
+    fun onPause() { paused = true }
+
+    /** True on the first resume after a pause. */
+    fun onResume(): Boolean {
+        if (!paused || fired) return false
+        fired = true
+        return true
+    }
+}
+
+private fun startCheckout(
+    activity: FragmentActivity,
+    env: CFSession.Environment,
+    sessionId: String,
+    orderId: String,
+    onResult: (SdkOutcome) -> Unit,
+) {
+    run {
         val session = CFSession.CFSessionBuilder()
             .setEnvironment(env)
             .setPaymentSessionID(sessionId)
-            .setOrderId(c.orderId)
+            .setOrderId(orderId)
             .build()
         val payment = CFWebCheckoutPayment.CFWebCheckoutPaymentBuilder()
             .setSession(session)

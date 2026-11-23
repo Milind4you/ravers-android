@@ -142,6 +142,10 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     val gatewayMode = session.gatewayConfig.mode
     // Card / UPI through Cashfree: whether the server asked for a mobile number.
     var askPhone by remember { mutableStateOf(false) }
+    // Separate from isBooking: Close / Back stay usable while Cashfree's checkout is open.
+    var gatewayStep by remember { mutableStateOf(GatewayStep.Idle) }
+    val busy = isBooking || gatewayStep != GatewayStep.Idle
+    val canLeave = !isBooking && canLeaveCheckout(gatewayStep)
 
     // Rave Tokens: confirm with the screen lock, save the booking as today, then spend. A decline
     // leaves the booking pending (a retry reuses the same request) and shows the message.
@@ -222,19 +226,20 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     // in the screen's scope so the SDK never outlives this screen; a lost result is confirmed on resume.
     fun payWithGateway(phone: String? = null) {
         val tier = selectedTier ?: return
-        if (isBooking || event.date <= Clock.System.now()) return
+        if (busy || event.date <= Clock.System.now()) return
         val act = activity ?: run { errorMessage = "Open the app again and retry."; return }
-        isBooking = true
+        gatewayStep = GatewayStep.Saving
         errorMessage = null
         scope.launch {
             try {
-                val method = runCatching { payments.resolve(selectedMethodID, paymentDraft) }
-                    .onFailure { if (it is CancellationException) throw it }
-                    .getOrNull()
-                method?.let { selectedMethodID = it.id }
-                // The server's user/event key makes a retry return the same booking.
-                val booked = vault.bookTicket(requestID, event, tier, method?.id)
-                when (val r = session.payWithGateway(act, phone) { p -> session.gatewayPayments.payTicket(booked.id, p) }) {
+                // Cashfree picks the method: no legacy preference is resolved or saved. The server's
+                // user/event key makes a retry return the same booking.
+                val booked = vault.bookTicket(requestID, event, tier, null)
+                val r = session.payWithGateway(act, phone, onStep = { gatewayStep = it }) { p ->
+                    session.gatewayPayments.payTicket(booked.id, p)
+                }
+                gatewayStep = GatewayStep.Idle
+                when (r) {
                     is GatewayPayResult.Paid -> {
                         haptics.confirm()
                         onBooked(booked.copy(paymentStatus = "paid", status = "Confirmed"))
@@ -253,14 +258,14 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 haptics.reject()
                 errorMessage = e.message ?: "We couldn't save your booking. Please try again."
             } finally {
-                isBooking = false
+                gatewayStep = GatewayStep.Idle
             }
         }
     }
 
     // Card / UPI: the dummy gateway keeps the simulated sheet; Cashfree pays for real.
     fun proceed() {
-        if (isBooking) return
+        if (busy) return
         if (payingWithTokens) return payWithTokens()
         scope.launch {
             when (payActionFor(session.gatewayConfig.current())) {
@@ -272,12 +277,13 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     }
     val hasEnded = event.date <= Clock.System.now()
 
-    BackHandler { if (!isBooking) onFinish() }
-    val enabled = !vault.isBusy && !payments.isBusy && selectedTier != null && !hasEnded &&
-        (payingWithTokens || paymentIsValid(payments.methods, selectedMethodID, paymentDraft))
+    BackHandler { if (canLeave) onFinish() }
+    val legacyPreferences = usesLegacyPreferences(gatewayMode)
+    val enabled = !vault.isBusy && (!legacyPreferences || !payments.isBusy) && selectedTier != null && !hasEnded &&
+        (payingWithTokens || cardPayReady(gatewayMode, payments.methods, selectedMethodID, paymentDraft))
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
-        header = { CheckoutHeader("Book pass", "Pass · Payment", { if (!isBooking) onFinish() }, closeEnabled = !isBooking) },
+        header = { CheckoutHeader("Book pass", "Pass · Payment", { if (canLeave) onFinish() }, closeEnabled = canLeave) },
         bottom = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Eyebrow("Total · 1 entry", modifier = Modifier.weight(1f))
@@ -287,9 +293,10 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 if (payingWithTokens) "PAY ${RaveTokens.number((selectedTier?.price ?: 0).toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(selectedTier?.price ?: 0)}",
                 onClick = ::proceed,
                 enabled = enabled,
-                loading = isBooking,
+                loading = busy,
                 leadingSymbol = "lock.fill",
             )
+            if (gatewayStep == GatewayStep.Confirming) Text(CONFIRMING_PAYMENT, style = RvType.bodyS, color = Rv.TextMuted)
         },
     ) {
         RvCard(Modifier.fillMaxWidth()) {
@@ -303,7 +310,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             SectionHeader("Tier")
             tiers.forEach { tier ->
-                ChoiceRow(selected = tier.id == selectedTierID && tier.isSelectable, enabled = !isBooking && tier.isSelectable, onClick = { selectedTierID = tier.id }) {
+                ChoiceRow(selected = tier.id == selectedTierID && tier.isSelectable, enabled = !busy && tier.isSelectable, onClick = { selectedTierID = tier.id }) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
                         Text(tier.name, style = RvType.titleS, color = Rv.Text)
                         val meta = listOfNotNull(tier.detail, if (tier.isSoldOut) "Sold out" else tier.remaining?.let { "$it left" }).joinToString(" · ")
@@ -316,6 +323,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         CheckoutPaymentChoice(
             selectedMethodID, { selectedMethodID = it; tokensSelected = false }, paymentDraft, { paymentDraft = it },
             tokens = tokenOption, tokensSelected = payingWithTokens, onSelectTokens = { tokensSelected = true },
+            gatewayCheckout = !legacyPreferences,
         )
         if (!payingWithTokens && showsTestModeCopy(gatewayMode)) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",

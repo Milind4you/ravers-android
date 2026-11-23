@@ -566,7 +566,23 @@ fun CheckoutPaymentChoice(
     tokens: TokenOption? = null,
     tokensSelected: Boolean = false,
     onSelectTokens: () -> Unit = {},
+    /** Cashfree mode: one "UPI, card or netbanking" choice; no preference form, never loaded or saved. */
+    gatewayCheckout: Boolean = false,
 ) {
+    if (gatewayCheckout) {
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            SectionHeader("Payment")
+            if (tokens != null) TokensChoice(tokens, tokensSelected, enabled = true, onSelectTokens)
+            ChoiceRow(selected = !tokensSelected, enabled = true, onClick = { onSelect(null) }) {
+                Icon(RvIcons.of("creditcard"), null, tint = Rv.Red, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                    Text(GATEWAY_CHOICE_TITLE, style = RvType.titleS, color = Rv.Text, maxLines = 2)
+                    Text("Choose how to pay on the next screen", style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
+                }
+            }
+        }
+        return
+    }
     val store = LocalPayments.current
     val scope = rememberCoroutineScope()
     var editingMethod by remember { mutableStateOf<PaymentMethod?>(null) }
@@ -575,15 +591,7 @@ fun CheckoutPaymentChoice(
 
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         SectionHeader("Payment preference")
-        if (tokens != null) {
-            ChoiceRow(selected = tokensSelected, enabled = enabled && tokens.enabled, onClick = onSelectTokens) {
-                RaveTokenSymbol(size = 22.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                    Text("Rave Tokens", style = RvType.titleS, color = Rv.Text, maxLines = 1)
-                    Text(tokens.hint, style = RvType.bodyS, color = if (tokens.enabled) Rv.TextMuted else Rv.TextDim, maxLines = 2)
-                }
-            }
-        }
+        if (tokens != null) TokensChoice(tokens, tokensSelected, enabled, onSelectTokens)
         if (store.isLoading && store.methods.isEmpty()) {
             Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) { RvLoader(height = 20.dp, barWidth = 3.dp) }
         }
@@ -630,6 +638,19 @@ fun CheckoutPaymentChoice(
 
     editingMethod?.let { method ->
         PaymentPreferenceEditor(method, onDismiss = { editingMethod = null })
+    }
+}
+
+const val GATEWAY_CHOICE_TITLE = "Pay with UPI, card or netbanking"
+
+@Composable
+private fun TokensChoice(tokens: TokenOption, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
+    ChoiceRow(selected = selected, enabled = enabled && tokens.enabled, onClick = onSelect) {
+        RaveTokenSymbol(size = 22.dp)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+            Text("Rave Tokens", style = RvType.titleS, color = Rv.Text, maxLines = 1)
+            Text(tokens.hint, style = RvType.bodyS, color = if (tokens.enabled) Rv.TextMuted else Rv.TextDim, maxLines = 2)
+        }
     }
 }
 

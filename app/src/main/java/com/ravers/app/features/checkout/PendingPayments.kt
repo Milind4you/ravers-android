@@ -49,6 +49,35 @@ fun payActionFor(mode: GatewayMode?): PayAction = when (mode) {
     null -> PayAction.Unreachable
 }
 
+/**
+ * Card / UPI in Cashfree mode: the method (UPI, card, netbanking) is picked in Cashfree's checkout, so the
+ * legacy payment-preference form is neither shown, loaded nor saved. Dummy (and a not-yet-known mode) keep it.
+ */
+fun usesLegacyPreferences(mode: GatewayMode?): Boolean = mode != GatewayMode.Cashfree
+
+/** Whether the card / UPI choice is ready to pay: always in Cashfree mode, else a valid preference. */
+fun cardPayReady(mode: GatewayMode?, methods: List<com.ravers.app.core.model.PaymentMethod>, selectedID: String?, draft: PaymentMethodDraft): Boolean =
+    !usesLegacyPreferences(mode) || paymentIsValid(methods, selectedID, draft)
+
+/** Where a Cashfree payment is on a checkout screen. */
+enum class GatewayStep {
+    Idle,
+    /** Saving the order or booking before paying. */
+    Saving,
+    /** Cashfree's checkout is (or was) open; its result may never come back. */
+    InCheckout,
+    /** Asking the server whether money moved. */
+    Confirming,
+}
+
+/**
+ * Close and Back work unless a short server call is in flight (saving, confirming). While Cashfree's checkout
+ * is open they work too: leaving drops the wait, and recovery on resume confirms the payment.
+ */
+fun canLeaveCheckout(step: GatewayStep): Boolean = step == GatewayStep.Idle || step == GatewayStep.InCheckout
+
+const val CONFIRMING_PAYMENT = "Confirming your payment…"
+
 const val PAYMENT_PROCESSING = "Payment processing. We'll update it shortly."
 const val PAYMENT_PROCESSING_TITLE = "Payment processing"
 const val PAYMENT_FAILED = "Payment didn't go through. Try again."
@@ -195,6 +224,7 @@ suspend fun runGatewayPayment(
     openSdk: suspend (GatewayCheckout) -> SdkOutcome,
     confirm: suspend (gatewayOrderId: String) -> WalletResult<GatewayConfirmResponse>,
     topup: Boolean = false,
+    onStep: (GatewayStep) -> Unit = {},
 ): GatewayPayResult {
     val begun = when (val r = start(phone)) {
         is WalletResult.Approved -> r.value
@@ -210,6 +240,7 @@ suspend fun runGatewayPayment(
     pending.remember(id, topup)
     // null: no SDK step (a pending start), so the user may have paid earlier.
     val outcome: SdkOutcome? = if (begun is PayStart.Checkout) {
+        onStep(GatewayStep.InCheckout)
         try {
             openSdk(begun.checkout)
         } catch (e: CancellationException) {
@@ -220,6 +251,7 @@ suspend fun runGatewayPayment(
     } else {
         null
     }
+    onStep(GatewayStep.Confirming)
     val result = pending.settle(id, confirm(id))
     if (result !is GatewayPayResult.Processing) return result
     return when (outcome) {
@@ -294,6 +326,7 @@ suspend fun com.ravers.app.app.AppSession.payWithGateway(
     activity: androidx.fragment.app.FragmentActivity,
     phone: String?,
     topup: Boolean = false,
+    onStep: (GatewayStep) -> Unit = {},
     start: suspend (phone: String?) -> WalletResult<PayStart>,
 ): GatewayPayResult = runGatewayPayment(
     phone = phone,
@@ -302,4 +335,5 @@ suspend fun com.ravers.app.app.AppSession.payWithGateway(
     openSdk = { activity.payWithCashfree(it) },
     confirm = { gatewayPayments.confirmPayment(it) },
     topup = topup,
+    onStep = onStep,
 )

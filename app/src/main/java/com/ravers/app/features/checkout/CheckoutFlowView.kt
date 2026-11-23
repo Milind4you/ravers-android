@@ -61,6 +61,7 @@ import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.Order
+import com.ravers.app.core.model.PaymentMethod
 import com.ravers.app.core.model.Product
 import com.ravers.app.core.model.ShippingAddress
 import com.ravers.app.core.model.VaultItem
@@ -241,6 +242,10 @@ private fun PaymentView(
     var savedOrderID by rememberSaveable { mutableStateOf<String?>(null) }
     val savedOrder = savedOrderID?.let { id -> vault.orders.firstOrNull { sameUuid(it.id, id) } }
     var askPhone by remember { mutableStateOf(false) }
+    // Separate from isPlacingOrder: Close / Back stay usable while Cashfree's checkout is open.
+    var gatewayStep by remember { mutableStateOf(GatewayStep.Idle) }
+    val busy = isPlacingOrder || gatewayStep != GatewayStep.Idle
+    val canLeave = !isPlacingOrder && canLeaveCheckout(gatewayStep)
     val shownItems = savedOrder?.items ?: items
     val total = shownItems.sumOf { it.total }
     val tokenOption = rememberTokenOption(total)
@@ -248,7 +253,7 @@ private fun PaymentView(
     val payingWithTokens = tokensSelected && tokenOption?.enabled == true
     val wallet = LocalSession.current.wallet
     val activity = LocalContext.current.findFragmentActivity()
-    BackHandler { if (!isPlacingOrder) onBack() }
+    BackHandler { if (canLeave) onBack() }
 
     // Rave Tokens: confirm with the screen lock, save the order as today, then spend. A decline
     // leaves the order pending (a retry reuses the same request) and shows the message.
@@ -333,10 +338,11 @@ private fun PaymentView(
 
     // Cashfree: save the order (as the simulated flow does), then pay route -> SDK -> server confirm. Runs in
     // the screen's scope so the SDK never outlives this screen; a lost result is confirmed on resume.
+    // Cashfree picks the method, so the legacy preference is never resolved or saved here.
     fun payWithGateway(phone: String? = null) {
-        if (isPlacingOrder) return
+        if (busy) return
         val act = activity ?: run { errorTitle = "Couldn't place order"; errorMessage = "Open the app again and retry."; return }
-        isPlacingOrder = true
+        gatewayStep = GatewayStep.Saving
         errorMessage = null
         scope.launch {
             try {
@@ -344,15 +350,13 @@ private fun PaymentView(
                     // Recreated screen: the order is saved; find it in the refreshed history.
                     vault.load()
                     vault.orders.firstOrNull { sameUuid(it.id, id) }
-                } ?: run {
-                    val method = runCatching { payments.resolve(selectedMethodID, paymentDraft) }
-                        .onFailure { if (it is CancellationException) throw it }
-                        .getOrNull()
-                    method?.let { selectedMethodID = it.id }
-                    val kind = method?.kind ?: paymentDraft.kind
-                    vault.placeOrder(requestID, items, address, kind.raw, fromVault, method?.id).also { savedOrderID = it.id }
+                } ?: vault.placeOrder(requestID, items, address, PaymentMethod.Kind.UPI.raw, fromVault, null)
+                    .also { savedOrderID = it.id }
+                val r = session.payWithGateway(act, phone, onStep = { gatewayStep = it }) { p ->
+                    session.gatewayPayments.payOrder(order.id, p)
                 }
-                when (val r = session.payWithGateway(act, phone) { p -> session.gatewayPayments.payOrder(order.id, p) }) {
+                gatewayStep = GatewayStep.Idle
+                when (r) {
                     is GatewayPayResult.Paid -> {
                         haptics.confirm()
                         onPlaced(order.copy(paymentStatus = "paid"))
@@ -376,14 +380,14 @@ private fun PaymentView(
                 errorTitle = "Couldn't place order"
                 errorMessage = e.message ?: "We couldn't save your order. Please try again."
             } finally {
-                isPlacingOrder = false
+                gatewayStep = GatewayStep.Idle
             }
         }
     }
 
     // Card / UPI: the dummy gateway keeps the simulated sheet; Cashfree pays for real.
     fun proceed() {
-        if (isPlacingOrder) return
+        if (busy) return
         if (payingWithTokens) return payWithTokens()
         scope.launch {
             when (payActionFor(session.gatewayConfig.current())) {
@@ -394,12 +398,13 @@ private fun PaymentView(
         }
     }
 
-    val enabled = shownItems.isNotEmpty() && !vault.isBusy && !payments.isBusy &&
-        (payingWithTokens || paymentIsValid(payments.methods, selectedMethodID, paymentDraft))
+    val legacyPreferences = usesLegacyPreferences(gatewayMode)
+    val enabled = shownItems.isNotEmpty() && !vault.isBusy && (!legacyPreferences || !payments.isBusy) &&
+        (payingWithTokens || cardPayReady(gatewayMode, payments.methods, selectedMethodID, paymentDraft))
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
         header = {
-            CheckoutHeader("Payment", "Step 2/2 · Payment", { if (!isPlacingOrder) onClose() }, step = 2, stepCount = 2, closeEnabled = !isPlacingOrder)
+            CheckoutHeader("Payment", "Step 2/2 · Payment", { if (canLeave) onClose() }, step = 2, stepCount = 2, closeEnabled = canLeave)
         },
         bottom = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -410,14 +415,17 @@ private fun PaymentView(
                 if (payingWithTokens) "PAY ${RaveTokens.number(total.toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(total)}",
                 onClick = ::proceed,
                 enabled = enabled,
-                loading = isPlacingOrder,
+                loading = busy,
                 leadingSymbol = "lock.fill",
             )
+            if (!canLeave && gatewayStep == GatewayStep.Confirming) {
+                Text(CONFIRMING_PAYMENT, style = RvType.bodyS, color = Rv.TextMuted)
+            }
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { shownItems.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Ship to", action = "Edit", onAction = { if (!isPlacingOrder) onBack() })
+            SectionHeader("Ship to", action = "Edit", onAction = { if (canLeave) onBack() })
             RvCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(RvSpace.l)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
                     Icon(RvIcons.of("location.fill"), null, tint = Rv.Red, modifier = Modifier.size(16.dp))
@@ -432,6 +440,7 @@ private fun PaymentView(
         CheckoutPaymentChoice(
             selectedMethodID, { selectedMethodID = it; tokensSelected = false }, paymentDraft, { paymentDraft = it },
             tokens = tokenOption, tokensSelected = payingWithTokens, onSelectTokens = { tokensSelected = true },
+            gatewayCheckout = !legacyPreferences,
         )
         if (!payingWithTokens && showsTestModeCopy(gatewayMode)) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
@@ -508,7 +517,7 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
                 }
             }
             Text(
-                Fmt.dateTime(order.placedAt) + " · " + order.paymentLabel,
+                Fmt.dateTime(order.placedAt) + " · " + if (order.isPaid && !order.paidWithTokens) "Paid online" else order.paymentLabel,
                 style = RvType.monoS,
                 color = Rv.TextDim,
             )
