@@ -97,3 +97,17 @@ The model is in `docs/wallet-plan.md` §0/§0a: the payer is offline, the receiv
 | M12 | Reboot the payer phone, stay offline, try to pay | "Connect once to get ready to pay offline" |
 
 **iPhone:** not in Phase 1 (Android only, decision 5 Nov 2026). The iOS port must pass `docs/wallet/qr-vectors.json` and then this checklist.
+
+## Cashfree go-live checklist (v1.8)
+
+Sandbox (test money):
+1. Supabase → Project kxbvrkociwrhfiifkvru → Edge Functions → Secrets: `GATEWAY_MODE=cashfree_sandbox`, `CASHFREE_APP_ID`, `CASHFREE_SECRET_KEY` (sandbox keys from Cashfree → Developers → API Keys, test mode). Never put keys in code, git or chat.
+2. Cashfree dashboard (test mode) → Developers → Webhooks: add `https://kxbvrkociwrhfiifkvru.supabase.co/functions/v1/gateway-webhook`, payment success event.
+3. On the v1.8 APK: load 500 Rave Tokens, buy SIN-1, book a pass with Cashfree's sandbox UPI/card test values. Each must end "paid" in `wallet.gateway_orders`, with `wallet_private.balance_drift` empty and no rows in `wallet.alerts` of kind `gateway_*`.
+4. Kill the app mid-payment once; reopening the app must settle it (pending recovery).
+
+Production (real money):
+1. Before switching: `update wallet.app_config set value='false'::jsonb where key='token_loads_enabled';` until Cashfree / an advisor clears the RBI semi-closed PPI question. Passes and merch can go live first.
+2. Swap in the production keys and set `GATEWAY_MODE=cashfree_production`; register the same webhook URL in Cashfree's live dashboard.
+3. Make one small real purchase, check it settles, then email Cashfree to confirm the production integration (they asked for this).
+4. Watch `wallet.alerts` for `gateway_payment_unapplied`, `gateway_amount_mismatch`, `gateway_duplicate_payment`: these need a manual refund in the Cashfree dashboard.
