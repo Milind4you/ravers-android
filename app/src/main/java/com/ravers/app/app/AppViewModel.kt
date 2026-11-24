@@ -1,5 +1,7 @@
 package com.ravers.app.app
 
+import com.ravers.app.features.auth.AgeGateStore
+import kotlinx.serialization.builtins.serializer
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -94,6 +96,7 @@ enum class AppTab(val label: String, val symbol: String, val selectedSymbol: Str
 }
 
 private const val WALLET_FLAGS_KEY = "wallet.flags.v1"
+private const val ADULT_KEY = "age.adult.v1"
 
 /** Per-user file for pending gateway order ids and the last known gateway mode. */
 private fun paymentsFileName(userID: String) = "ravers_payments_${userID.lowercase()}"
@@ -109,6 +112,11 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     val matches = MatchStore(userID, scope, defaults = context.getSharedPreferences("raverse", Context.MODE_PRIVATE))
     val payments = PaymentMethodStore(userID)
     val profile = ProfileViewModel(scope)
+    /** 18+ gate: a confirmed adult is remembered here so the app opens offline. */
+    val ageGate = AgeGateStore(
+        cached = prefs.json(ADULT_KEY, Boolean.serializer()) == true,
+        remember = { adult -> prefs.putJson(ADULT_KEY, Boolean.serializer(), if (adult) true else null) },
+    )
 
     // Wallet (behind BuildConfig.WALLET_ENABLED + the server flag). Lazy: nothing is created,
     // read from disk or fetched unless a flag-gated screen asks for it.

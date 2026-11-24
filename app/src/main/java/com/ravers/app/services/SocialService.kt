@@ -30,6 +30,8 @@ interface SocialServicing {
     suspend fun matches(): List<PartnerMatch>
     suspend fun swipe(raverID: String, action: String)
     suspend fun unmatch(matchID: String)
+    /** Reports and blocks someone on the server (`report_partner`); also ends any open match. */
+    suspend fun report(raverID: String, reason: String, details: String?)
     suspend fun messages(match: PartnerMatch): List<ChatMessage>
     suspend fun send(text: String, id: String, match: PartnerMatch): ChatMessage
     suspend fun eventRoom(eventID: String): EventChatRoom
@@ -118,6 +120,17 @@ class SocialService(private val expectedUserID: String? = null) : SocialServicin
         checkOwner(userID, client)
     }
 
+    override suspend fun report(raverID: String, reason: String, details: String?) {
+        val (client, userID) = client()
+        val result = client.postgrest.rpc("report_partner", buildJsonObject {
+            put("p_target", raverID)
+            put("p_reason", reason)
+            put("p_details", details)
+        }).decodeAs<ReportResult>()
+        checkOwner(userID, client)
+        if (!result.ok) throw SocialException.unavailable()
+    }
+
     override suspend fun messages(match: PartnerMatch): List<ChatMessage> {
         val (client, userID) = client()
         val rows = client.from("partner_messages").select {
@@ -196,3 +209,6 @@ private data class MessageRow(
     fun direct(raverID: String, userID: String) =
         ChatMessage(id = id, raverID = raverID, text = body, isMine = sameUuid(senderID, userID), sentAt = createdAt)
 }
+
+@Serializable
+private data class ReportResult(val ok: Boolean = false, val code: String? = null)

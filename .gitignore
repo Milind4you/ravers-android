@@ -8,3 +8,8 @@
 /captures/
 .externalNativeBuild/
 .cxx/
+
+# Play upload key: never commit
+keystore.properties
+*.jks
+*.keystore

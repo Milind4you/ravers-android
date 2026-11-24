@@ -81,6 +81,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private const val SUPPORT_EMAIL = "support@theravers.app"
+/** Hosted privacy policy (Play Console needs the same URL). Host docs/legal/privacy-policy.html here. */
+const val PRIVACY_URL = "https://theravers.app/privacy"
+/** Hosted account-deletion page (Play Console "Delete account URL"). Host docs/legal/delete-account.html here. */
+const val DELETE_ACCOUNT_URL = "https://theravers.app/delete-account"
 
 /**
  * Opens the user's email app addressed to support. Subject and body go in the
@@ -353,9 +357,10 @@ These terms may be updated from time to time. Continued use of the app means you
 """.trimIndent()
 
 private val privacyText = """
-We collect only what we need to get you into the party: your name, contact details, the passes you hold and how you use the app.
-We never sell your data. Payment details are tokenised by our payment partners and are not stored on our servers. You can request a copy of your data or delete your account at any time from Accounts & Settings, or by emailing $SUPPORT_EMAIL.
-Location is used only to surface nearby parties and drops, and only while the app is in use. You can turn this off in your device settings at any time.
+RAVERS.IN is for adults aged 18 and over. We collect what we need to run the app: your email (to sign in), your name, phone number and delivery address (for orders and payment receipts), your date of birth (to confirm you're 18+; matches only see your age), and the profile, photos, music taste and messages you choose to share in Partner and event chats.
+Payments are processed by Cashfree Payments. Your card and UPI details go to Cashfree and are never stored on our servers. We never sell your data.
+If you report someone, we keep the report so our team can review it. You can delete your account at any time from Accounts & Settings, or request deletion or a copy of your data at $PRIVACY_URL or by emailing $SUPPORT_EMAIL.
+Full policy: $PRIVACY_URL
 """.trimIndent()
 
 @Composable

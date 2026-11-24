@@ -56,6 +56,8 @@ import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvType
+import com.ravers.app.features.auth.AgeGateStore
+import com.ravers.app.features.auth.AgeGateView
 import com.ravers.app.features.auth.AuthViewModel
 import com.ravers.app.features.auth.EmailLoginView
 import com.ravers.app.features.auth.LoadingScreen
@@ -148,6 +150,14 @@ private fun AuthenticatedAppView(session: AppSession) {
 
             override fun showVault(tab: VaultTab) = session.showVault(tab)
         }
+    }
+
+    // 18+ gate before anything else (Play's adult rating; the server also enforces it for Partner).
+    LaunchedEffect(session) { session.ageGate.refresh() }
+    if (session.ageGate.state != AgeGateStore.State.Adult) {
+        val auth = LocalAuth.current
+        AgeGateView(session.ageGate, onSignOut = { auth.signOut() })
+        return
     }
 
     CompositionLocalProvider(

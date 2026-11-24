@@ -1,5 +1,6 @@
 package com.ravers.app.features.auth
 
+import com.ravers.app.core.components.pressable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -78,7 +79,7 @@ import kotlinx.coroutines.delay
 
 /** The RAVERSIN wordmark (transparent PNG, cropped to the lettering). */
 @Composable
-private fun Wordmark(modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp = 200.dp) {
+internal fun Wordmark(modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp = 200.dp) {
     RvImage(
         "subscription-logo",
         modifier.width(width).height(width * 0.27f),
@@ -122,12 +123,19 @@ fun EmailLoginView() {
                 ) { codeStep ->
                     if (codeStep) CodeStep(auth) else EmailStep(auth)
                 }
+                val uri = androidx.compose.ui.platform.LocalUriHandler.current
                 Text(
-                    "By continuing you agree to the RAVERS.IN Terms and Privacy Policy.",
+                    "You must be 18 or over. By continuing you agree to the RAVERS.IN Terms and Privacy Policy.",
                     style = RvType.bodyS,
                     color = Rv.TextDim,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = RvSpace.xxl),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = RvSpace.xxl)
+                        .pressable(onClickLabel = "Open the Privacy Policy") {
+                            runCatching { uri.openUri(com.ravers.app.features.profile.PRIVACY_URL) }
+                        }
+                        .padding(vertical = RvSpace.s),
                 )
             }
         }
@@ -135,7 +143,7 @@ fun EmailLoginView() {
 }
 
 @Composable
-private fun StepHeader(eyebrow: String, title: String, subtitle: String) {
+internal fun StepHeader(eyebrow: String, title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         Eyebrow(eyebrow, color = Rv.Red)
         Text(title, style = RvType.displayXL, color = Rv.Text, modifier = Modifier.semantics { heading() })
@@ -144,7 +152,7 @@ private fun StepHeader(eyebrow: String, title: String, subtitle: String) {
 }
 
 @Composable
-private fun ErrorText(message: String?) {
+internal fun ErrorText(message: String?) {
     // Always composed so the live region exists before the message appears.
     Box(
         Modifier

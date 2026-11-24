@@ -144,7 +144,7 @@ private fun CoverSurface(content: @Composable () -> Unit) {
 
 /** Branded dialog shell used by [RvAlert] and [RvConfirmDialog]. */
 @Composable
-private fun RvDialog(title: String, message: String?, onDismiss: () -> Unit, buttons: @Composable ColumnScope.() -> Unit) {
+internal fun RvDialog(title: String, message: String?, onDismiss: () -> Unit, buttons: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
         val state = remember { MutableTransitionState(false).apply { targetState = true } }
         AnimatedVisibility(state, enter = scaleIn(RvMotion.spring(stiffness = Spring.StiffnessMedium), initialScale = 0.92f) + fadeIn(RvMotion.tween(RvMotion.FAST))) {

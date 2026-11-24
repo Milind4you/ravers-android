@@ -192,6 +192,11 @@ class PendingPaymentsTest {
         assertTrue(showsTestModeCopy(GatewayMode.Dummy))
         assertTrue(showsTestModeCopy(null))
         assertFalse(showsTestModeCopy(GatewayMode.Cashfree))
+        // Release builds: never test-mode copy, and a dummy server can't take a simulated payment.
+        assertFalse(showsTestModeCopy(GatewayMode.Dummy, simulatedAllowed = false))
+        assertFalse(showsTestModeCopy(null, simulatedAllowed = false))
+        assertEquals(PayAction.Unreachable, payActionFor(GatewayMode.Dummy, simulatedAllowed = false))
+        assertEquals(PayAction.Gateway, payActionFor(GatewayMode.Cashfree, simulatedAllowed = false))
     }
 
     @Test fun `no mode or an unknown one is dummy`() {

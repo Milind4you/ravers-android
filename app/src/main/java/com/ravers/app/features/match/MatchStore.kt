@@ -330,14 +330,29 @@ class MatchStore(
     }
 
     /**
-     * Records a report and block on this device only (there is no reporting backend yet),
-     * hides the person from discovery, then ends the match through [unmatch].
+     * Sends the report to the server (`report_partner`: saved for review, blocks both ways and
+     * ends the match), then hides the person here too. Returns false if the report didn't reach
+     * the server; the person is still hidden on this device.
      */
-    suspend fun reportAndBlock(raver: RaverProfile): Boolean {
+    suspend fun reportAndBlock(raver: RaverProfile, reason: String = "other", details: String? = null): Boolean {
         blockedIDs = blockedIDs + raver.id
         blockedKey?.let { defaults?.edit()?.putStringSet(it, blockedIDs)?.apply() }
         candidates = candidates.filterNot { it.id == raver.id }
-        return unmatch(raver)
+        if (raver.isDemo) return unmatch(raver)
+        try {
+            service.report(raver.id, reason, details?.trim()?.take(1000)?.ifEmpty { null })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logFailure("report", e)
+            return false
+        }
+        match(raver)?.let { endedMatchIDs += it.id }
+        records = records.filterNot { it.raver.id == raver.id }
+        messages = messages - raver.id
+        outbox = outbox - raver.id
+        if (lastMatch?.id == raver.id) lastMatch = null
+        return true
     }
 
     // ───────────────────────── Direct chat ─────────────────────────
@@ -513,7 +528,14 @@ class MatchStore(
     }
 
     companion object {
-        val sampleRavers = listOf(
+        /**
+         * Made-up people that fill the deck while there are few real users. Debug builds only:
+         * Play treats invented people in a matching feature as deceptive, so release builds
+         * show the real deck (or its empty state) and drop any saved sample matches.
+         */
+        val sampleRavers: List<RaverProfile> get() = if (com.ravers.app.BuildConfig.DEBUG) debugSampleRavers else emptyList()
+
+        private val debugSampleRavers = listOf(
             RaverProfile(
                 "zoya", "Zoya", 26, 3.1, "raver-zoya", listOf("Drum & Bass", "Techno"), listOf("Sub Focus", "Nolsie"),
                 "Hooked to Bassment 004",

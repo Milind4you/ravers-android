@@ -19,16 +19,27 @@ val secrets = Properties().apply {
 val walletEnabled = (project.findProperty("WALLET_ENABLED") as String?
     ?: secrets.getProperty("WALLET_ENABLED", "false")).trim().equals("true", ignoreCase = true)
 
+// Play upload key: keystore.properties (git-ignored) next to settings.gradle.kts, with
+//   storeFile=/absolute/path/to/ravers-upload.jks
+//   storePassword=…   keyAlias=upload   keyPassword=…
+// Without it, release builds fall back to the debug key for side-loaded test APKs, and a Play
+// bundle (bundleRelease) refuses to build.
+val uploadKeystore = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val hasUploadKey = uploadKeystore.getProperty("storeFile")?.let { file(it).exists() } == true
+
 android {
     namespace = "com.ravers.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ravers.android"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 9
-        versionName = "1.9"
+        targetSdk = 36
+        versionCode = 10
+        versionName = "1.10"
 
         buildConfigField("String", "SUPABASE_URL", "\"${secrets.getProperty("SUPABASE_URL", "")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secrets.getProperty("SUPABASE_ANON_KEY", "")}\"")
@@ -45,15 +56,24 @@ android {
         listOf("debug", "release").forEach { sourceSets.getByName(it).manifest.srcFile("src/walletOff/AndroidManifest.xml") }
     }
 
+    signingConfigs {
+        if (hasUploadKey) create("upload") {
+            storeFile = file(uploadKeystore.getProperty("storeFile"))
+            storePassword = uploadKeystore.getProperty("storePassword")
+            keyAlias = uploadKeystore.getProperty("keyAlias")
+            keyPassword = uploadKeystore.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
             // R8 + resource shrinking: smaller APK, and Compose runs optimised (non-debuggable) code.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Shareable test builds are signed with the debug key (owner's choice, 16 Nov 2026).
-            // Swap in a release keystore before any Play Store upload.
-            signingConfig = signingConfigs.getByName("debug")
+            // Upload key when keystore.properties exists; otherwise the debug key, for side-loaded
+            // test APKs only (bundleRelease refuses, see below).
+            signingConfig = signingConfigs.getByName(if (hasUploadKey) "upload" else "debug")
         }
     }
     compileOptions {
@@ -66,6 +86,13 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+// A Play bundle must never be signed with the debug key.
+tasks.matching { it.name == "bundleRelease" }.configureEach {
+    doFirst {
+        check(hasUploadKey) { "bundleRelease needs the Play upload key: add keystore.properties (see app/build.gradle.kts)." }
     }
 }
 

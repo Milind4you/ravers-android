@@ -37,13 +37,20 @@ enum class GatewayMode {
  * The "Test mode: payments are simulated" copy: shown unless the gateway is Cashfree. Before the mode is
  * known ([mode] null, nothing cached) it shows, as today.
  */
-fun showsTestModeCopy(mode: GatewayMode?): Boolean = mode != GatewayMode.Cashfree
+fun showsTestModeCopy(mode: GatewayMode?, simulatedAllowed: Boolean = SIMULATED_PAYMENTS_ALLOWED): Boolean =
+    simulatedAllowed && mode != GatewayMode.Cashfree
+
+/**
+ * Release builds never run the simulated checkout or show test-mode copy: a server left on the dummy
+ * gateway reads as "payments unreachable" instead of handing out free orders and passes.
+ */
+val SIMULATED_PAYMENTS_ALLOWED: Boolean = com.ravers.app.BuildConfig.DEBUG
 
 /** What a card / UPI pay tap does for a gateway mode (null: not known and couldn't be fetched). */
 enum class PayAction { Simulated, Gateway, Unreachable }
 
-fun payActionFor(mode: GatewayMode?): PayAction = when (mode) {
-    GatewayMode.Dummy -> PayAction.Simulated
+fun payActionFor(mode: GatewayMode?, simulatedAllowed: Boolean = SIMULATED_PAYMENTS_ALLOWED): PayAction = when (mode) {
+    GatewayMode.Dummy -> if (simulatedAllowed) PayAction.Simulated else PayAction.Unreachable
     GatewayMode.Cashfree -> PayAction.Gateway
     // Never fall back to a simulated payment when we don't know the mode.
     null -> PayAction.Unreachable
@@ -284,7 +291,7 @@ class GatewayConfigStore(private val service: GatewayPayments, private val kv: W
         private set
 
     init {
-        PaymentMode.TEST = mode == GatewayMode.Dummy
+        PaymentMode.TEST = SIMULATED_PAYMENTS_ALLOWED && mode == GatewayMode.Dummy
     }
 
     /** GET /wallet/config; returns the mode, or the last known one when it can't be fetched. */
@@ -294,7 +301,7 @@ class GatewayConfigStore(private val service: GatewayPayments, private val kv: W
                 val m = GatewayMode.parse(r.value.gatewayMode)
                 mode = m
                 tokenLoadsEnabled = r.value.tokenLoadsEnabled
-                PaymentMode.TEST = m == GatewayMode.Dummy
+                PaymentMode.TEST = SIMULATED_PAYMENTS_ALLOWED && m == GatewayMode.Dummy
                 kv.edit(sync = false) {
                     putString(MODE, m.name)
                     putString(LOADS, r.value.tokenLoadsEnabled.toString())

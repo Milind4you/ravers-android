@@ -99,7 +99,7 @@ UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_univers
      202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
      202611170007_organizer_roles 202611170008_organizer_overview_admin_flag
      202611210009_token_validity_1y 202611210010_parties 202611210011_party_capacity_cancel
-     202611220012_gateway_orders 202611220013_gateway_checkout)
+     202611220012_gateway_orders 202611220013_gateway_checkout 202611240015_account_deletion_keeps_records)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"

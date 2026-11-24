@@ -437,19 +437,17 @@ fun ChatView(raver: RaverProfile) {
         )
     }
     if (confirmReport) {
-        RvConfirmDialog(
-            title = "Report & block ${raver.name}?",
-            message = "We'll remove them from your matches.",
-            confirmTitle = "Report & block",
-            loading = working,
+        ReportDialog(
+            name = raver.name,
+            working = working,
             onDismiss = { if (!working) confirmReport = false },
-            onConfirm = {
+            onSubmit = { reason, details ->
                 working = true
                 scope.launch {
-                    val ok = store.reportAndBlock(raver)
+                    val ok = store.reportAndBlock(raver, reason, details)
                     working = false
                     confirmReport = false
-                    if (ok) nav.pop() else actionError = "Couldn't remove this match. They're blocked on this device; try again to end the match."
+                    if (ok) nav.pop() else actionError = "Couldn't send your report. They're blocked on this device; check your connection and try again."
                 }
             },
         )
