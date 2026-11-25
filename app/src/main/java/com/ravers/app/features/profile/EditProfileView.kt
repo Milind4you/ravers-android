@@ -1,5 +1,7 @@
 package com.ravers.app.features.profile
 
+import android.os.Build
+import android.graphics.ImageDecoder
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -88,10 +90,37 @@ private const val MAX_PHOTO_EDGE = 1600
  * bounds first, then a power-of-two `inSampleSize`, a final scale to ≤1600 px,
  * EXIF rotation applied, re-encoded as JPEG. Runs on [Dispatchers.Default].
  */
-private suspend fun loadDownsampledPhoto(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.Default) {
+private suspend fun loadDownsampledPhoto(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
+    // Android 9+: ImageDecoder reads HEIC / HEIF and very large photos, applies EXIF rotation itself and
+    // downsamples while decoding. Software allocation so the bitmap can be compressed afterwards.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val viaDecoder = runCatching {
+            val source = ImageDecoder.createSource(resolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val longest = max(info.size.width, info.size.height)
+                if (longest > MAX_PHOTO_EDGE) {
+                    val scale = MAX_PHOTO_EDGE.toFloat() / longest
+                    decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+                }
+            }
+        }.getOrNull()
+        if (viaDecoder != null) {
+            val bytes = ByteArrayOutputStream().use {
+                viaDecoder.compress(Bitmap.CompressFormat.JPEG, 90, it)
+                it.toByteArray()
+            }
+            viaDecoder.recycle()
+            return@withContext bytes
+        }
+    }
+    // Bounds-only decode: decodeStream returns null by design here, so only a stream that can't be opened
+    // means failure (the old code treated that null as "can't read" and rejected every photo).
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return@withContext null
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: run {
+        if (bounds.outWidth <= 0) return@withContext null
+    }
     val longest = max(bounds.outWidth, bounds.outHeight)
     if (longest <= 0) return@withContext null
     var sample = 1
