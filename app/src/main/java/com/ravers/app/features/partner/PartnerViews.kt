@@ -300,9 +300,9 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     RvEmptyState(
-                        "waveform", "You're all caught up", "Check back for new ravers, or explore your matches.",
-                        actionTitle = "Try sample profiles again",
-                        onAction = { store.resetSamplePasses() },
+                        "waveform", "You're all caught up", "Scan again for ravers who just joined, or explore your matches.",
+                        actionTitle = if (store.isLoading) "SCANNING…" else "SCAN NEARBY RAVERS",
+                        onAction = { if (!store.isLoading) scope.launch { store.refresh() } },
                     )
                     TextAction("VIEW MATCHES", onViewMatches)
                 }

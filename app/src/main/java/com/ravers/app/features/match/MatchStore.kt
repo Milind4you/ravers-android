@@ -533,7 +533,8 @@ class MatchStore(
          * Play treats invented people in a matching feature as deceptive, so release builds
          * show the real deck (or its empty state) and drop any saved sample matches.
          */
-        val sampleRavers: List<RaverProfile> get() = if (com.ravers.app.BuildConfig.DEBUG) debugSampleRavers else emptyList()
+        /** No made-up profiles: Partner shows only real ravers (debug builds too). */
+        val sampleRavers: List<RaverProfile> get() = emptyList()
 
         private val debugSampleRavers = listOf(
             RaverProfile(
