@@ -39,7 +39,8 @@ interface CommerceServicing {
         id: String, items: List<VaultItem>, address: ShippingAddress,
         paymentMethod: String, fromVault: Boolean, paymentMethodID: String?,
     ): Order
-    suspend fun bookTicket(id: String, event: Event, tier: Pass, paymentMethodID: String?): Ticket
+    /** `book_ticket`: saves the caller's booking of [quantity] passes of [tier] (1–20). */
+    suspend fun bookTicket(id: String, event: Event, tier: Pass, quantity: Int): Ticket
 }
 
 /**
@@ -169,27 +170,20 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
         persisted
     }
 
-    override suspend fun bookTicket(id: String, event: Event, tier: Pass, paymentMethodID: String?): Ticket = guarded {
+    override suspend fun bookTicket(id: String, event: Event, tier: Pass, quantity: Int): Ticket = guarded {
+        if (quantity !in 1..MAX_TICKET_QUANTITY) throw CommerceException.invalidItems()
         val (client, userID) = authenticatedClient()
-        debug("Sending ticket ${id.lowercase()}")
+        debug("Sending ticket ${id.lowercase()} x$quantity")
         val snapshot = event.copy(heldPass = null)
-        if (paymentMethodID != null) {
-            client.postgrest.rpc(
-                "book_event_ticket_with_payment",
-                TicketPreferenceRequest(id, snapshot, tier, paymentMethodID),
-            )
-        } else {
-            client.from("tickets").upsert(
-                TicketRequest(id, userID, event.id, snapshot, tier, quantity = 1, total = tier.price),
-            ) {
-                onConflict = "user_id,event_id"
-                ignoreDuplicates = true
-            }
-        }
+        // One booking per party: book_ticket creates it, or updates an unpaid one to this pass and quantity.
+        val body = client.postgrest.rpc("book_ticket", BookTicketRequest(id, snapshot, tier, quantity)).data
+        val reply = WalletJson.decodeFromString(BookTicketReply.serializer(), body)
+        if (!reply.ok) throw CommerceException(bookTicketMessage(reply.code))
+        val savedID = reply.id ?: throw CommerceException.unavailable()
         val ticket = client.from("tickets").select {
             filter {
+                eq("id", savedID)
                 eq("user_id", userID)
-                eq("event_id", event.id)
             }
         }.decodeList<Ticket>().singleOrNull() ?: throw CommerceException.unavailable()
         checkOwner(userID, client)
@@ -317,24 +311,28 @@ private data class OrderPreferenceRequest(
     @SerialName("p_method") val methodID: String,
 )
 
-@Serializable
-private data class TicketRequest(
-    val id: String,
-    @SerialName("user_id") val userID: String,
-    @SerialName("event_id") val eventID: String,
-    val event: Event,
-    val tier: Pass,
-    val quantity: Int,
-    val total: Int,
-)
+/** The most passes one booking holds in the apps (the server allows up to 20). */
+const val MAX_TICKET_QUANTITY = 10
 
 @Serializable
-private data class TicketPreferenceRequest(
+private data class BookTicketRequest(
     @SerialName("p_id") val id: String,
     @SerialName("p_event") val event: Event,
     @SerialName("p_tier") val tier: Pass,
-    @SerialName("p_method") val methodID: String,
+    @SerialName("p_quantity") val quantity: Int,
 )
+
+@Serializable
+private data class BookTicketReply(val ok: Boolean, val id: String? = null, val code: String? = null)
+
+/** `book_ticket` refusals in plain words. */
+fun bookTicketMessage(code: String?): String = when (code) {
+    "ALREADY_BOOKED" -> "You already have passes for this party. Find them in your Vault."
+    "PAYMENT_OPEN" -> "Your last payment for this party is still open. Try again in a few minutes."
+    "SOLD_OUT" -> "Not enough passes left. Pick fewer or another pass."
+    "PARTY_UNAVAILABLE" -> "This party isn't taking bookings right now."
+    else -> "We couldn't save your booking. Please try again."
+}
 
 @Serializable
 private data class SpendOrderRequest(@SerialName("p_order") val order: String)

@@ -1,5 +1,6 @@
 package com.ravers.app.features.vault
 
+import com.ravers.app.features.checkout.QuantityStepper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -419,7 +420,7 @@ private fun VaultItemCard(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Stepper(item.quantity, name, enabled, onDecrement, onIncrement)
+                    QuantityStepper(item.quantity, name, enabled, max = 99, onDecrement = onDecrement, onIncrement = onIncrement)
                     Spacer(Modifier.weight(1f))
                     Price(item.total)
                 }
@@ -428,39 +429,6 @@ private fun VaultItemCard(
     }
 }
 
-@Composable
-private fun Stepper(quantity: Int, name: String, enabled: Boolean, onDecrement: () -> Unit, onIncrement: () -> Unit) {
-    Row(
-        Modifier.clip(RvRadius.shapeS).background(Rv.Surface0).border(1.dp, Rv.Border, RvRadius.shapeS),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        CircleIconButton(
-            "minus",
-            size = 32.dp,
-            iconSize = 14.dp,
-            background = Rv.Surface0,
-            contentDescription = "Decrease quantity of $name",
-            enabled = enabled && quantity > 1,
-            onClick = onDecrement,
-        )
-        Text(
-            "$quantity",
-            style = RvType.mono,
-            color = Rv.Text,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(min = 24.dp).semantics { contentDescription = "Quantity $quantity" },
-        )
-        CircleIconButton(
-            "plus",
-            size = 32.dp,
-            iconSize = 14.dp,
-            background = Rv.Surface0,
-            contentDescription = "Increase quantity of $name",
-            enabled = enabled && quantity < 99,
-            onClick = onIncrement,
-        )
-    }
-}
 
 // ───────────────────────── Passes ─────────────────────────
 

@@ -807,3 +807,45 @@ fun TestPaymentGateway(
         }
     }
 }
+
+/** − n + for a quantity from 1 to [max]; [name] labels the buttons for TalkBack. */
+@Composable
+fun QuantityStepper(
+    quantity: Int,
+    name: String,
+    enabled: Boolean,
+    max: Int,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+) {
+    Row(
+        Modifier.clip(RvRadius.shapeS).background(Rv.Surface0).border(1.dp, Rv.Border, RvRadius.shapeS),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CircleIconButton(
+            "minus",
+            size = 32.dp,
+            iconSize = 14.dp,
+            background = Rv.Surface0,
+            contentDescription = "Decrease quantity of $name",
+            enabled = enabled && quantity > 1,
+            onClick = onDecrement,
+        )
+        Text(
+            "$quantity",
+            style = RvType.mono,
+            color = Rv.Text,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.widthIn(min = 24.dp).semantics { contentDescription = "Quantity $quantity" },
+        )
+        CircleIconButton(
+            "plus",
+            size = 32.dp,
+            iconSize = 14.dp,
+            background = Rv.Surface0,
+            contentDescription = "Increase quantity of $name",
+            enabled = enabled && quantity < max,
+            onClick = onIncrement,
+        )
+    }
+}

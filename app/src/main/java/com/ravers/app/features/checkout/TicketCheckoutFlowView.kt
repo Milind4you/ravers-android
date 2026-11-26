@@ -1,5 +1,6 @@
 package com.ravers.app.features.checkout
 
+import com.ravers.app.services.MAX_TICKET_QUANTITY
 import androidx.compose.ui.platform.LocalContext
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.features.wallet.confirmDeviceCredential
@@ -126,14 +127,19 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     var selectedTierID by rememberSaveable { mutableStateOf(initialTierId?.takeIf { id -> tiers.any { it.id == id && it.isSelectable } } ?: tiers.firstOrNull { it.isSelectable }?.id ?: "") }
     var selectedMethodID by rememberSaveable { mutableStateOf<String?>(null) }
     var paymentDraft by remember { mutableStateOf(PaymentMethodDraft()) }
-    // Survives process death so a retry reuses the same request (the server dedupes on it).
-    val requestID = rememberSaveable { UUID.randomUUID().toString().uppercase() }
+    var quantity by rememberSaveable { mutableStateOf(1) }
     // In-memory only, so a restored screen never stays locked on "SAVING BOOKING…".
     var isBooking by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var gateway by remember { mutableStateOf<TestPaymentPhase?>(null) }
     val selectedTier = tiers.firstOrNull { it.id == selectedTierID && it.isSelectable }
-    val tokenOption = rememberTokenOption(selectedTier?.price ?: 0)
+    val maxQuantity = maxTicketQuantity(selectedTier)
+    val qty = quantity.coerceIn(1, maxQuantity)
+    val total = (selectedTier?.price ?: 0) * qty
+    // Survives process death so a retry reuses the same request (the server dedupes on it). A new pass or
+    // quantity is a new request: the server then updates the unpaid booking to it.
+    val requestID = rememberSaveable(selectedTierID, qty) { UUID.randomUUID().toString().uppercase() }
+    val tokenOption = rememberTokenOption(total)
     var tokensSelected by rememberSaveable { mutableStateOf(false) }
     val payingWithTokens = tokensSelected && tokenOption?.enabled == true
     val wallet = LocalSession.current.wallet
@@ -156,14 +162,14 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         errorMessage = null
         writeScope.launch {
             try {
-                val auth = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(tier.price.toLong())}")
+                val auth = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label((tier.price * qty).toLong())}")
                     ?: CredentialResult.Error("This phone can't confirm it's you right now.")
                 if (auth != CredentialResult.Confirmed) {
                     credentialMessage(auth)?.let { haptics.reject(); errorMessage = it }
                     return@launch
                 }
                 val booked = try {
-                    vault.bookTicket(requestID, event, tier, null)
+                    vault.bookTicket(requestID, event, tier, qty)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -206,7 +212,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                     .onFailure { if (it is CancellationException) throw it }
                     .getOrNull()
                 method?.let { selectedMethodID = it.id }
-                val booked = vault.bookTicket(requestID, event, tier, method?.id)
+                val booked = vault.bookTicket(requestID, event, tier, qty)
                 gateway = TestPaymentPhase.Approved
                 haptics.confirm()
                 delay(TEST_PAYMENT_APPROVED_MS)
@@ -234,7 +240,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
             try {
                 // Cashfree picks the method: no legacy preference is resolved or saved. The server's
                 // user/event key makes a retry return the same booking.
-                val booked = vault.bookTicket(requestID, event, tier, null)
+                val booked = vault.bookTicket(requestID, event, tier, qty)
                 val r = session.payWithGateway(act, phone, onStep = { gatewayStep = it }) { p ->
                     session.gatewayPayments.payTicket(booked.id, p)
                 }
@@ -286,11 +292,11 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         header = { CheckoutHeader("Book pass", "Pass · Payment", { if (canLeave) onFinish() }, closeEnabled = canLeave) },
         bottom = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Eyebrow("Total · 1 entry", modifier = Modifier.weight(1f))
-                Price(selectedTier?.price ?: 0, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
+                Eyebrow("Total · ${if (qty == 1) "1 entry" else "$qty entries"}", modifier = Modifier.weight(1f))
+                Price(total, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
             }
             RvButton(
-                if (payingWithTokens) "PAY ${RaveTokens.number((selectedTier?.price ?: 0).toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(selectedTier?.price ?: 0)}",
+                if (payingWithTokens) "PAY ${RaveTokens.number(total.toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(total)}",
                 onClick = ::proceed,
                 enabled = enabled,
                 loading = busy,
@@ -317,6 +323,29 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                         if (meta.isNotEmpty()) Text(meta, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
                     }
                     Price(tier.price)
+                }
+            }
+        }
+        selectedTier?.let { tier ->
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                SectionHeader("How many")
+                RvCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                            Text("${tier.name} passes", style = RvType.titleS, color = Rv.Text)
+                            Text(
+                                if (maxQuantity < MAX_TICKET_QUANTITY) "Up to $maxQuantity in one booking (only $maxQuantity left)"
+                                else "Up to $MAX_TICKET_QUANTITY in one booking · one QR lets everyone in",
+                                style = RvType.bodyS,
+                                color = Rv.TextMuted,
+                            )
+                        }
+                        QuantityStepper(
+                            qty, tier.name, enabled = !busy, max = maxQuantity,
+                            onDecrement = { quantity = (qty - 1).coerceAtLeast(1) },
+                            onIncrement = { quantity = (qty + 1).coerceAtMost(maxQuantity) },
+                        )
+                    }
                 }
             }
         }
@@ -413,3 +442,7 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
         LoadTokensSheet(isPresented = showLoadKicks, onDismiss = { showLoadKicks = false })
     }
 }
+
+/** The most passes of [tier] one booking may hold: [MAX_TICKET_QUANTITY], or fewer when fewer are left. */
+fun maxTicketQuantity(tier: Pass?): Int =
+    (tier?.remaining ?: MAX_TICKET_QUANTITY).coerceIn(1, MAX_TICKET_QUANTITY)

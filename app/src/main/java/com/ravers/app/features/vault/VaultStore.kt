@@ -201,8 +201,8 @@ class VaultStore(
 
     // Verify with Supabase even when a previous booking is cached locally.
     // The server's unique user/event key makes retries safe.
-    suspend fun bookTicket(id: String, event: Event, tier: Pass, paymentMethodID: String? = null): Ticket = write {
-        val ticket = service.bookTicket(id, event, tier, paymentMethodID)
+    suspend fun bookTicket(id: String, event: Event, tier: Pass, quantity: Int = 1): Ticket = write {
+        val ticket = service.bookTicket(id, event, tier, quantity)
         tickets = listOf(ticket) + tickets.filterNot { it.id == ticket.id }
         saveHistory()
         ticket

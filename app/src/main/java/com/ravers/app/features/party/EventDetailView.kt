@@ -113,6 +113,8 @@ fun EventDetailView(event: Event) {
 
     val hosted = event.isHostedRave
     val ticket = if (hosted) null else vault.ticket(event.id)
+    // An unpaid booking can still be finished (or changed to another pass or number of passes).
+    val unpaid = ticket != null && ticket.paymentStatus != "paid" && !ticket.isActive
     val availableTiers: List<Pass> = remember(event) {
         when {
             hosted -> emptyList()
@@ -165,7 +167,7 @@ fun EventDetailView(event: Event) {
                         heldZoneId = heldZoneId,
                         selectedZoneId = shownZoneId,
                         onSelect = { haptics.tick(); selectedZoneId = it },
-                        onBook = if (ticket == null && !salesClosed) { pass ->
+                        onBook = if ((ticket == null || unpaid) && !salesClosed) { pass ->
                             bookingTierId = pass.id
                             showBooking = true
                         } else null,
@@ -219,6 +221,12 @@ fun EventDetailView(event: Event) {
                             }
                         ticket != null && ticket.isActive ->
                             RvButton("VIEW PASS", { showQr = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+                        unpaid && !salesClosed && availableTiers.isNotEmpty() -> RvButton(
+                            "FINISH BOOKING",
+                            { bookingTierId = ticket?.tier?.id; showBooking = true },
+                            enabled = !vault.isBusy,
+                            leadingSymbol = "ticket.fill",
+                        )
                         ticket != null ->
                             RvButton("VIEW IN VAULT", ::openPasses, variant = RvButtonVariant.Secondary, leadingSymbol = "ticket")
                         chip != null ->
