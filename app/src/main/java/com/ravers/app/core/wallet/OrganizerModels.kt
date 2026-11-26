@@ -110,3 +110,27 @@ data class PartyPassRow(
             else -> PassState.Unused
         }
 }
+
+/** `public.ticket_check_in(p_code, p_eid)` / `party_check_in_stats(p_eid)` replies (202611260021). */
+@Serializable
+data class CheckInReply(
+    val ok: Boolean,
+    val code: String? = null,
+    @SerialName("ticket_id") val ticketId: String? = null,
+    val quantity: Int? = null,
+    val pass: String? = null,
+    val holder: String? = null,
+    @SerialName("used_at") val usedAt: String? = null,
+    val party: String? = null,
+    /** People checked in so far at the party. */
+    val admitted: Int? = null,
+    /** People on paid passes of the party. */
+    val expected: Int? = null,
+    val scans: Int? = null,
+)
+
+@Serializable
+data class CheckInRequest(@SerialName("p_code") val code: String, @SerialName("p_eid") val eid: Int)
+
+@Serializable
+data class CheckInStatsRequest(@SerialName("p_eid") val eid: Int)

@@ -113,8 +113,7 @@ fun EventDetailView(event: Event) {
 
     val hosted = event.isHostedRave
     val ticket = if (hosted) null else vault.ticket(event.id)
-    // An unpaid booking can still be finished (or changed to another pass or number of passes).
-    val unpaid = ticket != null && ticket.paymentStatus != "paid" && !ticket.isActive
+    val bookings = if (hosted) emptyList() else vault.tickets(event.id)
     val availableTiers: List<Pass> = remember(event) {
         when {
             hosted -> emptyList()
@@ -153,7 +152,31 @@ fun EventDetailView(event: Event) {
             ) {
                 chip?.let { Chip(it, background = Rv.Overlay, color = Rv.Warning) }
                 Facts(event)
-                ticket?.let { HeldPassCard(it, onShowQr = { showQr = true }, onOpenVault = ::openPasses) }
+                ticket?.let { held ->
+                    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                        HeldPassCard(held, onShowQr = { showQr = true }, onOpenVault = ::openPasses)
+                        if (bookings.size > 1) {
+                            val people = bookings.filter { it.isActive }.sumOf { it.quantity }
+                            Text(
+                                "You have ${bookings.size} bookings for this party" +
+                                    (if (people > 0) " · $people ${if (people == 1) "entry" else "entries"} paid" else "") + ".",
+                                style = RvType.bodyS,
+                                color = Rv.TextMuted,
+                            )
+                            TextAction("SEE ALL IN VAULT", ::openPasses)
+                        }
+                        if (!salesClosed && chip == null && availableTiers.isNotEmpty()) {
+                            RvButton(
+                                "BUY MORE PASSES",
+                                { bookingTierId = null; showBooking = true },
+                                variant = RvButtonVariant.Secondary,
+                                enabled = !vault.isBusy,
+                                leadingSymbol = "plus",
+                                height = 48.dp,
+                            )
+                        }
+                    }
+                }
                 kicks?.let { k ->
                     if (k.canPay) TokensCard(onPay = { nav.push(Route.WalletPay) }, onLoad = { showLoadKicks = true })
                     else LoadTokensPromptCard(onLoad = { showLoadKicks = true })
@@ -167,7 +190,7 @@ fun EventDetailView(event: Event) {
                         heldZoneId = heldZoneId,
                         selectedZoneId = shownZoneId,
                         onSelect = { haptics.tick(); selectedZoneId = it },
-                        onBook = if ((ticket == null || unpaid) && !salesClosed) { pass ->
+                        onBook = if (!salesClosed) { pass ->
                             bookingTierId = pass.id
                             showBooking = true
                         } else null,
@@ -221,9 +244,9 @@ fun EventDetailView(event: Event) {
                             }
                         ticket != null && ticket.isActive ->
                             RvButton("VIEW PASS", { showQr = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
-                        unpaid && !salesClosed && availableTiers.isNotEmpty() -> RvButton(
-                            "FINISH BOOKING",
-                            { bookingTierId = ticket?.tier?.id; showBooking = true },
+                        ticket != null && !salesClosed && chip == null && availableTiers.isNotEmpty() -> RvButton(
+                            "GET PASS · FROM ${Fmt.rupees(availableTiers.first().price)}",
+                            { bookingTierId = null; showBooking = true },
                             enabled = !vault.isBusy,
                             leadingSymbol = "ticket.fill",
                         )
@@ -432,10 +455,11 @@ private fun PassQrSheet(event: Event, ticket: Ticket, onDismiss: () -> Unit) {
         ) {
             Eyebrow("Your pass", color = Rv.Red)
             Text(event.name.uppercase(), style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
-            Text("${ticket.tier.name} · ${entries(ticket.quantity)}".uppercase(), style = RvType.monoS, color = Rv.TextMuted)
+            Text(ticket.admitsLabel, style = RvType.displayS, color = Rv.Red, textAlign = TextAlign.Center)
+            Text(ticket.tier.name.uppercase(), style = RvType.monoS, color = Rv.TextMuted)
             QrImage(content, Modifier.padding(vertical = RvSpace.s), contentDescription = "Entry QR code for ${event.name}")
             Text(content, style = RvType.mono, color = Rv.Text)
-            Text("Show this at the door.", style = RvType.bodyS, color = Rv.TextMuted)
+            Text("Show this at the door. One scan lets ${if (ticket.quantity == 1) "you" else "all ${ticket.quantity} of you"} in.", style = RvType.bodyS, color = Rv.TextMuted, textAlign = TextAlign.Center)
             RvButton("DONE", onDismiss, Modifier.padding(top = RvSpace.s), variant = RvButtonVariant.Ghost, height = 48.dp)
         }
     }

@@ -184,7 +184,11 @@ data class Ticket(
     val code: String? = null,
     @SerialName("payment_method") val paymentMethod: String? = null,
     @SerialName("payment_method_id") val paymentMethodID: String? = null,
+    /** When the door checked this pass in (status Used). */
+    @SerialName("used_at") val usedAt: String? = null,
 ) {
+    /** "ADMITS 3 PEOPLE": how many people this pass's QR lets in. */
+    val admitsLabel: String get() = if (quantity == 1) "ADMITS 1 PERSON" else "ADMITS $quantity PEOPLE"
     /** A booking whose (simulated) payment went through in test mode; the server still holds it as pending. */
     val isTestPaid: Boolean get() = PaymentMode.TEST && paymentStatus == "pending" && status == "Pending"
     val isActive: Boolean get() = (paymentStatus == "paid" && status == "Confirmed") || isTestPaid

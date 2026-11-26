@@ -77,7 +77,11 @@ class VaultStore(
     val isShowingSavedOrders: Boolean get() = !ordersAreCurrent && orders.isNotEmpty()
     val isShowingSavedTickets: Boolean get() = !ticketsAreCurrent && tickets.isNotEmpty()
 
-    fun ticket(eventID: String): Ticket? = tickets.firstOrNull { it.event.id == eventID && it.status != "Cancelled" }
+    /** The pass to show for a party: an active one first, else the latest other booking (not cancelled). */
+    fun ticket(eventID: String): Ticket? = tickets(eventID).let { all -> all.firstOrNull { it.isActive } ?: all.firstOrNull() }
+
+    /** Every booking for a party that isn't cancelled, newest first. */
+    fun tickets(eventID: String): List<Ticket> = tickets.filter { it.event.id == eventID && it.status != "Cancelled" }
 
     suspend fun load() {
         if (isLoading) return
@@ -199,8 +203,8 @@ class VaultStore(
         }
     }
 
-    // Verify with Supabase even when a previous booking is cached locally.
-    // The server's unique user/event key makes retries safe.
+    // Verify with Supabase even when a previous booking is cached locally. A retry sends the same id, so the
+    // server returns that booking instead of creating another.
     suspend fun bookTicket(id: String, event: Event, tier: Pass, quantity: Int = 1): Ticket = write {
         val ticket = service.bookTicket(id, event, tier, quantity)
         tickets = listOf(ticket) + tickets.filterNot { it.id == ticket.id }

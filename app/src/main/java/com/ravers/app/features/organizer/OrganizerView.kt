@@ -53,6 +53,7 @@ import com.ravers.app.core.components.RaveTokenAmount
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
 import com.ravers.app.core.components.RvDivider
@@ -541,7 +542,8 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
         item(key = "take") {
             val open = party.status == "open"
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                RvButton("TAKE PAYMENT", onClick = { nav.push(Route.OrganizerTake(eid)) }, enabled = open, leadingSymbol = "qrcode")
+                RvButton("CHECK IN GUESTS", onClick = { nav.push(Route.OrganizerCheckIn(eid)) }, leadingSymbol = "person.badge.plus")
+                RvButton("TAKE PAYMENT", onClick = { nav.push(Route.OrganizerTake(eid)) }, enabled = open, leadingSymbol = "qrcode", variant = RvButtonVariant.Secondary)
                 if (!open) Text("This party isn't taking payments.", style = RvType.bodyS, color = Rv.TextMuted)
             }
         }

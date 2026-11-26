@@ -1,5 +1,8 @@
 package com.ravers.app.services
 
+import com.ravers.app.core.wallet.CheckInReply
+import com.ravers.app.core.wallet.CheckInRequest
+import com.ravers.app.core.wallet.CheckInStatsRequest
 import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyAdminSetRequest
 import com.ravers.app.core.wallet.PartyPassList
@@ -27,6 +30,14 @@ interface OrganizerServicing {
 
     /** `public.party_pass_set(p_email, p_enabled)` (super admin only): give or take back a party pass. */
     suspend fun setPass(email: String, enabled: Boolean): WalletResult<SpendResult>
+
+    /** `public.ticket_check_in(p_code, p_eid)`: checks a guest's pass in at party [eid] (once). */
+    suspend fun checkIn(code: String, eid: Int): WalletResult<CheckInReply> =
+        WalletResult.Approved(CheckInReply(ok = false, code = "NOT_ADMIN"))
+
+    /** `public.party_check_in_stats(p_eid)`: people checked in / expected at party [eid]. */
+    suspend fun checkInStats(eid: Int): WalletResult<CheckInReply> =
+        WalletResult.Approved(CheckInReply(ok = false, code = "NOT_ADMIN"))
 }
 
 class OrganizerService(private val expectedUserID: String? = null) : OrganizerServicing {
@@ -54,6 +65,18 @@ class OrganizerService(private val expectedUserID: String? = null) : OrganizerSe
         val (client, _) = verifiedClient(expectedUserID)
         val body = client.postgrest.rpc("party_pass_set", PartyPassSetRequest(email, enabled)).data
         WalletJson.decodeFromString(SpendResult.serializer(), body)
+    }
+
+    override suspend fun checkIn(code: String, eid: Int): WalletResult<CheckInReply> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("ticket_check_in", CheckInRequest(code, eid)).data
+        WalletJson.decodeFromString(CheckInReply.serializer(), body)
+    }
+
+    override suspend fun checkInStats(eid: Int): WalletResult<CheckInReply> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("party_check_in_stats", CheckInStatsRequest(eid)).data
+        WalletJson.decodeFromString(CheckInReply.serializer(), body)
     }
 
     private companion object {

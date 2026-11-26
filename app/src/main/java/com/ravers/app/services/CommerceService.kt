@@ -175,7 +175,7 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
         val (client, userID) = authenticatedClient()
         debug("Sending ticket ${id.lowercase()} x$quantity")
         val snapshot = event.copy(heldPass = null)
-        // One booking per party: book_ticket creates it, or updates an unpaid one to this pass and quantity.
+        // Each booking is its own ticket (any number per party); the same id again is a retry.
         val body = client.postgrest.rpc("book_ticket", BookTicketRequest(id, snapshot, tier, quantity)).data
         val reply = WalletJson.decodeFromString(BookTicketReply.serializer(), body)
         if (!reply.ok) throw CommerceException(bookTicketMessage(reply.code))

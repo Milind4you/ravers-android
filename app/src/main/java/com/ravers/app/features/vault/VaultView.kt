@@ -480,6 +480,7 @@ private val Ticket.entryNote: String?
     get() = when {
         isActive -> null
         paymentStatus == "pending" -> "PAYMENT PENDING — not valid for entry yet"
+        status == "Used" -> "CHECKED IN — this pass has been used at the door"
         else -> "${statusLabel.uppercase()} — not valid for entry"
     }
 
@@ -582,7 +583,8 @@ private fun TicketQrSheet(ticket: Ticket) {
             textAlign = TextAlign.Center,
             modifier = Modifier.semantics { heading() },
         )
-        Text("${ticket.tier.name} · ${ticket.entriesLabel}".uppercase(), style = RvType.monoS, color = Rv.TextMuted)
+        Text(ticket.admitsLabel, style = RvType.displayS, color = Rv.Red, textAlign = TextAlign.Center)
+        Text(ticket.tier.name.uppercase(), style = RvType.monoS, color = Rv.TextMuted)
         Box(Modifier.padding(vertical = RvSpace.s), contentAlignment = Alignment.Center) {
             QrImage(
                 ticket.code ?: ticket.id,

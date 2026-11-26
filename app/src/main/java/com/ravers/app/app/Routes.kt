@@ -46,6 +46,8 @@ sealed interface Route {
     data class OrganizerParty(val eid: Int) : Route
     /** Take payment at party [eid]: the Receive Tokens scan + amount flow with the party fixed. */
     data class OrganizerTake(val eid: Int) : Route
+    /** Check guests in at party [eid]: scan pass QRs (organizers of that party only). */
+    data class OrganizerCheckIn(val eid: Int) : Route
     /** The party editor (super admins only): party [id], or a new party when null. */
     data class PartyEditor(val id: String?) : Route
 
@@ -74,6 +76,7 @@ fun RouteContent(route: Route) {
         Route.Organizer -> OrganizerView()
         is Route.OrganizerParty -> OrganizerPartyView(route.eid)
         is Route.OrganizerTake -> AdminReceiveView(route.eid)
+        is Route.OrganizerCheckIn -> com.ravers.app.features.organizer.CheckInView(route.eid)
         is Route.PartyEditor -> PartyEditorView(route.id)
     }
 }
