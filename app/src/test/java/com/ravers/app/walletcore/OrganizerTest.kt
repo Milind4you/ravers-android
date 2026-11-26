@@ -143,7 +143,7 @@ class OrganizerTest {
         assertEquals("Enter an email.", store.setAdmin(1, "  ", true))
         assertTrue("no call for a blank email", service.sets.isEmpty())
         service.setReply = WalletResult.Approved(SpendResult(ok = false, code = "NOT_ADMIN"))
-        assertEquals("Only RAVERS.IN super admins can change a party's admins.", store.setAdmin(1, "a@b.c", true))
+        assertEquals("Only this party's admins can change its team.", store.setAdmin(1, "a@b.c", true))
         service.setReply = WalletResult.Failure(FailureKind.Network)
         assertEquals(WalletMessages.forFailure(FailureKind.Network), store.setAdmin(1, "a@b.c", true))
     }

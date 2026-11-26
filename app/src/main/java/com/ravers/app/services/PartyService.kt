@@ -78,6 +78,10 @@ interface PartyEditing {
 
     /** Uploads a JPEG poster to `party-posters/<path>` (super admins only, by Storage policy). */
     suspend fun uploadPoster(path: String, jpeg: ByteArray): WalletResult<Unit>
+
+    /** `public.party_delete(p_id)` (super admins only): removes the party page. */
+    suspend fun delete(id: String): WalletResult<PartyWriteReply> =
+        WalletResult.Approved(PartyWriteReply(ok = false, code = "NOT_ADMIN"))
 }
 
 class PartyEditorService(private val expectedUserID: String? = null) : PartyEditing {
@@ -111,6 +115,12 @@ class PartyEditorService(private val expectedUserID: String? = null) : PartyEdit
             "party_set_status",
             buildJsonObject { put("p_id", id); put("p_status", status) },
         ).data
+        PartyJson.decodeFromString(PartyWriteReply.serializer(), reply)
+    }
+
+    override suspend fun delete(id: String): WalletResult<PartyWriteReply> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val reply = client.postgrest.rpc("party_delete", buildJsonObject { put("p_id", id) }).data
         PartyJson.decodeFromString(PartyWriteReply.serializer(), reply)
     }
 

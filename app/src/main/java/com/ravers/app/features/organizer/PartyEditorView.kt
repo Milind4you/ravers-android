@@ -268,6 +268,19 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
         }
     }
 
+    LaunchedEffect(store.deleted) { if (store.deleted) onBack() }
+    if (store.deletePrompt) {
+        RvConfirmDialog(
+            title = "Delete ${store.draft.name.ifBlank { "this party" }}?",
+            message = PartyEditorStore.DELETE_CONFIRM,
+            confirmTitle = "DELETE PARTY",
+            dismissTitle = "Keep party",
+            onConfirm = { session.scope.launch { store.confirmDelete() } },
+            onDismiss = { store.dismissDelete() },
+            loading = store.busy,
+        )
+    }
+
     store.cancelPrompt?.let { prompt ->
         RvConfirmDialog(
             title = "Cancel ${store.draft.name.ifBlank { "this party" }}?",
@@ -566,6 +579,10 @@ private fun LazyListScope.reviewStep(
             if (store.canCancel) {
                 RvButton("CANCEL PARTY", onClick = store::requestCancel, variant = RvButtonVariant.Destructive, enabled = !busy, height = 48.dp)
                 Text(PartyEditorStore.CANCEL_CONFIRM, style = RvType.bodyS, color = Rv.TextMuted)
+            }
+            if (store.canDelete) {
+                RvButton("DELETE PARTY", onClick = store::requestDelete, variant = RvButtonVariant.Destructive, enabled = !busy, leadingSymbol = "trash", height = 48.dp)
+                Text("Removes the page for everyone. Parties with paid passes must be cancelled first.", style = RvType.bodyS, color = Rv.TextMuted)
             }
         }
     }

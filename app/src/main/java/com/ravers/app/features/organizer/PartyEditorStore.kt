@@ -599,6 +599,47 @@ class PartyEditorStore(
         return SaveResult.Saved(status)
     }
 
+    // ── Delete (super admins) ──
+
+    /** Super admins may delete a saved party page (the server refuses while it has unrefunded sales). */
+    val canDelete: Boolean get() = isSuperAdmin && !isNew
+    var deletePrompt by mutableStateOf(false)
+        private set
+    /** True once the party has been deleted: the editor closes. */
+    var deleted by mutableStateOf(false)
+        private set
+
+    fun requestDelete() {
+        if (canDelete && !busy) deletePrompt = true
+    }
+
+    fun dismissDelete() {
+        if (!busy) deletePrompt = false
+    }
+
+    /** Deletes the party after [requestDelete]. True when done (the lists are then refreshed). */
+    suspend fun confirmDelete(): Boolean {
+        if (!deletePrompt || busy) return false
+        busy = true
+        try {
+            val reply = when (val r = service.delete(draft.id)) {
+                is WalletResult.Approved -> r.value
+                is WalletResult.Declined -> { failed(forCode(r.code)); return false }
+                is WalletResult.Failure -> { failed(WalletMessages.forFailure(r.kind)); return false }
+            }
+            if (!reply.ok) {
+                failed(if (reply.code == "HAS_SALES") DELETE_HAS_SALES else forCode(reply.code ?: "BAD_REQUEST"))
+                return false
+            }
+            deleted = true
+            afterChange()
+            return true
+        } finally {
+            busy = false
+            deletePrompt = false
+        }
+    }
+
     /** Shows the cancel confirmation ([CANCEL_CONFIRM]); nothing is sent until [confirmCancel]. */
     fun requestCancel() {
         if (!canCancel) return
@@ -766,6 +807,8 @@ class PartyEditorStore(
 
     companion object {
         const val CANCEL_CONFIRM = "Refunds every pass as Rave Tokens. This can't be undone."
+        const val DELETE_CONFIRM = "Removes the party page from the app for everyone. Takings stay in the records. This can't be undone."
+        const val DELETE_HAS_SALES = "This party has paid passes. Cancel it first (that refunds everyone), then delete it."
         const val ID_TAKEN = "That party ID is taken. Pick another."
         const val ID_TAKEN_POSTER = "That party ID is taken. Remove the poster to change the ID."
         const val ID_LOCKED_HINT = "Remove the poster to change the ID."

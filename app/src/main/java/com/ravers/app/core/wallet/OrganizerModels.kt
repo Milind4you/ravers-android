@@ -46,6 +46,10 @@ data class PartyTotals(
     @SerialName("starts_at") val startsAt: String? = null,
     val status: String,
     val total: Long = 0,
+    /** People checked in at the door so far (202611260022). */
+    val admitted: Int = 0,
+    /** People on paid passes of the party. */
+    val expected: Int = 0,
     val admins: List<AdminTotal> = emptyList(),
 )
 
@@ -63,6 +67,10 @@ data class AdminTotal(
     val receipts: Long = 0,
     @SerialName("last_at") val lastAt: String? = null,
     @SerialName("is_party_admin") val isPartyAdmin: Boolean = false,
+    /** People this admin let in at the door. */
+    @SerialName("checked_in") val checkedIn: Int = 0,
+    /** Passes this admin scanned in. */
+    @SerialName("check_ins") val checkIns: Int = 0,
 )
 
 /** `public.party_admin_set(p_eid, p_email, p_add)` arguments (super admin only). */

@@ -122,7 +122,7 @@ fun canOpenEditor(role: WalletRole, overview: OrganizerOverview, id: String?): B
 fun grandTotal(parties: List<PartyTotals>): Long = parties.sumOf { it.total }
 
 /** Add / remove admins: super admins only (the server re-checks). */
-fun canManageAdmins(role: WalletRole): Boolean = role == WalletRole.SuperAdmin
+fun canManageAdmins(role: WalletRole): Boolean = role.isOrganizer
 
 /** Whether [admin] is the signed-in account (user ids compare without case). */
 fun isYou(admin: AdminTotal, userID: String): Boolean = admin.userId.equals(userID, ignoreCase = true)
@@ -138,8 +138,11 @@ fun adminLabel(admin: AdminTotal): String =
  * listed because they took payments there; removing them changes nothing) and only when there is an email to
  * remove by.
  */
-fun canRemoveAdmin(admin: AdminTotal, manage: Boolean): Boolean =
-    manage && admin.isPartyAdmin && !admin.email.isNullOrBlank()
+fun canRemoveAdmin(admin: AdminTotal, manage: Boolean, you: Boolean = false): Boolean =
+    manage && admin.isPartyAdmin && !admin.email.isNullOrBlank() && !you
+
+/** "3 entries" for the people an admin let in at the door. */
+fun entriesLabel(n: Int): String = if (n == 1) "1 entry" else "$n entries"
 
 /**
  * "Former" marks a row that is no longer a party admin of the party (listed for the payments they took). The
@@ -485,8 +488,13 @@ private fun PartyCard(party: PartyTotals, onClick: () -> Unit) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                 partyDate(party.startsAt)?.let { Eyebrow(it) }
                 Text(party.name, style = RvType.titleM, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val admins = party.admins.size
-                Text("$admins ${if (admins == 1) "admin" else "admins"}", style = RvType.bodyS, color = Rv.TextMuted)
+                val admins = party.admins.count { it.isPartyAdmin }
+                Text(
+                    "$admins ${if (admins == 1) "admin" else "admins"} · ${party.admitted}" +
+                        (if (party.expected > 0) " / ${party.expected}" else "") + " inside",
+                    style = RvType.bodyS,
+                    color = Rv.TextMuted,
+                )
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                 RaveTokenAmount(party.total, color = Rv.Text, unitColor = Rv.TextMuted)
@@ -561,7 +569,28 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                 RaveTokenAmount(party.total, numberStyle = RvType.displayL, unitStyle = RvType.monoS, modifier = Modifier.padding(top = RvSpace.s))
             }
         }
+        item(key = "entries") {
+            RvCard(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                Eyebrow("People inside")
+                Text(
+                    "${party.admitted}" + (if (party.expected > 0) " / ${party.expected}" else ""),
+                    style = RvType.displayL,
+                    color = Rv.Text,
+                    modifier = Modifier.padding(top = RvSpace.s),
+                )
+                val throughTeam = party.admins.sumOf { it.checkedIn }
+                Text(
+                    if (party.expected > 0) "Checked in at the door, of ${party.expected} on paid passes. $throughTeam let in by the team below."
+                    else "No paid passes yet.",
+                    style = RvType.bodyS,
+                    color = Rv.TextMuted,
+                )
+            }
+        }
         item(key = "team-title") { SectionHeader("Team") }
+        item(key = "team-hint") {
+            Text("Payments taken and guests let in by each member.", style = RvType.bodyS, color = Rv.TextMuted)
+        }
         item(key = "team") {
             if (party.admins.isEmpty()) {
                 Text("No admins yet.", style = RvType.bodyS, color = Rv.TextMuted)
@@ -573,7 +602,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                             rank = i + 1,
                             admin = admin,
                             you = isYou(admin, session.userID),
-                            onRemove = if (canRemoveAdmin(admin, manage)) ({ removing = admin }) else null,
+                            onRemove = if (canRemoveAdmin(admin, manage, isYou(admin, session.userID))) ({ removing = admin }) else null,
                         )
                     }
                 }
@@ -581,7 +610,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
         }
         if (manage) item(key = "add") {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                SectionHeader("Add admin")
+                SectionHeader("Add to team")
                 LabeledField(
                     label = "Email",
                     value = email,
@@ -634,6 +663,7 @@ private fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -
     val former = showFormerChip(admin, you)
     val last = lastPaymentLabel(admin.lastAt)
     val payments = "${admin.receipts} ${if (admin.receipts == 1L) "payment" else "payments"}"
+    val entries = entriesLabel(admin.checkedIn)
     Row(
         Modifier.fillMaxWidth().padding(vertical = RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
@@ -642,7 +672,7 @@ private fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -
         Row(
             Modifier.weight(1f).clearAndSetSemantics {
                 contentDescription = listOfNotNull(
-                    "Number $rank", label, if (you) "you" else null, if (former) "former admin" else null, RaveTokens.label(admin.total), payments, last,
+                    "Number $rank", label, if (you) "you" else null, if (former) "former admin" else null, RaveTokens.label(admin.total), payments, "let in $entries", last,
                 ).joinToString(", ")
             },
             verticalAlignment = Alignment.CenterVertically,
@@ -663,7 +693,7 @@ private fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -
                     if (former) Chip("Former", color = Rv.TextMuted)
                 }
                 Text(
-                    listOfNotNull(payments, last).joinToString(" · "),
+                    listOfNotNull(entries, payments, last).joinToString(" · "),
                     style = RvType.bodyS,
                     color = Rv.TextMuted,
                     maxLines = 1,

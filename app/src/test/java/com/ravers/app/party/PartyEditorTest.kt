@@ -60,6 +60,9 @@ class PartyEditorTest {
             statuses += id to status
             return statusReply(status)
         }
+        var deleteReply: WalletResult<PartyWriteReply> = WalletResult.Approved(PartyWriteReply(ok = true))
+        val deletes = mutableListOf<String>()
+        override suspend fun delete(id: String): WalletResult<PartyWriteReply> = deleteReply.also { deletes += id }
         override suspend fun uploadPoster(path: String, jpeg: ByteArray): WalletResult<Unit> {
             uploads += path to jpeg.size
             return uploadReply
@@ -627,5 +630,34 @@ class PartyEditorTest {
         assertEquals(PartyEditorStore.NO_PASS, s.message)
         assertTrue(s.isNew)
         assertEquals("Void Frequency 2", s.draft.name)
+    }
+
+    // ── Delete (super admins) ──
+
+    @Test fun superAdminsDeleteAfterConfirming() = runBlocking {
+        val f = FakeEditing()
+        val s = store(f, row())
+        assertTrue(s.canDelete)
+        assertFalse("nothing sent without the prompt", s.confirmDelete())
+        s.requestDelete()
+        assertTrue(s.confirmDelete())
+        assertTrue(s.deleted)
+        assertEquals(listOf("evt-night"), f.deletes)
+        assertEquals(1, refreshes)
+    }
+
+    @Test fun deletingAPartyWithSalesSaysCancelFirst() = runBlocking {
+        val f = FakeEditing()
+        f.deleteReply = WalletResult.Approved(PartyWriteReply(ok = false, code = "HAS_SALES"))
+        val s = store(f, row())
+        s.requestDelete()
+        assertFalse(s.confirmDelete())
+        assertFalse(s.deleted)
+        assertEquals(PartyEditorStore.DELETE_HAS_SALES, s.message)
+    }
+
+    @Test fun organizersAndNewDraftsCanNotDelete() {
+        assertFalse(store(FakeEditing(), row(), isSuperAdmin = false).canDelete)
+        assertFalse(store(FakeEditing()).canDelete)
     }
 }

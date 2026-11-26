@@ -124,7 +124,7 @@ object OrganizerMessages {
      * request there means the email (overview refreshes never get the email hint).
      */
     fun forSetCode(code: String, message: String? = null): String = when (code) {
-        "NOT_ADMIN" -> "Only RAVERS.IN super admins can change a party's admins."
+        "NOT_ADMIN" -> "Only this party's admins can change its team."
         "BAD_REQUEST" -> "Check the email and try again."
         else -> forCode(code, message)
     }

@@ -65,7 +65,7 @@ class OrganizerScreensTest {
 
     @Test fun onlySuperAdminsManageAdmins() {
         assertTrue(canManageAdmins(WalletRole.SuperAdmin))
-        assertFalse(canManageAdmins(WalletRole.Admin))
+        assertTrue("party admins manage their own team", canManageAdmins(WalletRole.Admin))
         assertFalse(canManageAdmins(WalletRole.User))
     }
 
@@ -117,6 +117,7 @@ class OrganizerScreensTest {
         assertFalse("not a super admin", canRemoveAdmin(current, manage = false))
         assertFalse("former admin with receipts: remove would change nothing", canRemoveAdmin(former, manage = true))
         assertFalse(canRemoveAdmin(current.copy(email = null), manage = true))
+        assertFalse("not yourself", canRemoveAdmin(current, manage = true, you = true))
     }
 
     @Test fun formerChipOnlyForOthersWhoAreNoLongerPartyAdmins() {
