@@ -2,6 +2,8 @@ package com.ravers.app.services
 
 import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyAdminSetRequest
+import com.ravers.app.core.wallet.PartyPassList
+import com.ravers.app.core.wallet.PartyPassSetRequest
 import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletJson
 import com.ravers.app.core.wallet.WalletResult
@@ -19,6 +21,12 @@ interface OrganizerServicing {
 
     /** `public.party_admin_set(p_eid, p_email, p_add)` (super admin only): add or remove a party admin. */
     suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean): WalletResult<SpendResult>
+
+    /** `public.party_passes_list()` (super admin only): every one-time party pass. */
+    suspend fun passes(): WalletResult<PartyPassList>
+
+    /** `public.party_pass_set(p_email, p_enabled)` (super admin only): give or take back a party pass. */
+    suspend fun setPass(email: String, enabled: Boolean): WalletResult<SpendResult>
 }
 
 class OrganizerService(private val expectedUserID: String? = null) : OrganizerServicing {
@@ -35,6 +43,18 @@ class OrganizerService(private val expectedUserID: String? = null) : OrganizerSe
             val body = client.postgrest.rpc("party_admin_set", PartyAdminSetRequest(eid, email, add)).data
             WalletJson.decodeFromString(SpendResult.serializer(), body)
         }
+
+    override suspend fun passes(): WalletResult<PartyPassList> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("party_passes_list").data
+        WalletJson.decodeFromString(PartyPassList.serializer(), body)
+    }
+
+    override suspend fun setPass(email: String, enabled: Boolean): WalletResult<SpendResult> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("party_pass_set", PartyPassSetRequest(email, enabled)).data
+        WalletJson.decodeFromString(SpendResult.serializer(), body)
+    }
 
     private companion object {
         const val TAG = "OrganizerService"

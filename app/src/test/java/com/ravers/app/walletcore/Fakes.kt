@@ -145,4 +145,15 @@ class FakeOrganizerService : OrganizerServicing {
 
     override suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean) =
         setReply.also { sets += Triple(eid, email, add) }
+
+    var passesReply: WalletResult<com.ravers.app.core.wallet.PartyPassList> =
+        WalletResult.Approved(com.ravers.app.core.wallet.PartyPassList(ok = true))
+    var passSetReply: WalletResult<SpendResult> = WalletResult.Approved(SpendResult(ok = true))
+    /** (email, enabled) per `party_pass_set` call. */
+    val passSets = mutableListOf<Pair<String, Boolean>>()
+
+    override suspend fun passes() = passesReply
+
+    override suspend fun setPass(email: String, enabled: Boolean) =
+        passSetReply.also { passSets += email to enabled }
 }

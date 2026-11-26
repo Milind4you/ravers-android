@@ -104,7 +104,8 @@ fun PartyEditorView(id: String?) {
     val session = LocalSession.current
     val organizer = session.organizer
     val role = organizer.overview?.let(::overviewRole)
-    if (!walletVisible() || (organizer.overview != null && role != WalletRole.SuperAdmin)) {
+    val overview = organizer.overview
+    if (!walletVisible() || (overview != null && role != null && !canOpenEditor(role, overview, id))) {
         Locked(onBack = { nav.pop() })
         return
     }
@@ -145,9 +146,12 @@ fun PartyEditorView(id: String?) {
                 row,
                 booked = id?.let { list.booked(it) }.orEmpty(),
                 everPublished = id != null && organizer.overview?.parties?.any { it.eventRef == id } == true,
+                isSuperAdmin = role == WalletRole.SuperAdmin,
                 afterChange = {
                     PartyRepository.refresh()
                     list.refresh()
+                    // A pass holder's first save makes them the party's admin and uses the pass.
+                    organizer.refresh()
                 },
             )
         }

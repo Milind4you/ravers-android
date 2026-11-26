@@ -216,6 +216,8 @@ class PartyEditorStore(
     private val booked: Map<String, Int> = emptyMap(),
     /** The party has a wallet.events row (it was published before), so a draft of it can be cancelled. */
     everPublished: Boolean = false,
+    /** Super admins may cancel and add a poster before the first save; organizers save first. */
+    private val isSuperAdmin: Boolean = true,
     private val afterChange: suspend () -> Unit = { PartyRepository.refresh() },
     private val newFileId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -285,7 +287,7 @@ class PartyEditorStore(
         }
 
     /** CANCEL is offered for a published party, or a draft that was published before (it may have passes sold). */
-    val canCancel: Boolean get() = !readOnly && !isNew && (status == "published" || everPublished)
+    val canCancel: Boolean get() = isSuperAdmin && !readOnly && !isNew && (status == "published" || everPublished)
 
     private fun edit(field: String, index: Int? = null, change: (PartyDraft) -> PartyDraft) {
         if (readOnly) return
@@ -658,6 +660,8 @@ class PartyEditorStore(
      */
     fun beginPoster(): Boolean {
         if (readOnly) return false
+        // An organizer's poster folder exists only once the party does (the storage policy checks it).
+        if (isNew && !isSuperAdmin) { message = SAVE_FIRST_POSTER; return false }
         if (busy) { message = POSTER_WAIT_SAVE; return false }
         if (posterWorking) { message = POSTER_WAIT_UPLOAD; return false }
         posterWorking = true
@@ -710,6 +714,7 @@ class PartyEditorStore(
     private fun forCode(code: String): String = when (code) {
         "NOT_ADMIN" -> NOT_ADMIN
         "NOT_FOUND" -> NOT_FOUND
+        "NO_PASS" -> NO_PASS
         else -> WalletMessages.forCode(code)
     }
 
@@ -765,11 +770,13 @@ class PartyEditorStore(
         const val ID_TAKEN_POSTER = "That party ID is taken. Remove the poster to change the ID."
         const val ID_LOCKED_HINT = "Remove the poster to change the ID."
         const val NEVER_PUBLISHED = "This draft was never published, so there's nothing to cancel."
-        const val NOT_ADMIN = "Only RAVERS.IN super admins can edit parties."
+        const val NOT_ADMIN = "You can't edit this party. Ask the RAVERS.IN team to make you its admin."
         const val NOT_FOUND = "That party wasn't found. Go back and refresh."
         const val CANCELLED = "This party is cancelled and can't be changed."
         const val FIX_PROBLEMS = "Fix the marked fields and try again."
         const val SAVE_FIRST = "Save the party first."
+        const val SAVE_FIRST_POSTER = "Save the party first, then add the poster."
+        const val NO_PASS = "Your party pass was taken back. Ask the RAVERS.IN team for a new one."
         const val BUSY = "Still working on the last change."
         const val NEED_ID = "Give the party a name (or ID) before adding a poster."
         const val POSTER_TOO_BIG = "That poster is over 5 MB. Pick a smaller image."

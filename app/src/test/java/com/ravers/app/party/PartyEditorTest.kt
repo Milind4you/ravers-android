@@ -82,7 +82,8 @@ class PartyEditorTest {
         existing: PartyRow? = null,
         booked: Map<String, Int> = emptyMap(),
         everPublished: Boolean = false,
-    ) = PartyEditorStore(service, existing, booked, everPublished = everPublished, afterChange = { refreshes++ }, newFileId = { "file-1" })
+        isSuperAdmin: Boolean = true,
+    ) = PartyEditorStore(service, existing, booked, everPublished = everPublished, isSuperAdmin = isSuperAdmin, afterChange = { refreshes++ }, newFileId = { "file-1" })
 
     /** A new draft that passes validation. */
     private fun validNew(service: FakeEditing): PartyEditorStore = store(service).apply {
@@ -602,4 +603,29 @@ class PartyEditorTest {
     }
 
     private fun assertNotNullMessage(m: String?) = assertTrue("expected a message", !m.isNullOrBlank())
+
+    // ── Organizers (party pass) ──
+
+    @Test fun organizersCanNotCancel() {
+        val s = store(FakeEditing(), row(), everPublished = true, isSuperAdmin = false)
+        assertFalse(s.canCancel)
+        assertTrue(store(FakeEditing(), row(), everPublished = true).canCancel)
+    }
+
+    @Test fun anOrganizerSavesANewPartyBeforeAddingAPoster() {
+        val s = store(FakeEditing(), isSuperAdmin = false)
+        assertFalse(s.beginPoster())
+        assertEquals(PartyEditorStore.SAVE_FIRST_POSTER, s.message)
+        assertTrue("an existing party takes a poster", store(FakeEditing(), row(), isSuperAdmin = false).beginPoster())
+    }
+
+    @Test fun aTakenBackPassSaysSoAndKeepsTheForm() = runBlocking {
+        val f = FakeEditing()
+        f.saveReply = WalletResult.Approved(PartyWriteReply(ok = false, code = "NO_PASS"))
+        val s = validNew(f)
+        s.save(publish = false)
+        assertEquals(PartyEditorStore.NO_PASS, s.message)
+        assertTrue(s.isNew)
+        assertEquals("Void Frequency 2", s.draft.name)
+    }
 }

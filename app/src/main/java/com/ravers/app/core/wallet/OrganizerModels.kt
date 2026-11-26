@@ -33,6 +33,8 @@ data class OrganizerOverview(
     /** `'super_admin' | 'admin'` (see [WalletRole.parse]). */
     val role: String? = null,
     val parties: List<PartyTotals> = emptyList(),
+    /** The caller holds an unused party pass (202611260018): they may create one party. */
+    @SerialName("has_party_pass") val hasPartyPass: Boolean = false,
     val code: String? = null,
 )
 
@@ -70,3 +72,41 @@ data class PartyAdminSetRequest(
     @SerialName("p_email") val email: String,
     @SerialName("p_add") val add: Boolean,
 )
+
+/** `public.party_pass_set(p_email, p_enabled)` arguments (super admin only). */
+@Serializable
+data class PartyPassSetRequest(
+    @SerialName("p_email") val email: String,
+    @SerialName("p_enabled") val enabled: Boolean,
+)
+
+/** `public.party_passes_list()`: every one-time party pass, newest first (super admin only). */
+@Serializable
+data class PartyPassList(
+    val ok: Boolean,
+    val passes: List<PartyPassRow> = emptyList(),
+    val code: String? = null,
+)
+
+enum class PassState { Unused, Used, Revoked }
+
+/** One pass: given to [email] (null when the account is gone); used for [usedParty] or taken back. */
+@Serializable
+data class PartyPassRow(
+    val id: String,
+    @SerialName("user_id") val userId: String,
+    val email: String? = null,
+    val name: String? = null,
+    @SerialName("granted_at") val grantedAt: String? = null,
+    @SerialName("revoked_at") val revokedAt: String? = null,
+    @SerialName("used_at") val usedAt: String? = null,
+    @SerialName("used_party") val usedParty: String? = null,
+    @SerialName("used_party_name") val usedPartyName: String? = null,
+) {
+    val state: PassState
+        get() = when {
+            usedAt != null -> PassState.Used
+            revokedAt != null -> PassState.Revoked
+            else -> PassState.Unused
+        }
+}

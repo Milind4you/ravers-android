@@ -69,6 +69,8 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.wallet.AdminTotal
 import com.ravers.app.core.wallet.OrganizerOverview
+import com.ravers.app.core.wallet.PassState
+import com.ravers.app.core.model.PartyRow
 import com.ravers.app.core.wallet.PartyTotals
 import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.features.profile.LabeledField
@@ -94,8 +96,26 @@ fun overviewRole(overview: OrganizerOverview): WalletRole =
     WalletRole.parse(overview.role ?: "").takeIf { it.isOrganizer } ?: WalletRole.Admin
 
 /** An admin with exactly one party opens straight into it; super admins always see the list. */
-fun autoOpenParty(role: WalletRole, parties: List<PartyTotals>): Int? =
-    if (role != WalletRole.SuperAdmin && parties.size == 1) parties[0].eid else null
+fun autoOpenParty(role: WalletRole, parties: List<PartyTotals>, hasPartyPass: Boolean = false): Int? =
+    if (role != WalletRole.SuperAdmin && !hasPartyPass && parties.size == 1) parties[0].eid else null
+
+/** The party pages the caller may edit: every page for a super admin, else the parties they are admin of. */
+fun editablePartyRows(role: WalletRole, rows: List<PartyRow>, overview: OrganizerOverview): List<PartyRow> {
+    if (role == WalletRole.SuperAdmin) return rows
+    val mine = overview.parties.map { it.eventRef }.toSet()
+    return rows.filter { it.id in mine }
+}
+
+/** Whether "Create party" shows: super admins always, organizers while they hold an unused party pass. */
+fun canCreateParty(role: WalletRole, overview: OrganizerOverview): Boolean =
+    role == WalletRole.SuperAdmin || overview.hasPartyPass
+
+/** Whether the editor opens for party [id] (null = a new party). The server re-checks every save. */
+fun canOpenEditor(role: WalletRole, overview: OrganizerOverview, id: String?): Boolean = when {
+    role == WalletRole.SuperAdmin -> true
+    id == null -> overview.hasPartyPass
+    else -> overview.parties.any { it.eventRef == id }
+}
 
 /** Every party's takings together (the super admin's grand total). */
 fun grandTotal(parties: List<PartyTotals>): Long = parties.sumOf { it.total }
@@ -159,17 +179,19 @@ fun OrganizerView() {
     PollOverview(store)
     val overview = store.overview
     val role = overview?.let(::overviewRole)
-    val single = if (overview != null && role != null) autoOpenParty(role, overview.parties) else null
+    val single = if (overview != null && role != null) autoOpenParty(role, overview.parties, overview.hasPartyPass) else null
     val session = LocalSession.current
     val partyList = session.partyList
-    // Super admins also see every party page (drafts too); refreshed whenever this screen resumes.
-    if (role == WalletRole.SuperAdmin) {
+    // Party pages (drafts too) for every organizer: all of them for a super admin, else their own (the server's
+    // RLS shows drafts only to those who can edit them). Refreshed whenever this screen resumes.
+    if (role != null) {
         val lifecycle = LocalLifecycleOwner.current.lifecycle
-        LaunchedEffect(partyList, lifecycle) {
+        LaunchedEffect(partyList, lifecycle, role) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 // Back from an editor: drop the stores of editors that were closed.
                 session.partyEditors.retain(session.openPartyEditorKeys())
                 partyList.refresh()
+                if (role == WalletRole.SuperAdmin) store.refreshPasses()
             }
         }
     }
@@ -179,8 +201,19 @@ fun OrganizerView() {
     }
     OrganizerScaffold("Organizer", store, onBack = { nav.pop() }) {
         if (overview == null || role == null) return@OrganizerScaffold
+        val pages = editablePartyRows(role, partyList.rows, overview)
+        val create = canCreateParty(role, overview)
+        if (role == WalletRole.SuperAdmin || create || pages.isNotEmpty()) {
+            partyPages(
+                partyList,
+                rows = pages,
+                showCreate = create,
+                onCreate = { nav.push(Route.PartyEditor(null)) },
+                onEdit = { nav.push(Route.PartyEditor(it)) },
+            )
+        }
         if (role == WalletRole.SuperAdmin) {
-            partyPages(partyList, onCreate = { nav.push(Route.PartyEditor(null)) }, onEdit = { nav.push(Route.PartyEditor(it)) })
+            item(key = "passes") { PartyPassesSection(store) }
             item(key = "grand") { GrandTotal(overview.parties) }
         }
         if (overview.parties.isEmpty()) {
@@ -188,13 +221,105 @@ fun OrganizerView() {
                 RvEmptyState(
                     symbol = "party.popper",
                     title = "No parties yet",
-                    message = "Your parties show here once RAVERS.IN makes you an admin of one.",
+                    message = if (overview.hasPartyPass) {
+                        "Use Create party to add yours. You can create one party with your pass."
+                    } else {
+                        "Your parties show here once RAVERS.IN makes you an admin of one."
+                    },
                 )
             }
         } else {
             item(key = "parties-title") { SectionHeader("Parties") }
             items(overview.parties, key = { "party-${it.eid}" }) { party ->
                 PartyCard(party) { nav.push(Route.OrganizerParty(party.eid)) }
+            }
+        }
+    }
+}
+
+/** Super admin: give an organizer a one-time pass to create one party, and see every pass. */
+@Composable
+private fun PartyPassesSection(store: OrganizerStore) {
+    val session = LocalSession.current
+    var email by rememberSaveable { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var messageIsError by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun setPass(address: String, enabled: Boolean) {
+        if (busy) return
+        busy = true
+        message = null
+        session.scope.launch {
+            val problem = try { store.setPass(address, enabled) } finally { busy = false }
+            messageIsError = problem != null
+            message = problem ?: if (enabled) "${address.trim()} can now create one party." else "Took back the pass of ${address.trim()}."
+            if (problem == null && enabled) email = ""
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+        SectionHeader("Party passes")
+        Text(
+            "Let an organizer create one party themselves. They can then edit and publish it; only you can cancel it.",
+            style = RvType.bodyS,
+            color = Rv.TextMuted,
+        )
+        LabeledField(
+            label = "Organizer email",
+            value = email,
+            placeholder = "name@example.com",
+            onChange = { email = it; message = null },
+            keyboard = KeyboardType.Email,
+            enabled = !busy,
+            hint = "They need a RAVERS account with this email.",
+        )
+        RvButton(
+            "ALLOW ONE PARTY",
+            onClick = { setPass(email, enabled = true) },
+            enabled = email.isNotBlank(),
+            loading = busy,
+            leadingSymbol = "ticket",
+            height = 48.dp,
+        )
+        message?.let {
+            Text(
+                it,
+                style = RvType.bodyS,
+                color = if (messageIsError) Rv.RedText else Rv.Success,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        store.passesError?.let { RvBanner("Couldn't load the passes. $it") }
+        if (store.passes.isNotEmpty()) {
+            RvCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = RvSpace.l, vertical = RvSpace.xs)) {
+                store.passes.forEachIndexed { i, pass ->
+                    if (i > 0) RvDivider()
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = RvSpace.m),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                            Text(pass.name ?: pass.email ?: "Deleted account", style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                when (pass.state) {
+                                    PassState.Unused -> "Not used yet"
+                                    PassState.Used -> "Created ${pass.usedPartyName ?: pass.usedParty ?: "a party"}"
+                                    PassState.Revoked -> "Taken back"
+                                },
+                                style = RvType.bodyS,
+                                color = Rv.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val address = pass.email
+                        if (pass.state == PassState.Unused && address != null) {
+                            TextAction("Take back", onClick = { setPass(address, enabled = false) })
+                        }
+                    }
+                }
             }
         }
     }
@@ -302,16 +427,22 @@ fun partyStatusLabel(status: String): String = when (status) {
 }
 
 /** Super admins: "Create party" and every party page (drafts included) with its status and Edit. */
-private fun LazyListScope.partyPages(list: PartyAdminListStore, onCreate: () -> Unit, onEdit: (String) -> Unit) {
+private fun LazyListScope.partyPages(
+    list: PartyAdminListStore,
+    rows: List<PartyRow>,
+    showCreate: Boolean,
+    onCreate: () -> Unit,
+    onEdit: (String) -> Unit,
+) {
     item(key = "pages-title") { SectionHeader("Party pages") }
-    item(key = "pages-create") { RvButton("CREATE PARTY", onClick = onCreate, leadingSymbol = "plus", height = 48.dp) }
+    if (showCreate) item(key = "pages-create") { RvButton("CREATE PARTY", onClick = onCreate, leadingSymbol = "plus", height = 48.dp) }
     list.error?.let { error -> item(key = "pages-error") { RvBanner("Couldn't load the party pages. $error") } }
     if (!list.loaded && list.error == null) {
         item(key = "pages-loading") {
             Box(Modifier.fillMaxWidth().padding(RvSpace.l), contentAlignment = Alignment.Center) { RvLoader(height = 20.dp, barWidth = 3.dp) }
         }
     }
-    items(list.rows, key = { "page-${it.id}" }) { row ->
+    items(rows, key = { "page-${it.id}" }) { row ->
         RvCard(Modifier.fillMaxWidth(), onClick = { onEdit(row.id) }) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
@@ -413,6 +544,14 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                 RvButton("TAKE PAYMENT", onClick = { nav.push(Route.OrganizerTake(eid)) }, enabled = open, leadingSymbol = "qrcode")
                 if (!open) Text("This party isn't taking payments.", style = RvType.bodyS, color = Rv.TextMuted)
             }
+        }
+        if (session.partyList.row(party.eventRef) != null) item(key = "edit-page") {
+            RvButton(
+                "EDIT PARTY PAGE",
+                onClick = { nav.push(Route.PartyEditor(party.eventRef)) },
+                leadingSymbol = "pencil",
+                height = 48.dp,
+            )
         }
         item(key = "total") {
             RvCard(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
