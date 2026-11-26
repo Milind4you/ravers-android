@@ -124,6 +124,17 @@ and `public.party_set_status` return `NOT_ADMIN` for everyone else, and party ad
 11. **Down migration** restores the 0010/0011 function and policy bodies, drops `wallet.party_passes`, and
     restores the old `admin_role_log` action check after deleting the `pass_give` / `pass_revoke` log rows.
 
+## As built (2026-11-26)
+
+- Migrations 0018 + 0019 (live). `organizer_overview` adds only `has_party_pass`; the apps list an organizer's
+  pages from `public.parties` (RLS shows drafts to those who can edit them) filtered to their parties.
+- A create of a taken id is `BAD_REQUEST` (field id) for everyone, except an organizer's retry of the party
+  their own pass made in the last 10 minutes, which is saved as an update.
+- Accepted: a pass-created draft has an events row from the start, so a super admin sees Cancel on it before
+  it was ever published (no tickets can exist yet, so nothing is refunded).
+- Accepted: `party_save` / `party_set_status` don't apply the wallet-off check (`role_caller_problem`), as
+  before 0018 for super admins.
+
 ## Left to the builder
 
 Exact column names and error codes beyond those above, UI copy and layout within the existing Organizer

@@ -105,7 +105,12 @@ fun PartyEditorView(id: String?) {
     val organizer = session.organizer
     val role = organizer.overview?.let(::overviewRole)
     val overview = organizer.overview
-    if (!walletVisible() || (overview != null && role != null && !canOpenEditor(role, overview, id))) {
+    // Checked on the way in only: an organizer's first save uses their pass (the next overview says
+    // has_party_pass = false), and they must stay in the editor to add the poster. The server checks every save.
+    var admitted by rememberSaveable(id) { mutableStateOf(false) }
+    val allowedNow = overview != null && role != null && canOpenEditor(role, overview, id)
+    LaunchedEffect(allowedNow) { if (allowedNow) admitted = true }
+    if (!walletVisible() || (overview != null && role != null && !allowedNow && !admitted)) {
         Locked(onBack = { nav.pop() })
         return
     }
