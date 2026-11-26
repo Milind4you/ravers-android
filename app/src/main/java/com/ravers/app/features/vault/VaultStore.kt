@@ -70,8 +70,12 @@ class VaultStore(
     val count: Int get() = items.sumOf { it.quantity }
     val goodsTotal: Int get() = items.sumOf { it.total }
 
+    /** The server opened Partner to everyone signed in (`partner_open()`), no purchase needed. */
+    var partnerOpen by mutableStateOf(false)
+        private set
+
     val hasPartnerAccess: Boolean
-        get() = orders.any { it.id in verifiedOrderIDs && it.grantsPartnerAccess } ||
+        get() = partnerOpen || orders.any { it.id in verifiedOrderIDs && it.grantsPartnerAccess } ||
             (ticketsAreCurrent && tickets.any { it.isActive })
 
     val isShowingSavedOrders: Boolean get() = !ordersAreCurrent && orders.isNotEmpty()
@@ -94,6 +98,7 @@ class VaultStore(
     }
 
     private suspend fun fetchAll() {
+        partnerOpen = service.partnerOpen()
         try {
             val (cart, savedOrders, savedTickets) = coroutineScope {
                 val c = async { runCatching { service.fetchCart() } }

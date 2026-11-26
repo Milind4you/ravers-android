@@ -30,6 +30,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.IOException
 
 interface CommerceServicing {
+    /** `partner_open()`: Partner is open to everyone signed in, without a purchase (testing). */
+    suspend fun partnerOpen(): Boolean = false
     suspend fun fetchCart(): List<VaultItem>
     suspend fun fetchOrders(): List<Order>
     suspend fun fetchTickets(): List<Ticket>
@@ -191,6 +193,11 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
         debug("Verified saved ticket ${ticket.id}")
         ticket
     }
+
+    override suspend fun partnerOpen(): Boolean = runCatching {
+        val (client, _) = authenticatedClient()
+        client.postgrest.rpc("partner_open").data.trim() == "true"
+    }.getOrDefault(false)
 
     override suspend fun spendTokensForOrder(orderId: String): WalletResult<SpendResult> =
         spend("spend_tokens_for_order", SpendOrderRequest(orderId))
