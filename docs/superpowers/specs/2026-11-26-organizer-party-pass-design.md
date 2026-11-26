@@ -115,7 +115,7 @@ and `public.party_set_status` return `NOT_ADMIN` for everyone else, and party ad
    "Your party pass was taken back. Ask the ravers.in team for a new one." Foreign keys on
    `wallet.party_passes` use `on delete set null` for `granted_by` and `on delete cascade` for `user_id`
    (an unused pass of a deleted account means nothing; used passes are also on the party via `created_by`).
-8. **Email with no account** (or only an anonymous one): `party_pass_set` returns `USER_NOT_FOUND`, as
+8. **Email with no account** (or only an anonymous one): `party_pass_set` returns `NO_SUCH_USER`, as
    `party_admin_set` does. Passes are keyed by user id.
 9. **More than one party:** after a pass is used, the super admin may give that organizer a new pass; only
    one unused pass at a time.
