@@ -559,7 +559,16 @@ private fun LazyListScope.reviewStep(
             }
         }
     }
-    if (store.readOnly) return
+    if (store.readOnly) {
+        // A cancelled party (everyone refunded) can still be deleted by a super admin.
+        if (store.canDelete) item(key = "review-delete") {
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                RvButton("DELETE PARTY", onClick = store::requestDelete, variant = RvButtonVariant.Destructive, enabled = !store.busy, leadingSymbol = "trash", height = 48.dp)
+                Text("This party is cancelled and everyone was refunded. Deleting removes its page for everyone.", style = RvType.bodyS, color = Rv.TextMuted)
+            }
+        }
+        return
+    }
     item(key = "review-actions") {
         val busy = store.busy
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
