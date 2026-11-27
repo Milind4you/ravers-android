@@ -226,7 +226,7 @@ class WalletStore(
      * This account's role from the server (`wallet_role()`), refreshed on every wallet load; [WalletRole.User]
      * until then, on any error and after sign-out. Only gates organizer UI: the server re-checks every admin call.
      */
-    var role by mutableStateOf(WalletRole.User)
+    var role by mutableStateOf(local.cachedRole?.let(WalletRole::parse) ?: WalletRole.User)
         private set
 
     // Admin Receive Tokens flow. Kept here (the session outlives screen recreation) rather than in the
@@ -281,14 +281,17 @@ class WalletStore(
     /** `public.wallet_role()` into [role]; any error reads as [WalletRole.User]. */
     suspend fun refreshRole() {
         role = when (val r = roles.walletRole()) {
-            is WalletResult.Approved -> WalletRole.parse(r.value)
-            else -> WalletRole.User
+            is WalletResult.Approved -> WalletRole.parse(r.value).also { local.cachedRole = r.value }
+            // A refusal means "not an organizer"; a network failure keeps the saved role.
+            is WalletResult.Declined -> WalletRole.User.also { local.cachedRole = null }
+            else -> local.cachedRole?.let(WalletRole::parse) ?: WalletRole.User
         }
     }
 
     /** Sign-out: forget the role (the next account starts as a user until its own load). */
     fun signedOut() {
         role = WalletRole.User
+        local.cachedRole = null
         receipts = emptyList()
         resetReceive()
     }

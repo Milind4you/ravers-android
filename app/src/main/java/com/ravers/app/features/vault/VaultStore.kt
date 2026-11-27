@@ -98,17 +98,20 @@ class VaultStore(
     }
 
     private suspend fun fetchAll() {
-        partnerOpen = service.partnerOpen()
         try {
+            // All four requests run at the same time (no waterfall).
             val (cart, savedOrders, savedTickets) = coroutineScope {
+                val open = async { runCatching { service.partnerOpen() } }
                 val c = async { runCatching { service.fetchCart() } }
                 val o = async { runCatching { service.fetchOrders() } }
                 val t = async { runCatching { service.fetchTickets() } }
+                open.await().onSuccess { partnerOpen = it }
                 Triple(c.await(), o.await(), t.await())
             }
             val failures = mutableListOf<String>()
             cart.onSuccess {
-                items = it
+                // Don't overwrite cart edits that are still saving.
+                if (cartPending.isEmpty()) items = it
                 itemsAreCurrent = true
             }.onFailure {
                 itemsAreCurrent = false
@@ -156,33 +159,62 @@ class VaultStore(
         runCatching { cache?.save(PurchaseHistory(id, orders, tickets)) }
     }
 
-    suspend fun add(product: Product, size: String?) = write {
+    /**
+     * Optimistic cart edits: the screen changes at once, then the server saves it. Edits queue behind each
+     * other (rapid taps on + are all kept, in order). If the server refuses, that item goes back to how it
+     * was and the error is thrown so the screen can say so.
+     */
+    suspend fun add(product: Product, size: String?) {
         val key = VaultItem.key(product.id, size)
         val quantity = (items.firstOrNull { it.id == key }?.quantity ?: 0) + 1
         saveItem(VaultItem(key, product, size, quantity))
     }
 
-    suspend fun increment(item: VaultItem) = write {
-        val current = items.firstOrNull { it.id == item.id } ?: return@write
+    suspend fun increment(item: VaultItem) {
+        val current = items.firstOrNull { it.id == item.id } ?: return
         saveItem(current.copy(quantity = current.quantity + 1))
     }
 
-    suspend fun decrement(item: VaultItem) = write {
-        val current = items.firstOrNull { it.id == item.id } ?: return@write
-        if (current.quantity <= 1) return@write
+    suspend fun decrement(item: VaultItem) {
+        val current = items.firstOrNull { it.id == item.id } ?: return
+        if (current.quantity <= 1) return
         saveItem(current.copy(quantity = current.quantity - 1))
     }
 
-    /** Callers hold [gate] via [write]. */
     private suspend fun saveItem(item: VaultItem) {
         if (item.quantity !in 1..99 || item.product.price < 0) throw CommerceException.invalidItems()
-        service.saveCartItem(item)
-        items = if (items.any { it.id == item.id }) items.map { if (it.id == item.id) item else it } else items + item
+        val before = items.firstOrNull { it.id == item.id }
+        items = if (before != null) items.map { if (it.id == item.id) item else it } else items + item
+        cartWrite(item.id, before) { service.saveCartItem(item) }
     }
 
-    suspend fun remove(item: VaultItem) = write {
-        service.deleteCartItem(item.id)
+    suspend fun remove(item: VaultItem) {
+        val before = items.firstOrNull { it.id == item.id } ?: return
         items = items.filterNot { it.id == item.id }
+        cartWrite(item.id, before) { service.deleteCartItem(item.id) }
+    }
+
+    /** Pending cart edits per item, so a rollback only undoes the newest one still waiting. */
+    private val cartPending = mutableMapOf<String, Int>()
+
+    private suspend fun cartWrite(id: String, before: VaultItem?, call: suspend () -> Unit) {
+        val ticket = (cartPending[id] ?: 0) + 1
+        cartPending[id] = ticket
+        try {
+            gate.withLock { call() }
+        } catch (e: Throwable) {
+            // Put the item back the way it was, unless a newer edit of it is already queued.
+            if (cartPending[id] == ticket) {
+                items = when {
+                    before == null -> items.filterNot { it.id == id }
+                    items.any { it.id == id } -> items.map { if (it.id == id) before else it }
+                    else -> items + before
+                }
+            }
+            throw e
+        } finally {
+            if (cartPending[id] == ticket) cartPending.remove(id)
+        }
     }
 
     /**

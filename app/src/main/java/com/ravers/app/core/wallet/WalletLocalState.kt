@@ -142,6 +142,11 @@ class WalletLocalState(private val kv: WalletKv) {
             kv.edit(sync = false) { putString(K_WALLET, value?.let { WalletJson.encodeToString(WalletSnapshot.serializer(), it) }) }
         }
 
+    /** Last role from `wallet_role()` (rarely changes), so organizer menus show at once on the next launch. */
+    var cachedRole: String?
+        get() = kv.getString(K_ROLE)
+        set(value) { kv.edit(sync = false) { putString(K_ROLE, value) } }
+
     // -- pending payments -----------------------------------------------------------------------
 
     val pending: List<PendingPayment>
@@ -185,6 +190,7 @@ class WalletLocalState(private val kv: WalletKv) {
         private const val K_CTR = "ctr"
         private const val K_WALLET = "wallet_json"
         private const val K_PENDING = "pending"
+        private const val K_ROLE = "wallet_role"
 
         /** Keeps seeded counters far below 2^53 - 1. */
         private const val MAX_SEED = 1L shl 50

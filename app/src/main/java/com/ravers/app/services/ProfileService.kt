@@ -85,17 +85,27 @@ class ProfileService {
         val userID = user.id
         prepareProfile(user)
 
-        val row = client.from("profiles").select {
-            filter { eq("id", userID) }
-            limit(1)
-        }.decodeList<ProfileRow>().firstOrNull()
-        val prefs = client.from("profile_preferences").select {
-            filter { eq("user_id", userID) }
-            limit(1)
-        }.decodeList<PreferencesRow>().firstOrNull()
-        val photos = client.from("profile_photos").select {
-            filter { eq("user_id", userID) }
-        }.decodeList<PhotoRow>()
+        // The three reads don't depend on each other, so they run at the same time.
+        val rowJob = async {
+            client.from("profiles").select {
+                filter { eq("id", userID) }
+                limit(1)
+            }.decodeList<ProfileRow>().firstOrNull()
+        }
+        val prefsJob = async {
+            client.from("profile_preferences").select {
+                filter { eq("user_id", userID) }
+                limit(1)
+            }.decodeList<PreferencesRow>().firstOrNull()
+        }
+        val photosJob = async {
+            client.from("profile_photos").select {
+                filter { eq("user_id", userID) }
+            }.decodeList<PhotoRow>()
+        }
+        val row = rowJob.await()
+        val prefs = prefsJob.await()
+        val photos = photosJob.await()
 
         val primaryPath = photos.firstOrNull { it.position == 0 }?.storagePath
         val secondaryPath = photos.firstOrNull { it.position == 1 }?.storagePath

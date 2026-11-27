@@ -158,9 +158,10 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
         isAdding = true
         scope.launch {
             try {
-                vault.add(product, selectedSize)
+                // Optimistic: confirm right away; the Vault already shows the item while the server saves it.
                 haptics.confirm()
                 toastTick++
+                vault.add(product, selectedSize)
             } catch (e: Exception) {
                 haptics.reject()
                 errorMessage = e.message ?: "We couldn't add this to your Vault. Please try again."

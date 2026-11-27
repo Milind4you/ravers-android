@@ -13,6 +13,8 @@ import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.storage.storage
 import io.ktor.http.ContentType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.MapSerializer
@@ -29,9 +31,12 @@ import kotlinx.serialization.json.put
 class PartyService : PartyServing {
     override suspend fun fetch(): PartyFeed {
         val client = SupabaseProvider.client()
-        val parties = client.postgrest.from("parties").select().data
-        val remaining = runCatching { client.postgrest.rpc("party_pass_remaining").data }.getOrDefault("{}")
-        return PartyFeed(parties, remaining)
+        // Parties and seats left load at the same time.
+        return coroutineScope {
+            val remaining = async { runCatching { client.postgrest.rpc("party_pass_remaining").data }.getOrDefault("{}") }
+            val parties = client.postgrest.from("parties").select().data
+            PartyFeed(parties, remaining.await())
+        }
     }
 
     companion object {
@@ -88,12 +93,16 @@ class PartyEditorService(private val expectedUserID: String? = null) : PartyEdit
 
     override suspend fun list(): WalletResult<PartyAdminList> = walletRpcResult(TAG) {
         val (client, _) = verifiedClient(expectedUserID)
-        val rows = decodePartyRows(client.postgrest.from("parties").select().data)
+        // Seats left load alongside the parties.
+        val (rows, remainingText) = coroutineScope {
+            val r = async { runCatching { client.postgrest.rpc("party_pass_remaining").data } }
+            decodePartyRows(client.postgrest.from("parties").select().data) to r.await()
+        }
         // Seats left are optional (the list still shows without them), but a cancelled scope is never swallowed.
         val remaining = try {
             PartyJson.decodeFromString(
                 MapSerializer(String.serializer(), MapSerializer(String.serializer(), Int.serializer())),
-                client.postgrest.rpc("party_pass_remaining").data,
+                remainingText.getOrThrow(),
             )
         } catch (e: CancellationException) {
             throw e

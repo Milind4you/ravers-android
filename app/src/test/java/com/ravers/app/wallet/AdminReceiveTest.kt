@@ -39,8 +39,7 @@ class AdminReceiveTest {
 
     private val service = FakeWalletService()
     private val roles = FakeRoles()
-    private fun store(): WalletStore {
-        val kv = FakeKv()
+    private fun store(kv: FakeKv = FakeKv()): WalletStore {
         return WalletStore(
             "8C1D2E3F-4A5B-4C6D-8E7F-901A2B3C4D5E", service, SoftwarePayerKey(), WalletLocalState(kv),
             ServerClock(kv, FakeClockSources(), prefix = "wallet.clock"), io = EmptyCoroutineContext, roles = roles,
@@ -91,7 +90,19 @@ class AdminReceiveTest {
         s.load()
         roles.reply = WalletResult.Failure(FailureKind.Network)
         s.load()
-        assertEquals("a user on error", WalletRole.User, s.role)
+        assertEquals("a network error keeps the saved role", WalletRole.Admin, s.role)
+        roles.reply = WalletResult.Declined("NOT_SIGNED_IN")
+        s.load()
+        assertEquals("a refusal is a user", WalletRole.User, s.role)
+    }
+
+    @Test fun savedRoleShowsBeforeTheFirstLoad() = runBlocking {
+        val kv = FakeKv()
+        store(kv).load()
+        val next = store(kv)
+        assertEquals("the saved role shows at once on the next launch", WalletRole.Admin, next.role)
+        next.signedOut()
+        assertEquals(WalletRole.User, store(kv).role)
     }
 
     @Test fun signOutResetsTheRole() = runBlocking {

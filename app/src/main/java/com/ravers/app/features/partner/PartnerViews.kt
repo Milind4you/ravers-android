@@ -190,7 +190,7 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
             ) {
                 Icon(RvIcons.of("lock"), null, tint = Rv.TextMuted, modifier = Modifier.size(18.dp))
                 Text(
-                    "Real connections need two right swipes. Messages unlock 3 hours after a mutual match.".uppercase(),
+                    "Real connections need two right swipes. Chat opens when you both match.".uppercase(),
                     style = PartnerLook.tracked.copy(fontSize = 11.sp, lineHeight = 17.sp, letterSpacing = 0.1.em),
                     color = Rv.TextMuted,
                 )
@@ -635,7 +635,7 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
                     )
                     if (!open) {
                         Text(
-                            "Chat opens 3 hours after matching. We'll keep the countdown in your matches.",
+                            "Chat opens soon. We'll keep the countdown in your matches.",
                             style = RvType.bodyS, color = Rv.TextMuted, textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -711,7 +711,7 @@ fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}) 
                 PerkDivider()
                 PerkRow("antenna", "See who's on the same floor", "Spot ravers heading to the parties you hold passes for.")
                 PerkDivider()
-                PerkRow("bubble.left.and.bubble.right.fill", "Chats that open slowly", "Messages unlock 3 hours after you both match, so it's about the music first.")
+                PerkRow("bubble.left.and.bubble.right.fill", "Chats that open on a match", "Chat opens only when you both swipe right, so it's about the music first.")
                 PerkDivider()
                 PerkRow("checkmark.seal.fill", "Members only", "Everyone here bought a drop or booked a pass. Ghost mode keeps you hidden whenever you want.")
             }

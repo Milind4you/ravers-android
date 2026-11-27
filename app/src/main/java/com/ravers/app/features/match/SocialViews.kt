@@ -399,7 +399,7 @@ fun ChatView(raver: RaverProfile) {
                     } else RvEmptyState(
                         if (unlocked) "bubble.left.and.bubble.right" else "hourglass",
                         if (unlocked) "Say hi" else "A new connection",
-                        if (unlocked) "Open with the set you can't stop replaying." else "Chat opens 3 hours after matching. Plan the meet point when it does.",
+                        if (unlocked) "Open with the set you can't stop replaying." else "Chat opens soon. Plan the meet point when it does.",
                     )
                 },
                 onRetry = { store.retry(raver, it.id) },
