@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -50,20 +52,26 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
-import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
+import com.ravers.app.core.components.RvDatePickerDialog
 import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.RvLoader
+import com.ravers.app.core.components.RvInlineError
+import com.ravers.app.core.components.RvPageTabs
+import com.ravers.app.core.components.RvPickerField
+import com.ravers.app.core.components.RvSectionHeader
+import com.ravers.app.core.components.RvTag
+import com.ravers.app.core.components.RvTimePickerDialog
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.SelectChip
+import com.ravers.app.core.components.Skeleton
+import com.ravers.app.core.components.SkeletonLine
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.model.PartyProblem
 import com.ravers.app.core.theme.Rv
@@ -76,10 +84,17 @@ import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.profile.LabeledField
 import com.ravers.app.features.wallet.walletVisible
 import com.ravers.app.services.PartyService
+import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 /*
  * The party editor (super admins only; the server refuses everyone else): Details, Lineup, Passes, Venue
@@ -123,7 +138,7 @@ fun PartyEditorView(id: String?) {
             if (organizer.error != null) {
                 RvEmptyState(symbol = "lock.fill", title = "Organizers only", message = organizer.error ?: "")
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RvLoader(height = 28.dp, barWidth = 4.dp) }
+                EditorSkeleton()
             }
         }
         return
@@ -135,7 +150,7 @@ fun PartyEditorView(id: String?) {
             if (list.loaded || list.error != null) {
                 RvEmptyState(symbol = "party.popper", title = "Party not found", message = list.error ?: PartyEditorStore.NOT_FOUND)
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RvLoader(height = 28.dp, barWidth = 4.dp) }
+                EditorSkeleton()
             }
         }
         return
@@ -200,31 +215,32 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Rv.Background).imePadding()) {
         RvTopBar(onBack = onBack, title = if (store.isNew) "New party" else store.draft.name.ifBlank { "Party" }) {
-            Chip(
+            // Status as a 2b tag: the words carry it ("Live", "Draft", "Cancelled"), not a colour.
+            RvTag(
                 partyStatusLabel(store.status),
-                background = if (store.status == "published") Rv.Red.copy(alpha = 0.18f) else Rv.Overlay,
-                modifier = Modifier.padding(end = RvSpace.s),
+                modifier = Modifier.padding(end = RvSpace.l),
             )
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = RvSpace.gutter, vertical = RvSpace.s),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-        ) {
-            EditorStep.entries.forEach { s ->
+        // Sections of one page: Details, Lineup, Passes, Venue, Review. A section with things to fix shows the count.
+        RvPageTabs(
+            tabs = EditorStep.entries.map { s ->
                 val count = store.problems.count { stepOf(it.field) == s }
-                SelectChip(if (count > 0) "${s.title} · $count" else s.title, selected = step == s) { step = s }
-            }
-        }
+                if (count > 0) "${s.title} · $count" else s.title
+            },
+            selectedIndex = step.ordinal,
+            onSelect = { step = EditorStep.entries[it] },
+            modifier = Modifier.padding(horizontal = RvSpace.gutter),
+        )
         LazyColumn(
             Modifier.widthIn(max = 560.dp).fillMaxSize(),
             contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxxl),
             verticalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
-            if (store.readOnly) item(key = "cancelled") { RvBanner(PartyEditorStore.CANCELLED, symbol = "lock.fill") }
+            if (store.readOnly) item(key = "cancelled") { RvBanner(PartyEditorStore.CANCELLED, symbol = "rv.info") }
             store.message?.let { m -> item(key = "message") { RvBanner(m) } }
             notice?.let { n ->
                 item(key = "notice") {
-                    Text(n, style = RvType.bodyS, color = Rv.Success, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    Text(n, style = RvType.label, color = Rv.Success, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
             }
             when (step) {
@@ -257,11 +273,11 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
             }
             if (step != EditorStep.Review) {
                 item(key = "next") {
+                    val next = EditorStep.entries[step.ordinal + 1]
                     RvButton(
-                        "NEXT",
-                        onClick = { step = EditorStep.entries[step.ordinal + 1] },
+                        "Next: ${next.title.lowercase()}",
+                        onClick = { step = next },
                         variant = RvButtonVariant.Secondary,
-                        height = 48.dp,
                     )
                 }
             }
@@ -273,7 +289,7 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
         RvConfirmDialog(
             title = "Delete ${store.draft.name.ifBlank { "this party" }}?",
             message = PartyEditorStore.DELETE_CONFIRM,
-            confirmTitle = "DELETE PARTY",
+            confirmTitle = "Delete party",
             dismissTitle = "Keep party",
             onConfirm = { session.scope.launch { store.confirmDelete() } },
             onDismiss = { store.dismissDelete() },
@@ -285,7 +301,7 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
         RvConfirmDialog(
             title = "Cancel ${store.draft.name.ifBlank { "this party" }}?",
             message = prompt,
-            confirmTitle = "CANCEL PARTY",
+            confirmTitle = "Cancel party",
             dismissTitle = "Keep party",
             onConfirm = {
                 session.scope.launch { if (store.confirmCancel()) notice = "Party cancelled. Pass holders get Rave Tokens back." }
@@ -301,7 +317,7 @@ private fun PartyEditorStore.errorFor(field: String, index: Int? = null): String
 
 @Composable
 private fun FieldError(text: String?) {
-    if (text != null) Text(text, style = RvType.bodyS, color = Rv.RedText)
+    if (text != null) RvInlineError(text)
 }
 
 // ───────────────────────── Details ─────────────────────────
@@ -310,7 +326,7 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
     val enabled = !store.readOnly
     item(key = "poster") {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            SectionHeader("Poster")
+            Text("Poster", style = RvType.label, color = Rv.TextMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
                 val path = store.draft.posterPath
                 val model = when {
@@ -320,23 +336,24 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
                 }
                 RvImage(
                     model,
-                    modifier = Modifier.width(120.dp).aspectRatio(4f / 5f).clip(RvRadius.shapeS),
+                    modifier = Modifier.width(120.dp).aspectRatio(4f / 5f).clip(RvRadius.shapeThumb),
                     bytes = store.posterPreview?.takeIf { path.isNotEmpty() },
                     contentDescription = "Poster",
                 )
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    Text("4:5, cropped to the centre. Up to 1600 px.", style = RvType.bodyS, color = Rv.TextMuted)
+                    Text("4:5, cropped to the centre. Up to 1600 px.", style = RvType.caption, color = Rv.TextDim)
                     RvButton(
-                        if (path.isEmpty()) "CHOOSE POSTER" else "CHANGE",
+                        if (path.isEmpty()) "Choose poster" else "Change poster",
                         onClick = onPickPoster,
-                        variant = RvButtonVariant.Secondary,
+                        variant = RvButtonVariant.Outline,
                         // Tappable while saving: the store answers with "wait for the save" instead of a dead button.
                         enabled = enabled,
                         loading = store.posterWorking,
                         leadingSymbol = "photo",
-                        height = 44.dp,
+                        size = RvButtonSize.Small,
+                        disabledReason = if (!enabled) "This party is cancelled, so it can't be edited." else null,
                     )
-                    if (path.isNotEmpty() && enabled && !store.posterWorking) TextAction("Remove poster", onClick = store::removePoster)
+                    if (path.isNotEmpty() && enabled && !store.posterWorking) TextAction("Remove poster", onClick = store::removePoster, destructive = true)
                 }
             }
             FieldError(store.errorFor("poster_path"))
@@ -344,7 +361,7 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
     }
     item(key = "name") {
         LabeledField(
-            label = "Name", value = store.draft.name, placeholder = "VOID FREQUENCY", onChange = store::setName,
+            label = "Name", value = store.draft.name, placeholder = "Void Frequency", onChange = store::setName,
             // Not while a poster is on its way: its path is fixed to the current id.
             capitalization = KeyboardCapitalization.Words, enabled = enabled && !store.posterWorking, error = store.errorFor("name"),
         )
@@ -376,17 +393,28 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
         )
     }
     item(key = "starts") {
-        LabeledField(
-            label = "Starts", value = store.startText, placeholder = "2026-12-05 21:00", onChange = store::setStartText,
-            keyboard = KeyboardType.Ascii, enabled = enabled, hint = "YYYY-MM-DD HH:MM, India time",
-            error = store.errorFor("starts_at"),
+        DateTimeField(
+            label = "Start", text = store.startText, onChange = store::setStartText, enabled = enabled,
+            error = store.errorFor("starts_at"), defaultTime = LocalTime.of(21, 0),
+            // The time-zone note is said once, under the end (it covers both).
+            zoneNote = null,
+            fallbackDate = { LocalDate.now(EditorZone) },
         )
     }
     item(key = "ends") {
-        LabeledField(
-            label = "Ends", value = store.endText, placeholder = "2026-12-06 04:00", onChange = store::setEndText,
-            keyboard = KeyboardType.Ascii, enabled = enabled, hint = "YYYY-MM-DD HH:MM, India time",
-            error = store.errorFor("ends_at"),
+        DateTimeField(
+            label = "End", text = store.endText, onChange = store::setEndText, enabled = enabled,
+            error = store.errorFor("ends_at"), defaultTime = LocalTime.of(4, 0),
+            zoneNote = "Both times are India time.",
+            // No end date yet: the night it starts, or the morning after when the end time is earlier than the start.
+            fallbackDate = { time ->
+                val start = parseStored(store.startText)
+                when {
+                    start == null -> LocalDate.now(EditorZone)
+                    time <= start.toLocalTime() -> start.toLocalDate().plusDays(1)
+                    else -> start.toLocalDate()
+                }
+            },
         )
     }
     item(key = "genres") {
@@ -399,7 +427,7 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
     }
     item(key = "about-title") {
         LabeledField(
-            label = "About heading", value = store.draft.aboutTitle, placeholder = "THE ROOM", onChange = store::setAboutTitle,
+            label = "About heading", value = store.draft.aboutTitle, placeholder = "The room", onChange = store::setAboutTitle,
             enabled = enabled, error = store.errorFor("about_title"),
         )
     }
@@ -416,10 +444,10 @@ private fun LazyListScope.detailsStep(store: PartyEditorStore, onPickPoster: () 
 
 private fun LazyListScope.lineupStep(store: PartyEditorStore) {
     val enabled = !store.readOnly
-    item(key = "lineup-title") { SectionHeader("Lineup") }
+    item(key = "lineup-title") { RvSectionHeader("Lineup", top = 0.dp, bottom = 0.dp) }
     store.errorFor("lineup")?.let { e -> item(key = "lineup-error") { FieldError(e) } }
     if (store.draft.lineup.isEmpty()) {
-        item(key = "lineup-empty") { Text("No slots yet. A lineup is optional.", style = RvType.bodyS, color = Rv.TextMuted) }
+        item(key = "lineup-empty") { Text("No slots yet. A lineup is optional.", style = RvType.label, color = Rv.TextMuted) }
     }
     itemsIndexed(store.draft.lineup, key = { i, _ -> "slot-${store.lineupKeys.getOrElse(i) { -i.toLong() }}" }) { i, slot ->
         RvCard(Modifier.fillMaxWidth()) {
@@ -430,18 +458,19 @@ private fun LazyListScope.lineupStep(store: PartyEditorStore) {
                         modifier = Modifier.weight(0.38f), keyboard = KeyboardType.Ascii, enabled = enabled,
                     )
                     LabeledField(
-                        label = "Artist", value = slot.artist, placeholder = "ARKA", onChange = { store.setSlotArtist(i, it) },
+                        label = "Artist", value = slot.artist, placeholder = "Arka", onChange = { store.setSlotArtist(i, it) },
                         modifier = Modifier.weight(0.62f), capitalization = KeyboardCapitalization.Words, enabled = enabled,
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                     SelectChip("Headline", selected = slot.isHeadline) { if (enabled) store.setSlotHeadline(i, !slot.isHeadline) }
                     Box(Modifier.weight(1f))
-                    CircleIconButton("chevron.up", size = 32.dp, iconSize = 16.dp, contentDescription = "Move up",
+                    val who = slot.artist.ifBlank { "slot ${i + 1}" }
+                    CircleIconButton("rv.collapse", contentDescription = "Move $who up",
                         enabled = enabled && i > 0) { store.moveSlot(i, -1) }
-                    CircleIconButton("chevron.down", size = 32.dp, iconSize = 16.dp, contentDescription = "Move down",
+                    CircleIconButton("rv.expand", contentDescription = "Move $who down",
                         enabled = enabled && i < store.draft.lineup.lastIndex) { store.moveSlot(i, 1) }
-                    CircleIconButton("trash", size = 32.dp, iconSize = 16.dp, contentDescription = "Remove ${slot.artist.ifBlank { "slot" }}",
+                    CircleIconButton("trash", tint = Rv.RedText, contentDescription = "Remove $who",
                         enabled = enabled) { store.removeSlot(i) }
                 }
                 FieldError(store.errorFor("lineup", i))
@@ -449,7 +478,7 @@ private fun LazyListScope.lineupStep(store: PartyEditorStore) {
         }
     }
     if (enabled) item(key = "lineup-add") {
-        RvButton("ADD SLOT", onClick = store::addSlot, variant = RvButtonVariant.Ghost, leadingSymbol = "plus", height = 48.dp)
+        RvButton("Add slot", onClick = store::addSlot, variant = RvButtonVariant.Outline, leadingSymbol = "rv.add")
     }
 }
 
@@ -457,7 +486,7 @@ private fun LazyListScope.lineupStep(store: PartyEditorStore) {
 
 private fun LazyListScope.passesStep(store: PartyEditorStore) {
     val enabled = !store.readOnly
-    item(key = "passes-title") { SectionHeader("Passes") }
+    item(key = "passes-title") { RvSectionHeader("Passes", top = 0.dp, bottom = 0.dp) }
     store.errorFor("passes")?.let { e -> item(key = "passes-error") { FieldError(e) } }
     itemsIndexed(store.draft.passes, key = { i, _ -> "pass-${store.passKeys.getOrElse(i) { -i.toLong() }}" }) { i, pass ->
         val locked = store.isPassLocked(i)
@@ -466,15 +495,15 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
         RvCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    Eyebrow("ID ${pass.id}", modifier = Modifier.weight(1f))
-                    if (locked) Chip("${store.bookedFor(i)} booked", background = Rv.Red.copy(alpha = 0.18f))
+                    Text("ID ${pass.id}", style = RvType.codeS, color = Rv.TextDim, modifier = Modifier.weight(1f), maxLines = 1)
+                    if (locked) RvTag("${store.bookedFor(i)} booked")
                     if (store.canDeletePass(i)) {
-                        CircleIconButton("trash", size = 32.dp, iconSize = 16.dp,
+                        CircleIconButton("trash", tint = Rv.RedText,
                             contentDescription = "Remove ${pass.name.ifBlank { "pass" }}") { store.deletePass(i) }
                     }
                 }
                 if (locked) {
-                    Text("This pass has bookings: its price is fixed and it can't be removed.", style = RvType.bodyS, color = Rv.TextMuted)
+                    Text("This pass has bookings: its price is fixed and it can't be removed.", style = RvType.caption, color = Rv.TextMuted)
                 }
                 LabeledField(
                     label = "Name", value = pass.name, placeholder = "Main Floor · Phase 1", onChange = { store.setPassName(i, it) },
@@ -507,11 +536,11 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
                 )
                 val zones = store.draft.venuePlan?.zones.orEmpty()
                 if (zones.isNotEmpty() || pass.zoneId != null) {
-                    Eyebrow("Zone")
+                    Text("Zone", style = RvType.label, color = Rv.TextMuted)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                        SelectChip("None", selected = pass.zoneId == null) { if (enabled) store.setPassZone(i, null) }
+                        SelectChip("None", selected = pass.zoneId == null, role = Role.RadioButton, enabled = enabled) { if (enabled) store.setPassZone(i, null) }
                         zones.forEach { z ->
-                            SelectChip(z.name, selected = pass.zoneId == z.id) { if (enabled) store.setPassZone(i, z.id) }
+                            SelectChip(z.name, selected = pass.zoneId == z.id, role = Role.RadioButton, enabled = enabled) { if (enabled) store.setPassZone(i, z.id) }
                         }
                     }
                     FieldError(store.errorFor("passes.zone_id", i))
@@ -520,7 +549,7 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
         }
     }
     if (enabled && store.draft.passes.size < 20) item(key = "passes-add") {
-        RvButton("ADD PASS", onClick = store::addPass, variant = RvButtonVariant.Ghost, leadingSymbol = "plus", height = 48.dp)
+        RvButton("Add pass", onClick = store::addPass, variant = RvButtonVariant.Outline, leadingSymbol = "rv.add")
     }
 }
 
@@ -536,17 +565,17 @@ private fun LazyListScope.reviewStep(
     item(key = "review-summary") {
         RvCard(Modifier.fillMaxWidth()) {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                d.startsAt?.let { Eyebrow("${Fmt.dateBadge(it)} · ${Fmt.time(it)}") }
-                Text(d.name.ifBlank { "Untitled party" }, style = RvType.titleM, color = Rv.Text)
+                Text(d.name.ifBlank { "Untitled Party" }, style = RvType.displayM, color = Rv.Text)
+                d.startsAt?.let { Text("${Fmt.dateBadge(it)} · ${Fmt.time(it)}", style = RvType.label, color = Rv.TextMuted) }
                 Text(
                     listOf(d.venue, d.city).filter { it.isNotBlank() }.joinToString(", ").ifEmpty { "No venue yet" },
-                    style = RvType.bodyS, color = Rv.TextMuted,
+                    style = RvType.label, color = Rv.TextMuted,
                 )
                 val passes = d.passes.size
                 Text(
                     "$passes ${if (passes == 1) "pass" else "passes"} · ${d.lineup.size} lineup ${if (d.lineup.size == 1) "slot" else "slots"}" +
                         (d.passes.minOfOrNull { it.price }?.takeIf { it > 0 }?.let { " · from ${Fmt.rupees(it)}" } ?: ""),
-                    style = RvType.bodyS, color = Rv.TextMuted,
+                    style = RvType.label.copy(fontFeatureSettings = "tnum"), color = Rv.TextDim,
                 )
             }
         }
@@ -554,7 +583,7 @@ private fun LazyListScope.reviewStep(
     if (store.problems.isNotEmpty()) {
         item(key = "review-problems") {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                SectionHeader("To fix")
+                RvSectionHeader("To fix", top = RvSpace.s, bottom = 0.dp)
                 store.problems.forEach { p -> ProblemRow(store, p, onGoTo) }
             }
         }
@@ -563,8 +592,8 @@ private fun LazyListScope.reviewStep(
         // A cancelled party (everyone refunded) can still be deleted by a super admin.
         if (store.canDelete) item(key = "review-delete") {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                RvButton("DELETE PARTY", onClick = store::requestDelete, variant = RvButtonVariant.Destructive, enabled = !store.busy, leadingSymbol = "trash", height = 48.dp)
-                Text("This party is cancelled and everyone was refunded. Deleting removes its page for everyone.", style = RvType.bodyS, color = Rv.TextMuted)
+                RvButton("Delete party", onClick = store::requestDelete, variant = RvButtonVariant.Destructive, enabled = !store.busy, leadingSymbol = "trash")
+                Text("This party is cancelled and everyone was refunded. Deleting removes its page for everyone.", style = RvType.caption, color = Rv.TextMuted)
             }
         }
         return
@@ -574,24 +603,25 @@ private fun LazyListScope.reviewStep(
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             when (store.status) {
                 "published" -> {
-                    RvButton("SAVE CHANGES", onClick = { onSave(false) }, loading = busy)
-                    RvButton("UNPUBLISH", onClick = onUnpublish, variant = RvButtonVariant.Secondary, enabled = !busy, height = 48.dp)
+                    RvButton("Save changes", onClick = { onSave(false) }, loading = busy, loadingTitle = "Saving…")
+                    // Takes a live party off the app, so it reads as a consequence, not a neutral action.
+                    RvButton("Unpublish", onClick = onUnpublish, variant = RvButtonVariant.Destructive, enabled = !busy)
                 }
                 else -> {
-                    RvButton("PUBLISH", onClick = { onSave(true) }, loading = busy)
+                    RvButton("Publish", onClick = { onSave(true) }, loading = busy, loadingTitle = "Saving…")
                     RvButton(
-                        if (store.isNew) "SAVE AS DRAFT" else "SAVE DRAFT",
-                        onClick = { onSave(false) }, variant = RvButtonVariant.Secondary, enabled = !busy, height = 48.dp,
+                        if (store.isNew) "Save as draft" else "Save draft",
+                        onClick = { onSave(false) }, variant = RvButtonVariant.Secondary, enabled = !busy,
                     )
                 }
             }
             if (store.canCancel) {
-                RvButton("CANCEL PARTY", onClick = store::requestCancel, variant = RvButtonVariant.Destructive, enabled = !busy, height = 48.dp)
-                Text(PartyEditorStore.CANCEL_CONFIRM, style = RvType.bodyS, color = Rv.TextMuted)
+                RvButton("Cancel party", onClick = store::requestCancel, variant = RvButtonVariant.Destructive, enabled = !busy)
+                Text(PartyEditorStore.CANCEL_CONFIRM, style = RvType.caption, color = Rv.TextMuted)
             }
             if (store.canDelete) {
-                RvButton("DELETE PARTY", onClick = store::requestDelete, variant = RvButtonVariant.Destructive, enabled = !busy, leadingSymbol = "trash", height = 48.dp)
-                Text("Removes the page for everyone. Parties with paid passes must be cancelled first.", style = RvType.bodyS, color = Rv.TextMuted)
+                RvButton("Delete party", onClick = store::requestDelete, variant = RvButtonVariant.Destructive, enabled = !busy, leadingSymbol = "trash")
+                Text("Removes the page for everyone. Parties with paid passes must be cancelled first.", style = RvType.caption, color = Rv.TextMuted)
             }
         }
     }
@@ -608,11 +638,108 @@ private fun ProblemRow(store: PartyEditorStore, p: PartyProblem, onGoTo: (Editor
                 append(": ")
                 append(store.problemMessage(p))
             },
-            style = RvType.bodyS,
+            style = RvType.label,
             color = Rv.RedText,
             modifier = Modifier.weight(1f),
         )
-        if (step != EditorStep.Review) TextAction("Go", onClick = { onGoTo(step) })
+        if (step != EditorStep.Review) TextAction("Fix", onClick = { onGoTo(step) }, contentDescription = "Go to ${step.title}")
+    }
+}
+
+// ───────────────────────── Date and time ─────────────────────────
+
+private val EditorZone: ZoneId = ZoneId.of("Asia/Kolkata")
+
+/** The store keeps "2026-12-05 21:00" (India time); the pickers read and write exactly that text. */
+private val StoredFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
+private val DateLabel: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM uuuu", Locale.ENGLISH)
+private val TimeLabel: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+
+private fun parseStored(text: String): LocalDateTime? = runCatching { LocalDateTime.parse(text.trim(), StoredFormat) }.getOrNull()
+
+/**
+ * Date and time pickers in place of the typed "YYYY-MM-DD HH:MM" field. Picking a date keeps the time (or
+ * [defaultTime]); picking a time keeps the date (or [fallbackDate] for that time). Either way the store gets the
+ * same "uuuu-MM-dd HH:mm" text it always took.
+ */
+@Composable
+private fun DateTimeField(
+    label: String,
+    text: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    error: String?,
+    defaultTime: LocalTime,
+    fallbackDate: (LocalTime) -> LocalDate,
+    zoneNote: String? = "India time",
+) {
+    val parsed = parseStored(text)
+    var pickDate by remember { mutableStateOf(false) }
+    var pickTime by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            RvPickerField(
+                value = parsed?.toLocalDate()?.format(DateLabel),
+                onClick = { pickDate = true },
+                modifier = Modifier.weight(0.6f),
+                label = "$label date",
+                placeholder = "Pick a date",
+                symbol = "rv.date",
+                enabled = enabled,
+            )
+            RvPickerField(
+                value = parsed?.toLocalTime()?.format(TimeLabel),
+                onClick = { pickTime = true },
+                modifier = Modifier.weight(0.4f),
+                label = "Time",
+                placeholder = "Pick",
+                symbol = "rv.time",
+                enabled = enabled,
+            )
+        }
+        if (error != null) RvInlineError(error) else zoneNote?.let { Text(it, style = RvType.caption, color = Rv.TextDim) }
+    }
+    if (pickDate) {
+        RvDatePickerDialog(
+            initial = parsed?.toLocalDate(),
+            onDismiss = { pickDate = false },
+            onConfirm = { date ->
+                pickDate = false
+                onChange(LocalDateTime.of(date, parsed?.toLocalTime() ?: defaultTime).format(StoredFormat))
+            },
+            title = "$label date",
+        )
+    }
+    if (pickTime) {
+        val initial = parsed?.toLocalTime() ?: defaultTime
+        RvTimePickerDialog(
+            hour = initial.hour,
+            minute = initial.minute,
+            onDismiss = { pickTime = false },
+            onConfirm = { h, m ->
+                pickTime = false
+                val time = LocalTime.of(h, m)
+                onChange(LocalDateTime.of(parsed?.toLocalDate() ?: fallbackDate(time), time).format(StoredFormat))
+            },
+            title = "$label time",
+        )
+    }
+}
+
+/** Loading: field-shaped skeletons (static under reduced motion, handled by [Skeleton]). */
+@Composable
+private fun EditorSkeleton() {
+    Column(
+        Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(RvSpace.gutter),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+    ) {
+        Skeleton(Modifier.fillMaxWidth().height(48.dp), shape = RvRadius.shapeControl)
+        repeat(4) {
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                SkeletonLine(Modifier.fillMaxWidth(0.3f))
+                Skeleton(Modifier.fillMaxWidth().height(52.dp), shape = RvRadius.shapeControl)
+            }
+        }
     }
 }
 

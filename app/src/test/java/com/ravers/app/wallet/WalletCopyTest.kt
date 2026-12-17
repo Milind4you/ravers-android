@@ -29,9 +29,9 @@ class WalletCopyTest {
     }
 
     @Test fun tokenLabels() {
-        assertEquals("1,000 TOKENS", RaveTokens.label(1_000))
-        assertEquals("1 TOKEN", RaveTokens.label(1))
-        assertEquals("1,23,456 TOKENS", RaveTokens.label(123_456))
+        assertEquals("1,000 tokens", RaveTokens.label(1_000))
+        assertEquals("1 token", RaveTokens.label(1))
+        assertEquals("1,23,456 tokens", RaveTokens.label(123_456))
     }
 
     @Test fun `expiry note is 1 year from the last load`() {

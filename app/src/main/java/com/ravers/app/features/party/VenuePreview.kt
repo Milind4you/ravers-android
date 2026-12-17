@@ -4,10 +4,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -27,24 +28,22 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -54,10 +53,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -67,26 +67,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
-import com.ravers.app.core.components.RvButton
-import com.ravers.app.core.components.RvButtonVariant
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.RvCard
+import com.ravers.app.core.components.RvDivider
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
+import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
+import com.ravers.app.core.theme.RvVenue
 import com.ravers.app.core.util.Fmt
-import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+import kotlinx.coroutines.launch
 
 /**
  * "VENUE MAP": a floor plan where each ticket zone is a tile; picking one opens a 3D view of the
@@ -99,7 +99,11 @@ fun VenueSection(
     heldZoneId: String?,
     selectedZoneId: String?,
     onSelect: (String) -> Unit,
-    onBook: ((Pass) -> Unit)?,
+    pickedPassId: String?,
+    onPick: (String) -> Unit,
+    onBuy: ((Pass) -> Unit)?,
+    busy: Boolean,
+    theme: String? = null,
 ) {
     // The cheapest open ticket for each zone is the one BOOK opens.
     val offers: Map<String, Pass> = remember(plan, passes) {
@@ -112,30 +116,35 @@ fun VenueSection(
             if (list.any { it.remaining == null }) null else list.sumOf { it.remaining ?: 0 }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        SectionHeader("Venue map")
-        Text(
-            if (selectedZoneId == null) "Tap a zone to see the stage from there." else "Drag the view to look around.",
-            style = RvType.bodyS,
-            color = Rv.TextMuted,
-        )
-        VenueMap(plan, offers, left, selectedZoneId, heldZoneId, onSelect)
-        val zone = plan.zone(selectedZoneId)
-        AnimatedContent(
-            zone,
-            transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
-            label = "stageView",
-        ) { z ->
-            if (z != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                    StageView(plan, z)
-                    ZoneFacts(z)
-                    val offer = offers[z.id]
-                    when {
-                        z.id == heldZoneId -> RvButton("YOUR SPOT", {}, variant = RvButtonVariant.Secondary, enabled = false, leadingSymbol = "checkmark")
-                        onBook == null -> Unit
-                        offer == null -> RvButton("${z.name} SOLD OUT", {}, variant = RvButtonVariant.Secondary, enabled = false)
-                        else -> RvButton("BOOK ${z.name} · ${Fmt.rupees(offer.price)}", { onBook(offer) }, leadingSymbol = "ticket.fill")
+    val reduced = LocalReducedMotion.current
+    // The 2b head brings its own space (24 padding plus its 48 row: about 36 above the title, 16 below), so it sits
+    // outside the spaced column.
+    Column {
+        RvSectionHeader("Venue map")
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            Text(
+                if (selectedZoneId.isNullOrEmpty()) "Tap a zone to stand there. Drag to turn the room, pinch to zoom." else "Drag to look around. Tap your zone's floor to move.",
+                style = RvType.label,
+                color = Rv.TextMuted,
+            )
+            VenueScene(plan, offers, left, selectedZoneId, heldZoneId, onSelect, theme)
+            val zone = plan.zone(selectedZoneId)
+            AnimatedContent(
+                zone,
+                transitionSpec = { fadeIn(tween(if (reduced) 0 else RvMotion.STATE)) togetherWith fadeOut(tween(if (reduced) 0 else RvMotion.MICRO)) },
+                label = "stageView",
+            ) { z ->
+                if (z != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                        ZoneFacts(z)
+                        if (z.id == heldZoneId) {
+                            Text("Your pass stands here.", style = RvType.labelStrong, color = Rv.Success)
+                        }
+                        val zonePasses = passes.filter { plan.zoneFor(it).id == z.id }
+                        if (zonePasses.isNotEmpty()) {
+                            Text("Passes for ${zoneTitle(z.name)}", style = RvType.title, color = Rv.Text, modifier = Modifier.padding(top = RvSpace.s))
+                            PassChooser(zonePasses, plan = null, pickedId = pickedPassId, onPick = onPick, onBuy = onBuy, busy = busy)
+                        }
                     }
                 }
             }
@@ -154,14 +163,14 @@ private fun VenueMap(
     heldZoneId: String?,
     onSelect: (String) -> Unit,
 ) {
-    val shape = RvRadius.shapeM
+    // Outlined image frame on the page (2b), matching StageView: radius 24, no fill, Hairline 12 ring.
+    val shape = RvRadius.shapeCard
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .aspectRatio(plan.width / plan.depth)
             .clip(shape)
-            .background(Color(0xFF0A0B0E))
-            .border(1.dp, Rv.Border, shape),
+            .border(1.dp, Rv.Hairline12, shape),
     ) {
         val w = maxWidth
         val h = maxHeight
@@ -170,25 +179,32 @@ private fun VenueMap(
 
         Canvas(Modifier.fillMaxSize()) { drawPlanBackdrop(plan, plan.zone(selectedZoneId)) }
 
-        Text("GRID 5 M", style = RvType.monoS, color = Rv.TextDim, modifier = Modifier.offset(RvSpace.m, RvSpace.m))
+        // Scale note in the bottom-right corner, clear of the zones at the front of the room.
+        Text("Grid 5 m", style = RvType.monoS, color = Rv.TextMuted, modifier = Modifier.align(Alignment.BottomEnd).padding(RvSpace.s))
         // Stage label, centred on the stage block.
         Box(
             Modifier
                 .offset(px(plan.stage.x0), pz(plan.stage.z0))
                 .size(px(plan.stage.x1) - px(plan.stage.x0), pz(plan.stage.z1) - pz(plan.stage.z0)),
             contentAlignment = Alignment.Center,
-        ) { Text("STAGE", style = RvType.eyebrow, color = Rv.Text) }
+        ) { Text("Stage", style = RvType.labelStrong, color = Rv.Text) }
 
+        // Landmarks are centred on their spot but kept inside the map, so edge labels (WATER, MEDIC)
+        // are never cut off.
         plan.landmarks.forEach { mark ->
             Text(
-                "+${mark.label}",
+                "+${zoneTitle(mark.label)}",
                 style = RvType.monoS,
-                color = Rv.TextDim,
+                color = Rv.TextMuted,
                 maxLines = 1,
-                modifier = Modifier
-                    .offset(px(mark.x) - 22.dp, pz(mark.z) - 7.dp)
-                    .width(44.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                softWrap = false,
+                modifier = Modifier.layout { measurable, constraints ->
+                    val p = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                    val inset = RvSpace.xs.roundToPx()
+                    val x = (px(mark.x).roundToPx() - p.width / 2).coerceIn(inset, (w.roundToPx() - p.width - inset).coerceAtLeast(inset))
+                    val y = (pz(mark.z).roundToPx() - p.height / 2).coerceIn(inset, (h.roundToPx() - p.height - inset).coerceAtLeast(inset))
+                    layout(p.width, p.height) { p.place(x, y) }
+                },
             )
         }
 
@@ -223,20 +239,19 @@ private fun DrawScope.drawPlanBackdrop(plan: VenuePlan, selected: VenueZone?) {
     var gz = (plan.minZ / 5f).toInt() * 5f
     while (gz <= plan.maxZ) { drawLine(grid, Offset(0f, z(gz)), Offset(size.width, z(gz)), 1f); gz += 5f }
 
-    // Stage: red slab with a soft wash spilling onto the floor.
+    // Stage: a raised bone-tinted slab with a soft wash spilling onto the floor.
     val st = plan.stage
     drawRect(
         Brush.radialGradient(
-            listOf(Rv.Red.copy(alpha = 0.28f), Color.Transparent),
+            listOf(Rv.Bone.copy(alpha = 0.10f), Color.Transparent),
             center = Offset(x(st.cx), z(st.z1)),
             radius = size.width * 0.45f,
         ),
     )
     drawRect(
-        Brush.verticalGradient(listOf(Rv.RedDeep, Rv.Red), startY = z(st.z0), endY = z(st.z1)),
+        Brush.verticalGradient(listOf(Rv.Surface2, Rv.PressedSecondary), startY = z(st.z0), endY = z(st.z1)),
         topLeft = Offset(x(st.x0), z(st.z0)),
         size = Size(x(st.x1) - x(st.x0), z(st.z1) - z(st.z0)),
-        alpha = 0.85f,
     )
 
     // Sightline from the chosen zone to the stage lip.
@@ -278,9 +293,11 @@ private fun ZoneTile(
     modifier: Modifier,
     onClick: () -> Unit,
 ) {
-    val alpha by animateFloatAsState(if (dimmed) 0.45f else 1f, tween(220), label = "zoneAlpha")
-    val shape = RoundedCornerShape(3.dp)
-    val price = offer?.let { Fmt.rupees(it.price) } ?: "SOLD OUT"
+    val reduced = LocalReducedMotion.current
+    // Unpicked zones step back but stay readable (names and prices keep well over 4.5:1).
+    val alpha by animateFloatAsState(if (dimmed) 0.78f else 1f, tween(if (reduced) 0 else RvMotion.STATE), label = "zoneAlpha")
+    val shape = RvRadius.shapeSkeleton
+    val price = offer?.let { Fmt.rupees(it.price) } ?: "Sold out"
     Box(
         modifier
             .alpha(alpha)
@@ -292,29 +309,45 @@ private fun ZoneTile(
                 stateDescription = if (selected) "Showing view" else "Tap to see the view"
             }
             .clip(shape)
-            .background(zone.color.copy(alpha = if (selected) 0.20f else 0.08f))
-            .border(if (selected) 2.dp else 1.5.dp, zone.color.copy(alpha = if (selected) 1f else 0.8f), shape)
+            .background(Rv.Surface)
+            .background(zone.color.copy(alpha = if (selected) 0.24f else 0.12f))
+            .border(if (selected) 2.dp else 1.5.dp, if (selected) Rv.Bone else zone.color, shape)
             .pressable(pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = RvSpace.s, vertical = RvSpace.xs),
     ) {
-        Column(Modifier.fillMaxSize().clearAndSetSemantics {}, verticalArrangement = Arrangement.SpaceBetween) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(zone.name, style = RvType.monoS, color = zone.color, maxLines = 1, overflow = TextOverflow.Clip, modifier = Modifier.weight(1f, fill = false))
-                Spacer(Modifier.width(RvSpace.xs))
-                Text(price, style = RvType.monoS, color = Rv.Text, maxLines = 1)
+        BoxWithConstraints(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+            // A narrow tile has no room for the name, price, distance and stock side by side; it shows
+            // the price and one fact stacked instead of clipping them into each other.
+            val compact = maxWidth < 120.dp
+            val youTag: @Composable () -> Unit = {
+                Text(
+                    "You",
+                    style = RvType.captionStrong,
+                    color = Rv.Ink,
+                    modifier = Modifier.background(Rv.Bone, RvRadius.pill).padding(horizontal = RvSpace.s),
+                )
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                if (held) {
-                    Text(
-                        "YOU",
-                        style = RvType.monoS,
-                        color = Rv.Background,
-                        modifier = Modifier.background(zone.color, RoundedCornerShape(2.dp)).padding(horizontal = RvSpace.xs),
-                    )
-                } else {
-                    Text(zone.distanceLabel, style = RvType.monoS, color = Rv.TextMuted, maxLines = 1)
+            if (compact) {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                    Text(price, style = RvType.monoS, color = Rv.Text, maxLines = 1, softWrap = false)
+                    when {
+                        held -> youTag()
+                        left != null && left <= 20 -> Text("Only $left left", style = RvType.monoS, color = Rv.Warning, maxLines = 1, softWrap = false)
+                        else -> Text(zone.distanceLabel, style = RvType.monoS, color = Rv.TextMuted, maxLines = 1, softWrap = false)
+                    }
                 }
-                left?.let { Text("$it LEFT", style = RvType.monoS, color = if (it <= 20) Rv.Warning else Rv.TextDim, maxLines = 1) }
+            } else {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(zoneTitle(zone.name), style = RvType.captionStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(RvSpace.xs))
+                        Text(price, style = RvType.monoS, color = Rv.Text, maxLines = 1)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        if (held) youTag() else Text(zone.distanceLabel, style = RvType.monoS, color = Rv.TextMuted, maxLines = 1)
+                        left?.let { Text(if (it <= 20) "Only $it left" else "$it left", style = RvType.monoS, color = if (it <= 20) Rv.Warning else Rv.TextMuted, maxLines = 1) }
+                    }
+                }
             }
         }
     }
@@ -323,8 +356,8 @@ private fun ZoneTile(
 // ───────────────────────── 3D view ─────────────────────────
 
 private const val STAGE_HEIGHT = 1.2f
-private val ScreenColorTop = Color(0xFFFF2D55)
-private val ScreenColorBottom = Color(0xFF3A0610)
+private val ScreenColorTop = RvVenue.ScreenTop
+private val ScreenColorBottom = RvVenue.ScreenBottom
 
 /** A seeded crowd, so the room looks the same every time it opens. */
 private class CrowdDot(val x: Float, val y: Float, val z: Float, val phase: Float, val heat: Float)
@@ -375,7 +408,7 @@ internal fun StageView(plan: VenuePlan, zone: VenueZone) {
             label = "stageTime",
         )
     }
-    val shape = RvRadius.shapeM
+    val shape = RvRadius.shapeCard
 
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
         Box(
@@ -384,8 +417,8 @@ internal fun StageView(plan: VenuePlan, zone: VenueZone) {
                 .aspectRatio(0.86f)
                 .onGloballyPositioned { onScreen = it.boundsInWindow().height > 1f }
                 .clip(shape)
-                .background(Color(0xFF07070A))
-                .border(1.5.dp, zone.color.copy(alpha = 0.85f), shape)
+                .background(Rv.Background)
+                .border(1.dp, Rv.Hairline12, shape)
                 .semantics {
                     contentDescription = "3D view of the stage from ${zone.name.lowercase()}: ${zone.view.lowercase()}, ${zone.distanceLabel.lowercase()} from the stage"
                 }
@@ -399,23 +432,23 @@ internal fun StageView(plan: VenuePlan, zone: VenueZone) {
         ) {
             Canvas(Modifier.fillMaxSize()) { drawStage(plan, zone, look.value, time.value, crowd) }
             Text(
-                "VIEW FROM ${zone.name}",
-                style = RvType.monoS,
-                color = zone.color,
+                "View from ${zoneTitle(zone.name)}",
+                style = RvType.captionStrong,
+                color = Rv.Text,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(RvSpace.m)
-                    .background(Rv.Background.copy(alpha = 0.7f), RoundedCornerShape(3.dp))
-                    .padding(horizontal = RvSpace.s, vertical = RvSpace.xxs),
+                    .background(Rv.Background.copy(alpha = 0.7f), RvRadius.pill)
+                    .padding(horizontal = RvSpace.s, vertical = RvSpace.xs),
             )
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            CircleIconButton("chevron.left", contentDescription = "Look left", background = Rv.Surface2) {
+            CircleIconButton("rv.back", contentDescription = "Look left", background = Rv.Surface3) {
                 scope.launch { look.animateTo((look.value - 0.3f).coerceAtLeast(-StageCamera.MAX_LOOK), tween(if (reduced) 0 else 320)) }
             }
             LookTrack(look.value, Modifier.weight(1f))
-            CircleIconButton("chevron.right", contentDescription = "Look right", background = Rv.Surface2) {
+            CircleIconButton("rv.chevron.right", contentDescription = "Look right", background = Rv.Surface3) {
                 scope.launch { look.animateTo((look.value + 0.3f).coerceAtMost(StageCamera.MAX_LOOK), tween(if (reduced) 0 else 320)) }
             }
         }
@@ -424,17 +457,17 @@ internal fun StageView(plan: VenuePlan, zone: VenueZone) {
 
 @Composable
 private fun LookTrack(look: Float, modifier: Modifier) {
-    val shape = RvRadius.shapeS
+    val shape = RvRadius.shapeThumb
     Box(
         modifier
-            .height(40.dp)
+            .height(48.dp)
             .clip(shape)
             .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, shape)
+            .border(1.dp, Rv.Hairline8, shape)
             .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
-        Text("DRAG TO LOOK AROUND", style = RvType.monoS, color = Rv.TextDim, modifier = Modifier.align(Alignment.TopCenter).padding(top = RvSpace.xs))
+        Text("Drag to look around", style = RvType.caption, color = Rv.TextMuted, modifier = Modifier.align(Alignment.TopCenter).padding(top = RvSpace.xs))
         Canvas(Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = RvSpace.m)) {
             val y = size.height - 8.dp.toPx()
             for (i in 0..24) {
@@ -443,7 +476,7 @@ private fun LookTrack(look: Float, modifier: Modifier) {
             }
             val t = (look / StageCamera.MAX_LOOK + 1f) / 2f
             val mx = size.width * t
-            drawLine(Rv.Red, Offset(mx, y + 2.dp.toPx()), Offset(mx, y - 12.dp.toPx()), 3.dp.toPx(), StrokeCap.Round)
+            drawLine(Rv.Bone, Offset(mx, y + 2.dp.toPx()), Offset(mx, y - 12.dp.toPx()), 3.dp.toPx(), StrokeCap.Round)
         }
     }
 }
@@ -454,7 +487,7 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
     val st = plan.stage
 
     // Haze behind the rig.
-    drawRect(Brush.verticalGradient(listOf(Color(0xFF1A0408), Color(0xFF07070A)), endY = size.height * 0.75f))
+    drawRect(Brush.verticalGradient(listOf(RvVenue.BackdropTop, RvVenue.BackdropBottom), endY = size.height * 0.75f))
 
     // Floor grid.
     val grid = Color.White.copy(alpha = 0.06f)
@@ -464,8 +497,8 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
     while (gz <= plan.maxZ) { line(cam, V3(plan.minX, 0f, gz), V3(plan.maxX, 0f, gz), grid, 1f); gz += 2.5f }
 
     // Stage deck.
-    quad(cam, V3(st.x0, STAGE_HEIGHT, st.z0), V3(st.x1, STAGE_HEIGHT, st.z0), V3(st.x1, STAGE_HEIGHT, st.z1), V3(st.x0, STAGE_HEIGHT, st.z1), Brush.linearGradient(listOf(Color(0xFF1B1B22), Color(0xFF101015))))
-    quad(cam, V3(st.x0, 0f, st.z1), V3(st.x1, 0f, st.z1), V3(st.x1, STAGE_HEIGHT, st.z1), V3(st.x0, STAGE_HEIGHT, st.z1), Brush.verticalGradient(listOf(Color(0xFF17171C), Color(0xFF060608))))
+    quad(cam, V3(st.x0, STAGE_HEIGHT, st.z0), V3(st.x1, STAGE_HEIGHT, st.z0), V3(st.x1, STAGE_HEIGHT, st.z1), V3(st.x0, STAGE_HEIGHT, st.z1), Brush.linearGradient(listOf(RvVenue.StageTop, RvVenue.StageTopFar)))
+    quad(cam, V3(st.x0, 0f, st.z1), V3(st.x1, 0f, st.z1), V3(st.x1, STAGE_HEIGHT, st.z1), V3(st.x0, STAGE_HEIGHT, st.z1), Brush.verticalGradient(listOf(RvVenue.StageFront, RvVenue.StageFrontBottom)))
     line(cam, V3(st.x0, STAGE_HEIGHT, st.z1), V3(st.x1, STAGE_HEIGHT, st.z1), Rv.Red, 2f)
 
     // LED wall with moving equaliser bars.
@@ -481,7 +514,7 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
         val bx1 = sx0 + (sx1 - sx0) * (i + 1) / bars - 0.08f
         val level = 0.25f + 0.6f * ((sin(t * 1.7f + i * 0.55f) + 1f) / 2f) * ((cos(t * 0.9f - i * 0.3f) + 1.4f) / 2.4f)
         val top = sy0 + (sy1 - sy0) * level.coerceIn(0.1f, 0.95f)
-        quad(cam, V3(bx0, top, sz - 0.01f), V3(bx1, top, sz - 0.01f), V3(bx1, sy0 + 0.1f, sz - 0.01f), V3(bx0, sy0 + 0.1f, sz - 0.01f), Brush.verticalGradient(listOf(Color(0xFFFFD1D8), Rv.Red)), alpha = 0.55f)
+        quad(cam, V3(bx0, top, sz - 0.01f), V3(bx1, top, sz - 0.01f), V3(bx1, sy0 + 0.1f, sz - 0.01f), V3(bx0, sy0 + 0.1f, sz - 0.01f), Brush.verticalGradient(listOf(RvVenue.ScreenGlow, Rv.Red)), alpha = 0.55f)
     }
     // Scanlines.
     var ly = sy0
@@ -491,7 +524,7 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
     line(cam, V3(sx0, sy1, sz), V3(sx1, sy1, sz), Rv.BorderStrong, 1.5f)
 
     // Truss: two towers and a header, drawn as lattice.
-    val trussColor = Color(0xFFB9B4C2).copy(alpha = 0.75f)
+    val trussColor = RvVenue.Truss.copy(alpha = 0.75f)
     val tz0 = st.z1 - 0.8f
     val tz1 = st.z1 - 0.2f
     val top = 10f
@@ -514,7 +547,7 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
         val p0 = cam.project(src) ?: continue
         val pa = cam.project(V3(tgt.x - 1.4f, tgt.y, tgt.z)) ?: continue
         val pb = cam.project(V3(tgt.x + 1.4f, tgt.y, tgt.z)) ?: continue
-        val beamColor = if (i % 2 == 0) Rv.Red else Color(0xFFFF8FA3)
+        val beamColor = if (i % 2 == 0) Rv.Red else RvVenue.BeamAlt
         val path = Path().apply { moveTo(p0.x, p0.y); lineTo(pa.x, pa.y); lineTo(pb.x, pb.y); close() }
         drawPath(path, Brush.linearGradient(listOf(beamColor.copy(alpha = 0.42f), beamColor.copy(alpha = 0f)), start = Offset(p0.x, p0.y), end = Offset((pa.x + pb.x) / 2f, (pa.y + pb.y) / 2f)))
         drawCircle(Color.White, radius = 3.dp.toPx(), center = Offset(p0.x, p0.y))
@@ -523,7 +556,7 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
     // Raised deck platform.
     plan.zones.filter { it.elevation > 0f }.forEach { z ->
         val a = z.area
-        quad(cam, V3(a.x0, z.elevation, a.z0), V3(a.x1, z.elevation, a.z0), V3(a.x1, z.elevation, a.z1), V3(a.x0, z.elevation, a.z1), Brush.linearGradient(listOf(Color(0xFF15151B), Color(0xFF0E0E13))))
+        quad(cam, V3(a.x0, z.elevation, a.z0), V3(a.x1, z.elevation, a.z0), V3(a.x1, z.elevation, a.z1), V3(a.x0, z.elevation, a.z1), Brush.linearGradient(listOf(RvVenue.ZoneTop, RvVenue.ZoneTopFar)))
         line(cam, V3(a.x0, z.elevation, a.z0), V3(a.x1, z.elevation, a.z0), z.color.copy(alpha = 0.7f), 2f)
         line(cam, V3(a.x0, z.elevation + 1.1f, a.z0), V3(a.x1, z.elevation + 1.1f, a.z0), z.color.copy(alpha = 0.4f), 1.5f)
     }
@@ -540,8 +573,8 @@ private fun DrawScope.drawStage(plan: VenuePlan, zone: VenueZone, look: Float, t
         pts += p to d
     }
     pts.sortByDescending { it.first.depth }
-    val cool = Color(0xFF4A57C9)
-    val warm = Color(0xFFFF5A6E)
+    val cool = RvVenue.CrowdCool
+    val warm = RvVenue.CrowdWarm
     for ((p, d) in pts) {
         val r = cam.scale(0.2f, p.depth).coerceIn(1.2f, 11f)
         val fog = (1f - (p.depth / 45f)).coerceIn(0.35f, 1f)
@@ -570,39 +603,38 @@ private fun DrawScope.line(cam: StageCamera, a: V3, b: V3, color: Color, width: 
 
 @Composable
 private fun ZoneFacts(zone: VenueZone) {
-    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            FactTile("To stage", zone.distanceLabel, Modifier.weight(1f), accent = zone.color)
-            FactTile("View", zone.view.uppercase(), Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            FactTile("Capacity", "${zone.capacity}", Modifier.weight(1f))
-            FactTile("Entry", zone.entry.uppercase(), Modifier.weight(1f))
-        }
-        Row(
-            Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(width = 3.dp, height = 16.dp).background(zone.color))
-            Text("Includes: " + zone.includes.joinToString(" · "), style = RvType.bodyS, color = Rv.TextMuted)
-        }
+    // An outlined content card on the page (2b): Base, Hairline 12 ring, radius 24.
+    RvCard(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = RvSpace.cardInner, vertical = RvSpace.xs),
+    ) {
+        FactRow("To stage", zone.distanceLabel)
+        if (zone.view.isNotBlank()) FactRow("View", zone.view)
+        FactRow("Capacity", "${zone.capacity}")
+        if (zone.entry.isNotBlank()) FactRow("Entry", zone.entry)
+        if (zone.includes.isNotEmpty()) FactRow("Includes", zone.includes.joinToString(" · "), last = true)
     }
 }
 
 @Composable
-private fun FactTile(label: String, value: String, modifier: Modifier, accent: Color = Rv.Text) {
-    val shape = RvRadius.shapeS
-    Column(
-        modifier
-            .clip(shape)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, shape)
+private fun FactRow(label: String, value: String, last: Boolean = false) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
             .semantics(mergeDescendants = true) {}
-            .padding(RvSpace.m),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
+            .padding(vertical = RvSpace.s),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Eyebrow(label)
-        Text(value, style = RvType.readoutM, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(label, style = RvType.label, color = Rv.TextDim, modifier = Modifier.width(96.dp))
+        Text(value, style = RvType.label, color = Rv.Text, modifier = Modifier.weight(1f))
     }
+    if (!last) RvDivider()
+}
+
+/** Zone and landmark names arrive in caps ("FRONT PIT"); show them in sentence case ("Front pit"). */
+internal fun zoneTitle(name: String): String {
+    if (name.any { it.isLowerCase() }) return name
+    val lower = name.lowercase()
+    return lower.replaceFirstChar { it.uppercase() }.replace("Vip", "VIP").replace(" vip", " VIP")
 }

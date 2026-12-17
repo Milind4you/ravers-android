@@ -1,6 +1,8 @@
 package com.ravers.app.features.partner
 
+import com.ravers.app.core.components.LocalTabBarInset
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -18,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,10 +40,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.Alignment
@@ -53,7 +53,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -69,15 +68,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import com.ravers.app.app.LocalMatches
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalProfile
+import com.ravers.app.app.LocalVault
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.FullScreenCover
 import com.ravers.app.core.components.PartnerKeyTag
 import com.ravers.app.core.components.RvBanner
@@ -86,23 +83,27 @@ import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvEmptyState
+import com.ravers.app.core.components.RvHeaderIconButton
+import com.ravers.app.core.components.RvRootTopBar
+import com.ravers.app.core.components.RvSegmented
+import com.ravers.app.core.components.SkeletonLine
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.SectionHeader
-import com.ravers.app.core.components.SignalBackground
+import com.ravers.app.core.components.RvSectionHeader
+import com.ravers.app.core.components.RvTag
 import com.ravers.app.core.components.Skeleton
-import com.ravers.app.core.components.TabHeader
-import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.RaverProfile
+import com.ravers.app.core.model.Ticket
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvGradient
 import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
+import com.ravers.app.features.community.CommunityView
+import com.ravers.app.features.community.partyEnd
 import com.ravers.app.features.match.ChatUnlockLabel
 import com.ravers.app.features.match.MatchStore
 import com.ravers.app.features.match.MonogramPortrait
@@ -112,10 +113,51 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
 import kotlin.math.abs
 import kotlin.math.max
 
 // ───────────────────────── Discovery ─────────────────────────
+
+/**
+ * Nearby: ravers around you at the party, even with no signal. Stage 3 fills it in. Until then it is
+ * one quiet line under the swipe deck with a Soon tag (no tap, no chevron), not a segment of its own.
+ */
+@Composable
+internal fun NearbySoonRow(modifier: Modifier = Modifier) {
+    Row(
+        modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(RvIcons.Offline, null, tint = Rv.TextDim, modifier = Modifier.size(16.dp))
+        Text(
+            "Nearby: see ravers around you at the party, even with no signal.",
+            style = RvType.caption,
+            color = Rv.TextMuted,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        RvTag("Soon")
+    }
+}
+
+/**
+ * The Partner switch, in order: the swipe deck, then Community. Indexes are what [RvSegmented] and the
+ * saved state use. Nearby is not a segment; it is a Soon line under the deck ([NearbySoonRow]).
+ */
+internal object PartnerSection {
+    const val Swipe = 0
+    const val Community = 1
+    val labels = listOf("Swipe", "Community")
+
+    /** Community when you hold a pass for a party that has not ended yet, otherwise Swipe. */
+    fun default(hasUpcomingPass: Boolean): Int = if (hasUpcomingPass) Community else Swipe
+}
+
+/** True when an active pass is for a party that has not ended yet (same "upcoming" rule as Community's picker). */
+internal fun hasUpcomingPass(tickets: List<Ticket>, now: Instant): Boolean =
+    tickets.any { it.isActive && now <= partyEnd(it.event) }
 
 @Composable
 fun PartnerView(goToProfile: () -> Unit = {}) {
@@ -132,69 +174,96 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
-        // Soft red bloom and a light streak sweeping across the top right of the screen.
-        Box(Modifier.fillMaxWidth().height(420.dp).background(Brush.radialGradient(listOf(Rv.RedDeep.copy(alpha = 0.28f), Color.Transparent), center = androidx.compose.ui.geometry.Offset(900f, 250f), radius = 900f)))
-        LightStreak(Modifier.fillMaxWidth().height(380.dp), from = Offset(0.55f, 0.18f), bend = Offset(0.72f, 0.78f), to = Offset(1.05f, 0.9f))
-        Column(Modifier.widthIn(max = 480.dp).fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.m),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RvImage("subscription-logo", Modifier.width(140.dp).height(38.dp), contentScale = ContentScale.Crop, contentDescription = "RAVERS.IN")
-                Spacer(Modifier.weight(1f))
+    // Swipe or Community. Until you pick one it follows your passes (Community when you hold one for an
+    // upcoming party), so passes that load a moment later still move it. Your pick is saved, so coming
+    // back from a pushed screen lands on the same one.
+    val tickets = LocalVault.current.tickets
+    val passDefault = remember(tickets) { PartnerSection.default(hasUpcomingPass(tickets, Clock.System.now())) }
+    var picked by rememberSaveable { mutableStateOf<Int?>(null) }
+    val section = picked ?: passDefault
+
+    Box(Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
+        // The deck is sized to what is left of the screen under the header, so the card and its
+        // pass / like buttons sit fully above the tab bar without scrolling.
+        val density = LocalDensity.current
+        // Top bar and the switch stay pinned; the notes above the deck (Swipe only) scroll with it.
+        var headerPx by remember { mutableStateOf(0) }
+        var notesPx by remember { mutableStateOf(0) }
+        BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
+        val barInset = LocalTabBarInset.current
+        val viewport = maxHeight - barInset
+        val deckHeight = (viewport - with(density) { (headerPx + notesPx).toDp() } - RvSpace.s).coerceIn(440.dp, 620.dp)
+        Column(Modifier.fillMaxSize()) {
+          Column(Modifier.fillMaxWidth().onSizeChanged { headerPx = it.height }) {
+            RvRootTopBar("Partner") {
                 CrewPill(store.crewCount) { nav.push(Route.MatchesInbox) }
+                RvHeaderIconButton(RvIcons.Profile, "Your profile", onClick = goToProfile)
             }
-            Column(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.m, bottom = RvSpace.m)) {
-                Text("FIND YOUR\nCREW", style = PartnerLook.hero, color = Rv.Text, modifier = Modifier.semantics { heading() })
-                Text("CONNECT  •  RAVE  •  REPEAT", style = PartnerLook.tracked, color = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.s))
-                Box(Modifier.padding(top = RvSpace.s).width(232.dp).height(1.dp).background(Brush.horizontalGradient(listOf(Rv.BorderStrong, Color.Transparent))))
-            }
+            RvSegmented(
+                PartnerSection.labels,
+                selectedIndex = section,
+                onSelect = { picked = it },
+                modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.s),
+            )
+          }
+          when (section) {
+            PartnerSection.Swipe -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = barInset)) {
             Column(
-                Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter),
+                Modifier.fillMaxWidth().onSizeChanged { notesPx = it.height }.padding(horizontal = RvSpace.gutter),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
             ) {
                 if (!profile.isLoading && (profile.ghostMode || profile.profile?.displayName.isNullOrEmpty())) {
                     GlassNudge(
-                        if (profile.ghostMode) "Ghost mode is on, so nobody can swipe on you. Complete your profile and turn it off to be found."
+                        if (profile.ghostMode) "Ghost mode is on, so other ravers can't find you. Turn it off in your profile."
                         else "Complete your profile so other members can swipe on you.",
                         symbol = if (profile.ghostMode) "eye.slash" else "person",
-                        actionTitle = "Update",
+                        actionTitle = "Open profile",
                         onAction = goToProfile,
                     )
                 }
                 store.errorMessage?.let { error ->
                     RvBanner(error, actionTitle = "Retry", onAction = { scope.launch { store.refresh() } })
                 }
-                store.notice?.let { Text(it, style = RvType.bodyS, color = Rv.TextMuted) }
+                store.notice?.let { Text(it, style = RvType.labelRegular, color = Rv.TextMuted) }
                 if (store.showingSamples) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(RvIcons.of("sparkles"), null, tint = Rv.Red, modifier = Modifier.size(13.dp))
-                        Eyebrow("Sample profiles", color = Rv.RedText)
+                    Row(
+                        Modifier.semantics(mergeDescendants = true) {},
+                        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(RvIcons.Info, null, tint = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.xxs).size(16.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                            Text("Sample profiles", style = RvType.labelStrong, color = Rv.Text)
+                            Text(
+                                "Try swiping with sample ravers. Real profiles appear here when other members are discoverable.",
+                                style = RvType.labelRegular, color = Rv.TextMuted,
+                            )
+                        }
                     }
-                    Text(
-                        "Try swiping with sample ravers. Real profiles appear here when other members are discoverable.",
-                        style = RvType.bodyS, color = Rv.TextMuted,
-                    )
                 }
             }
             SwipeDeck(
                 store,
-                Modifier.height(620.dp).fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.m),
+                Modifier.height(deckHeight).fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.m),
                 onViewMatches = { nav.push(Route.MatchesInbox) },
             )
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = RvSpace.xl).padding(top = RvSpace.s, bottom = RvSpace.xl),
-                horizontalArrangement = Arrangement.spacedBy(RvSpace.m, Alignment.CenterHorizontally),
+                Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter).padding(top = RvSpace.s, bottom = RvSpace.l),
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.s, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(RvIcons.of("lock"), null, tint = Rv.TextMuted, modifier = Modifier.size(18.dp))
+                Icon(RvIcons.of("lock"), null, tint = Rv.TextDim, modifier = Modifier.size(16.dp))
                 Text(
-                    "Real connections need two right swipes. Chat opens when you both match.".uppercase(),
-                    style = PartnerLook.tracked.copy(fontSize = 11.sp, lineHeight = 17.sp, letterSpacing = 0.1.em),
+                    "Chat opens only when you both swipe right.",
+                    style = RvType.caption,
                     color = Rv.TextMuted,
                 )
             }
+            NearbySoonRow(Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.xl))
+            }
+            else -> CommunityView(Modifier.weight(1f).fillMaxWidth())
+          }
+        }
         }
     }
 
@@ -224,7 +293,7 @@ private class DeckState {
     fun progress(threshold: Float): Float = max((abs(offsetX.value) / threshold).coerceIn(0f, 1f), 1f - fade.value)
 }
 
-private val StampStyle = RvType.eyebrow.copy(fontSize = 28.sp, lineHeight = 30.sp, letterSpacing = 0.12.em)
+private val StampStyle = RvType.displayM
 
 @Composable
 private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -> Unit) {
@@ -249,7 +318,7 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
         if (deck.flinging) return
         if (!store.canSwipe(raver)) {
             haptics.reject()
-            scope.launch { deck.offsetX.animateTo(0f, RvMotion.springSpec(reduced, Spring.DampingRatioMediumBouncy)) }
+            scope.launch { deck.offsetX.animateTo(0f, RvMotion.springSpec(reduced, Spring.DampingRatioNoBouncy)) }
             store.swipe(raver, liked) // surfaces the reason in errorMessage
             return
         }
@@ -288,23 +357,37 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
         Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { widthPx = it.width.toFloat() }) {
             val visible = store.candidates.take(2)
             if (visible.isNotEmpty()) {
-                // Glass edges peeking under the deck, like a stack of cards.
-                DeckEdge(Modifier.matchParentSize().padding(horizontal = 26.dp).offset(y = 18.dp))
-                DeckEdge(Modifier.matchParentSize().padding(horizontal = 12.dp).offset(y = 9.dp))
+                // Card edges peeking under the deck, like a stack of cards.
+                DeckEdge(Modifier.matchParentSize().padding(horizontal = RvSpace.xl).offset(y = RvSpace.l))
+                DeckEdge(Modifier.matchParentSize().padding(horizontal = RvSpace.m).offset(y = RvSpace.s))
             }
             when {
-                visible.isEmpty() && !store.hasCompletedFirstLoad -> Skeleton(Modifier.fillMaxSize(), RvRadius.shapeL)
+                visible.isEmpty() && !store.hasCompletedFirstLoad -> DeckCardSkeleton(Modifier.fillMaxSize())
                 visible.isEmpty() -> Column(
-                    Modifier.fillMaxSize().clip(RvRadius.shapeL).background(Rv.Surface).border(1.dp, Rv.Hairline, RvRadius.shapeL),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    Modifier
+                        .fillMaxSize()
+                        .clip(RvRadius.shapeCard)
+                        .background(Rv.Background)
+                        .border(1.dp, Rv.Hairline12, RvRadius.shapeCard)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = RvSpace.l),
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.s, Alignment.CenterVertically),
                 ) {
                     RvEmptyState(
                         "waveform", "You're all caught up", "Scan again for ravers who just joined, or explore your matches.",
-                        actionTitle = if (store.isLoading) "SCANNING…" else "SCAN NEARBY RAVERS",
-                        onAction = { if (!store.isLoading) scope.launch { store.refresh() } },
                     )
-                    TextAction("VIEW MATCHES", onViewMatches)
+                    RvButton(
+                        "Scan for nearby ravers",
+                        { if (!store.isLoading) scope.launch { store.refresh() } },
+                        modifier = Modifier.padding(horizontal = RvSpace.gutter),
+                        loading = store.isLoading,
+                        loadingTitle = "Scanning…",
+                    )
+                    RvButton(
+                        "View matches", onViewMatches,
+                        modifier = Modifier.padding(horizontal = RvSpace.gutter),
+                        variant = RvButtonVariant.Ghost,
+                    )
                 }
                 else -> {
                     // Bottom card first so the top card draws over it.
@@ -338,8 +421,15 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
             }
         }
         val raver = top
+        // With no card left the pass / like buttons fade out (space kept, so nothing jumps);
+        // the empty state's "Scan for nearby ravers" is the next step.
+        val shown by animateFloatAsState(if (raver != null) 1f else 0f, tween(if (reduced) 0 else RvMotion.STATE), label = "deckButtons")
         Row(
-            Modifier.fillMaxWidth().padding(top = RvSpace.m),
+            Modifier
+                .fillMaxWidth()
+                .padding(top = RvSpace.m)
+                .graphicsLayer { alpha = shown }
+                .then(if (raver == null) Modifier.clearAndSetSemantics {} else Modifier),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.xxl, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -349,7 +439,7 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
             ) { raver?.let { commit(it, liked = false, velocity = 0f) } }
             DeckButton(
                 symbol = "heart.fill", label = raver?.let { "Like ${it.name}" } ?: "Like",
-                size = 84.dp, primary = true, enabled = raver != null && !deck.flinging,
+                size = 72.dp, primary = true, enabled = raver != null && !deck.flinging,
             ) { raver?.let { commit(it, liked = true, velocity = 0f) } }
         }
     }
@@ -392,7 +482,7 @@ private fun Modifier.swipeable(
                     x > threshold || (flick && x > 0) -> onCommit(true, velocity)
                     x < -threshold || (flick && x < 0) -> onCommit(false, velocity)
                     else -> scope.launch {
-                        deck.offsetX.animateTo(0f, RvMotion.springSpec(reduced, Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium), initialVelocity = velocity)
+                        deck.offsetX.animateTo(0f, RvMotion.springSpec(reduced, Spring.DampingRatioNoBouncy, Spring.StiffnessMedium), initialVelocity = velocity)
                     }
                 }
             },
@@ -426,7 +516,7 @@ private fun BoxScope.Stamps(deck: DeckState, threshold: Float) {
     Text(
         "LIKE",
         style = StampStyle,
-        color = Rv.Red,
+        color = Rv.Text,
         modifier = Modifier
             .align(Alignment.TopStart)
             .padding(RvSpace.xl)
@@ -434,13 +524,15 @@ private fun BoxScope.Stamps(deck: DeckState, threshold: Float) {
                 alpha = (deck.offsetX.value / threshold).coerceIn(0f, 1f)
                 rotationZ = -12f
             }
-            .border(3.dp, Rv.Red, RvRadius.shapeXS)
+            .clip(RvRadius.shapeThumb)
+            .background(Rv.Background.copy(alpha = 0.6f))
+            .border(2.dp, Rv.Text, RvRadius.shapeThumb)
             .padding(horizontal = RvSpace.m, vertical = RvSpace.xs),
     )
     Text(
         "PASS",
         style = StampStyle,
-        color = Rv.Text,
+        color = Rv.TextMuted,
         modifier = Modifier
             .align(Alignment.TopEnd)
             .padding(RvSpace.xl)
@@ -448,48 +540,64 @@ private fun BoxScope.Stamps(deck: DeckState, threshold: Float) {
                 alpha = (-deck.offsetX.value / threshold).coerceIn(0f, 1f)
                 rotationZ = 12f
             }
-            .border(3.dp, Rv.Text, RvRadius.shapeXS)
+            .clip(RvRadius.shapeThumb)
+            .background(Rv.Background.copy(alpha = 0.6f))
+            .border(2.dp, Rv.TextMuted, RvRadius.shapeThumb)
             .padding(horizontal = RvSpace.m, vertical = RvSpace.xs),
     )
+}
+
+/** Loading state for the deck: a card-shaped skeleton with name and chip lines. */
+@Composable
+private fun DeckCardSkeleton(modifier: Modifier) {
+    Box(modifier.semantics { contentDescription = "Loading profiles" }) {
+        Skeleton(Modifier.matchParentSize(), RvRadius.shapeCard)
+        Column(
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(RvSpace.l),
+            verticalArrangement = Arrangement.spacedBy(RvSpace.m),
+        ) {
+            SkeletonLine(Modifier.fillMaxWidth(0.6f), height = 30.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                SkeletonLine(Modifier.width(72.dp), height = 28.dp)
+                SkeletonLine(Modifier.width(88.dp), height = 28.dp)
+            }
+            SkeletonLine(Modifier.fillMaxWidth(0.8f))
+        }
+    }
 }
 
 /** The profile card face, shared by the top card and the one peeking underneath. */
 @Composable
 private fun DeckCard(raver: RaverProfile, modifier: Modifier, overlay: @Composable BoxScope.() -> Unit = {}) {
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp)
+    val shape = RvRadius.shapeCard
     Box(
         modifier
             .clip(shape)
-            .background(PartnerLook.glass)
-            .border(1.dp, PartnerLook.glassStrokeBrush, shape),
+            .background(Rv.Surface)
+            .border(1.dp, Rv.Hairline12, shape),
     ) {
-        // A real photo when there is one; otherwise dark glass with a satin sheen and a red light streak.
+        // A real photo when there is one; otherwise the Surface 2 matte with the raver's initials.
         RvImage(
             raver.imageName.takeIf { it.isNotEmpty() },
             Modifier.matchParentSize(),
             contentDescription = "${raver.name}'s profile photo",
-            fallback = { m ->
-                Box(m) {
-                    Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.07f), Color.Transparent), start = androidx.compose.ui.geometry.Offset(400f, 0f), end = androidx.compose.ui.geometry.Offset(1200f, 1100f))))
-                    LightStreak(Modifier.matchParentSize(), from = Offset(0.25f, 0.16f), bend = Offset(0.62f, 0.24f), to = Offset(1.02f, 0.58f))
-                }
-            },
+            fallback = { m -> MonogramPortrait(raver.name, m) },
         )
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.3f to Color.Transparent, 0.65f to Color.Black.copy(alpha = 0.55f), 1f to Color.Black.copy(alpha = 0.85f))))
+        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0.3f to Color.Transparent, 0.65f to Rv.Background.copy(alpha = 0.55f), 1f to Rv.Background.copy(alpha = 0.85f))))
         Row(
             Modifier.align(Alignment.TopStart).fillMaxWidth().padding(RvSpace.l),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (raver.distanceKm > 0) OutlineTag("%.1f km".format(raver.distanceKm), leadingSymbol = "mappin")
+            if (raver.distanceKm > 0) OutlineTag("%.1f km away".format(raver.distanceKm), leadingSymbol = "mappin")
             if (raver.isDemo) OutlineTag("Sample")
         }
         Column(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = RvSpace.xl, vertical = RvSpace.xl),
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(RvSpace.l),
             verticalArrangement = Arrangement.spacedBy(RvSpace.m),
         ) {
             Text(
-                (raver.name + if (raver.age > 0) ", ${raver.age}" else "").uppercase(),
+                raver.name + if (raver.age > 0) ", ${raver.age}" else "",
                 style = PartnerLook.name,
                 color = Rv.Text,
                 maxLines = 1,
@@ -497,29 +605,29 @@ private fun DeckCard(raver: RaverProfile, modifier: Modifier, overlay: @Composab
                 modifier = Modifier.semantics { heading() },
             )
             if (raver.genres.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    raver.genres.take(2).forEach { OutlineTag(it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.chipGap)) {
+                    raver.genres.take(2).forEach { Chip(it) }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                 if (raver.anthem.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
                         Icon(RvIcons.of("waveform"), null, tint = Rv.Text, modifier = Modifier.size(16.dp))
-                        Text(raver.anthem, style = RvType.body.copy(fontSize = 16.sp), color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(raver.anthem, style = RvType.body, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 raver.city?.takeIf { it.isNotEmpty() && raver.anthem.isEmpty() }?.let { city ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(RvIcons.of("mappin"), null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
-                        Text(city, style = RvType.body, color = Rv.TextMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(RvIcons.Venue, null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
+                        Text(city, style = RvType.label, color = Rv.TextMuted)
                     }
                 }
                 if (raver.artists.isNotEmpty()) {
-                    Text(raver.artists.joinToString("  ·  "), style = RvType.body, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(raver.artists.joinToString("  ·  "), style = RvType.label, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (raver.bio.isNotEmpty()) {
-                Text(raver.bio, style = RvType.body.copy(fontSize = 16.sp, lineHeight = 23.sp), color = Rv.Text.copy(alpha = 0.88f), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(raver.bio, style = RvType.body, color = Rv.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
         }
         overlay()
@@ -528,23 +636,19 @@ private fun DeckCard(raver: RaverProfile, modifier: Modifier, overlay: @Composab
 
 @Composable
 private fun DeckButton(symbol: String, label: String, size: Dp, primary: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val glow = Rv.Red.copy(alpha = 0.7f)
+    // Primary (like) is the screen's one red element with an ink glyph; pass is Surface 3 with a bone glyph.
     Box(
         Modifier
             .size(size)
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
-            .then(if (primary) Modifier.shadow(28.dp, CircleShape, ambientColor = glow, spotColor = glow) else Modifier)
             .clip(CircleShape)
-            .background(
-                if (primary) Brush.radialGradient(listOf(Color(0xFFFF3A4B), Rv.Red, Color(0xFF6E0710)), center = androidx.compose.ui.geometry.Offset(size.value * 0.9f, size.value * 0.7f))
-                else PartnerLook.glass,
-            )
-            .border(1.dp, if (primary) Brush.verticalGradient(listOf(Color(0xFFFF8A94), Rv.Red.copy(alpha = 0.4f))) else PartnerLook.glassStrokeBrush, CircleShape)
+            .background(if (primary) Rv.ButtonRed else Rv.Surface2)
+            .border(1.dp, if (primary) Color.Transparent else Rv.Hairline12, CircleShape)
             .semantics { contentDescription = label }
-            .pressable(enabled = enabled, pressedScale = 0.9f, onClick = onClick),
+            .pressable(enabled = enabled, pressedScale = 0.94f, focusShape = CircleShape, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(RvIcons.of(symbol), null, tint = Color.White, modifier = Modifier.size(size * if (primary) 0.42f else 0.4f))
+        Icon(RvIcons.of(symbol), null, tint = if (primary) Rv.OnRed else Rv.Text, modifier = Modifier.size(28.dp))
     }
 }
 
@@ -563,9 +667,9 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
         val together = remember(raver.id) { Animatable(if (reduced) 1f else 0f) }
         LaunchedEffect(raver.id) {
             haptics.confirm()
-            if (!reduced) together.animateTo(1f, RvMotion.springSpec(false, Spring.DampingRatioLowBouncy, Spring.StiffnessLow))
+            if (!reduced) together.animateTo(1f, RvMotion.springSpec(false, Spring.DampingRatioNoBouncy, Spring.StiffnessLow))
         }
-        SignalBackground(Modifier.fillMaxSize(), intensity = 1.1f) {
+        Box(Modifier.fillMaxSize().background(Rv.Background)) {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -575,7 +679,7 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    CircleIconButton("xmark", contentDescription = "Close", background = Color.Black.copy(alpha = 0.35f), onClick = onDismiss)
+                    CircleIconButton("xmark", contentDescription = "Close", onClick = onDismiss)
                 }
                 Spacer(Modifier.weight(1f))
                 BoxWithConstraints(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) {
@@ -588,7 +692,7 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
                             translationX = (-rest.toPx()) - (1f - t) * far.toPx()
                             rotationZ = -7f * t
                         },
-                        accent = Rv.Text,
+                        accent = Rv.Hairline12,
                     ) {
                         if (me?.primaryPhoto != null || !me?.avatarName.isNullOrEmpty()) {
                             RvImage(
@@ -608,7 +712,7 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
                             translationX = rest.toPx() + (1f - t) * far.toPx()
                             rotationZ = 7f * t
                         },
-                        accent = Rv.Red,
+                        accent = Rv.Hairline12,
                     ) { RaverPortrait(raver, Modifier.fillMaxSize()) }
                 }
                 Spacer(Modifier.height(RvSpace.xl))
@@ -618,29 +722,28 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 ) {
-                    Eyebrow("Signal locked", color = Rv.RedText)
-                    Text("IT'S A MATCH", style = RvType.displayXL, color = Rv.Text, textAlign = TextAlign.Center)
+                    Text("It's a Match", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                     Text(
                         "You and ${raver.name} both swiped right.",
                         style = RvType.body, color = Rv.TextMuted, textAlign = TextAlign.Center,
                     )
-                    if (unlock != null) ChatUnlockLabel(unlock, color = if (open) Rv.Success else Rv.Text)
+                    if (unlock != null) ChatUnlockLabel(unlock, color = if (open) Rv.Success else Rv.TextMuted)
                 }
                 Spacer(Modifier.weight(1f))
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                     RvButton(
-                        if (open) "SEND A MESSAGE" else "VIEW MATCH",
+                        if (open) "Send a message" else "View match",
                         onMessage,
                         leadingSymbol = if (open) "paperplane.fill" else "lock.fill",
                     )
                     if (!open) {
                         Text(
                             "Chat opens soon. We'll keep the countdown in your matches.",
-                            style = RvType.bodyS, color = Rv.TextMuted, textAlign = TextAlign.Center,
+                            style = RvType.caption, color = Rv.TextMuted, textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    RvButton("KEEP SWIPING", onDismiss, variant = RvButtonVariant.Ghost)
+                    RvButton("Keep swiping", onDismiss, variant = RvButtonVariant.Ghost)
                 }
             }
         }
@@ -651,62 +754,62 @@ private fun MatchMoment(store: MatchStore, raver: RaverProfile, onMessage: () ->
 private fun MatchTile(modifier: Modifier, accent: Color, content: @Composable () -> Unit) {
     Box(
         modifier
-            .clip(RvRadius.shapeL)
+            .clip(RvRadius.shapeCard)
             .background(Rv.Surface)
-            .border(2.dp, accent, RvRadius.shapeL),
+            .border(1.dp, accent, RvRadius.shapeCard),
     ) { content() }
 }
 
 // ───────────────────────── Locked ─────────────────────────
 
 @Composable
-fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}) {
-    SignalBackground(Modifier.fillMaxSize(), intensity = 0.8f) {
+fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}, goToProfile: () -> Unit = {}) {
+    Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
+      Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
+        RvRootTopBar("Partner") {
+            RvHeaderIconButton(RvIcons.Profile, "Your profile", onClick = goToProfile)
+        }
         Column(
             Modifier
-                .align(Alignment.TopCenter)
-                .widthIn(max = 480.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .statusBarsPadding()
                 .padding(horizontal = RvSpace.gutter)
-                .padding(top = RvSpace.xl, bottom = RvSpace.xxl),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
+                .padding(top = RvSpace.s, bottom = RvSpace.xxl + LocalTabBarInset.current),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
-                RvImage("subscription-logo", Modifier.size(56.dp), contentScale = ContentScale.Fit)
-                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                    Eyebrow("Rave sync", color = Rv.RedText)
-                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs + RvSpace.xxs), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(RvIcons.of("lock.fill"), null, tint = Rv.TextMuted, modifier = Modifier.size(12.dp))
-                        Text("MEMBERS ONLY", style = RvType.monoS, color = Rv.TextMuted)
-                    }
-                }
-            }
+            // No column spacing: the section heads bring their own (about 32 above, 16 below).
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                Text("FIND YOUR\nTECHNO PARTNERS", style = RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
+                Row(
+                    Modifier.semantics(mergeDescendants = true) {},
+                    horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(RvIcons.of("lock.fill"), null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
+                    Text("Members only", style = RvType.label, color = Rv.TextMuted)
+                }
+                Text("Find Your Techno Partners", style = RvType.displayM, color = Rv.Text, modifier = Modifier.semantics { heading() })
                 Text(
-                    "Rave Sync pairs you with people on your frequency: the same genres, the same venues, the same nights out. " +
+                    "Partner pairs you with people on your frequency: the same genres, the same venues, the same nights out. " +
                         "It isn't sold on its own. You get in by being part of the scene.",
                     style = RvType.body, color = Rv.TextMuted,
                 )
             }
 
-            SectionHeader("How to unlock")
+            RvSectionHeader("How to unlock")
             UnlockOption(
                 number = "01",
                 title = "Order from the drop",
-                body = "Any RAVERS.IN order unlocks Rave Sync as soon as it's placed. Partner Key pieces carry the tag below.",
+                body = "Any RAVERS.IN order unlocks Partner as soon as it's placed. Pieces that unlock Partner carry the tag below.",
                 tag = { PartnerKeyTag() },
-            ) { RvButton("SHOP THE DROP", goToStore, leadingSymbol = "bag") }
+            ) { RvButton("Shop the drop", goToStore, leadingSymbol = "bag") }
+            Spacer(Modifier.height(RvSpace.l))
             UnlockOption(
                 number = "02",
                 title = "Book a party pass",
-                body = "A paid, confirmed pass unlocks Rave Sync while it's active, and puts you in that night's group chat.",
-            ) { RvButton("BOOK A PASS", goToParties, variant = RvButtonVariant.Secondary, leadingSymbol = "ticket") }
+                body = "A paid, confirmed pass unlocks Partner while it's active, and puts you in that night's group chat.",
+            ) { RvButton("Book a pass", goToParties, variant = RvButtonVariant.Secondary, leadingSymbol = "ticket") }
 
-            SectionHeader("What's inside")
-            RvCard(color = Rv.Glass) {
+            RvSectionHeader("What's inside")
+            RvCard(Modifier.fillMaxWidth()) {
                 PerkRow("waveform", "Taste-matched crew", "Paired on the music you live in, never on a photo grid.")
                 PerkDivider()
                 PerkRow("antenna", "See who's on the same floor", "Spot ravers heading to the parties you hold passes for.")
@@ -715,12 +818,14 @@ fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}) 
                 PerkDivider()
                 PerkRow("checkmark.seal.fill", "Members only", "Everyone here bought a drop or booked a pass. Ghost mode keeps you hidden whenever you want.")
             }
+            Spacer(Modifier.height(RvSpace.xl))
             Text(
-                "NO SUBSCRIPTION · MEMBERSHIP IS EARNED",
-                style = RvType.monoS, color = Rv.TextDim, textAlign = TextAlign.Center,
+                "No subscription · membership is earned",
+                style = RvType.caption, color = Rv.TextDim, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
+      }
     }
 }
 
@@ -732,12 +837,12 @@ private fun UnlockOption(
     tag: (@Composable () -> Unit)? = null,
     action: @Composable () -> Unit,
 ) {
-    RvCard(color = Rv.Glass) {
+    RvCard(Modifier.fillMaxWidth()) {
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Text(number, style = RvType.price, color = Rv.RedText)
+            Text(number, style = RvType.mono, color = Rv.TextMuted)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Text(title, style = RvType.titleM, color = Rv.Text)
-                Text(body, style = RvType.bodyS, color = Rv.TextMuted)
+                Text(title, style = RvType.title, color = Rv.Text)
+                Text(body, style = RvType.labelRegular, color = Rv.TextMuted)
                 tag?.invoke()
             }
         }
@@ -752,15 +857,15 @@ private fun PerkDivider() = RvDivider(Modifier.padding(vertical = RvSpace.m))
 @Composable
 private fun PerkRow(icon: String, title: String, subtitle: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        Box(Modifier.size(width = 28.dp, height = 22.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
             Icon(
                 if (icon == "antenna") Icons.Filled.SettingsInputAntenna else RvIcons.of(icon), null,
-                tint = Rv.Red, modifier = Modifier.size(18.dp),
+                tint = Rv.Text, modifier = Modifier.size(20.dp),
             )
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(title, style = RvType.titleS, color = Rv.Text)
-            Text(subtitle, style = RvType.bodyS, color = Rv.TextMuted)
+            Text(title, style = RvType.bodyStrong, color = Rv.Text)
+            Text(subtitle, style = RvType.labelRegular, color = Rv.TextMuted)
         }
     }
 }

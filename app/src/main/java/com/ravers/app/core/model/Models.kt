@@ -57,13 +57,30 @@ data class Event(
     val passes: List<Pass>,
     val startTimeText: String? = null,
     val endTimeText: String? = null,
+    /** The real end of the party, when the server gave one. */
+    val endsAt: Instant? = null,
     val lineup: List<LineupSlot> = emptyList(),
     val about: String? = null,
-    val aboutTitle: String = "THE ROOM",
+    val aboutTitle: String = "The room",
     val goingCount: Int? = null,
     val heldPass: HeldPass? = null,
     val chatPreview: ChatPreview? = null,
 )
+
+/**
+ * Where the party is, for one line: the venue, then the city unless the venue already names it
+ * (a party listed at venue "Mumbai" in city "Mumbai" reads "Mumbai", not "Mumbai, Mumbai").
+ */
+fun Event.place(separator: String = ", "): String {
+    val v = venue.trim()
+    val c = city.trim()
+    return when {
+        c.isEmpty() -> v
+        v.isEmpty() -> c
+        v.contains(c, ignoreCase = true) -> v
+        else -> "$v$separator$c"
+    }
+}
 
 @Serializable
 data class LineupSlot(

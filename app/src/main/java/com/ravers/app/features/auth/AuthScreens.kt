@@ -48,7 +48,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
@@ -61,13 +60,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ravers.app.app.LocalAuth
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvIcons
-import com.ravers.app.core.components.RvImage
+import com.ravers.app.core.components.RvEyebrow
+import com.ravers.app.core.components.RvWordmark
 import com.ravers.app.core.components.SignalBackground
+import com.ravers.app.core.components.RvTextField
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
@@ -77,16 +76,8 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import kotlinx.coroutines.delay
 
-/** The RAVERSIN wordmark (transparent PNG, cropped to the lettering). */
-@Composable
-internal fun Wordmark(modifier: Modifier = Modifier, width: androidx.compose.ui.unit.Dp = 200.dp) {
-    RvImage(
-        "subscription-logo",
-        modifier.width(width).height(width * 0.27f),
-        contentScale = ContentScale.Crop,
-        contentDescription = "RAVERS.IN",
-    )
-}
+/** Wordmark width on the sign-in and age gate screens: larger than the 112 sign-off size. */
+internal val AuthWordmarkWidth = 200.dp
 
 @Composable
 fun EmailLoginView() {
@@ -103,11 +94,11 @@ fun EmailLoginView() {
                 .systemBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = RvSpace.xl, vertical = RvSpace.xxl),
+                .padding(horizontal = RvSpace.gutter, vertical = RvSpace.xxl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
-                Wordmark(Modifier.padding(bottom = RvSpace.xxxl))
+                RvWordmark(Modifier.padding(bottom = RvSpace.xxxl), width = AuthWordmarkWidth)
                 AnimatedContent(
                     targetState = isCode,
                     transitionSpec = {
@@ -126,7 +117,7 @@ fun EmailLoginView() {
                 val uri = androidx.compose.ui.platform.LocalUriHandler.current
                 Text(
                     "You must be 18 or over. By continuing you agree to the RAVERS.IN Terms and Privacy Policy.",
-                    style = RvType.bodyS,
+                    style = RvType.caption,
                     color = Rv.TextDim,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
@@ -142,10 +133,14 @@ fun EmailLoginView() {
     }
 }
 
+/**
+ * Step heading (2b): an optional [eyebrow] (red dot, spaced capitals; pass natural case, blank for
+ * none), the [title] in Display XL Title case, then [subtitle] in Body Muted.
+ */
 @Composable
 internal fun StepHeader(eyebrow: String, title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        Eyebrow(eyebrow, color = Rv.Red)
+        if (eyebrow.isNotBlank()) RvEyebrow(eyebrow)
         Text(title, style = RvType.displayXL, color = Rv.Text, modifier = Modifier.semantics { heading() })
         Text(subtitle, style = RvType.body, color = Rv.TextMuted)
     }
@@ -161,8 +156,8 @@ internal fun ErrorText(message: String?) {
     ) {
         if (message != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.Top) {
-                Icon(RvIcons.of("exclamationmark.triangle.fill"), null, tint = Rv.Red, modifier = Modifier.padding(top = 2.dp).size(16.dp))
-                Text(message, style = RvType.bodyS, color = Rv.Red)
+                Icon(RvIcons.Warning, null, tint = Rv.RedText, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+                Text(message, style = RvType.label, color = Rv.RedText)
             }
         }
     }
@@ -171,7 +166,7 @@ internal fun ErrorText(message: String?) {
 @Composable
 private fun EmailStep(auth: AuthViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xl)) {
-        StepHeader("SIGN IN · 01/02", "WHAT'S YOUR\nEMAIL?", "We'll email you a six-digit code to sign in. No password needed.")
+        StepHeader("", "What’s Your\nEmail?", "We'll email you a six-digit code to sign in. No password needed.")
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             EmailField(
                 text = auth.emailAddress,
@@ -183,11 +178,16 @@ private fun EmailStep(auth: AuthViewModel) {
             ErrorText(auth.errorMessage)
         }
         RvButton(
-            title = "SEND CODE",
+            title = "Send code",
             onClick = { auth.login() },
             enabled = auth.isEmailValid,
             loading = auth.isLoading,
-            leadingSymbol = "envelope.fill",
+            loadingTitle = "Sending…",
+            disabledReason = when {
+                auth.isEmailValid || auth.isLoading -> null
+                auth.emailAddress.isBlank() -> "Enter your email to get a sign-in code"
+                else -> "Check your email address"
+            },
         )
     }
 }
@@ -205,12 +205,12 @@ private fun CodeStep(auth: AuthViewModel) {
     val seconds = auth.resendSecondsRemaining(nowMs)
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xl)) {
         StepHeader(
-            "SIGN IN · 02/02",
-            "CHECK YOUR\nEMAIL",
+            "",
+            "Check Your\nEmail",
             "Enter the six-digit code we sent to ${auth.pendingEmail ?: "your email"}.",
         )
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            Eyebrow("VERIFICATION CODE", color = Rv.TextMuted)
+            Text("Verification code", style = RvType.label, color = Rv.TextMuted)
             OTPTextField(
                 otp = auth.otp,
                 onChange = { auth.otp = it },
@@ -221,17 +221,19 @@ private fun CodeStep(auth: AuthViewModel) {
             ErrorText(auth.errorMessage)
         }
         RvButton(
-            title = "VERIFY & CONTINUE",
+            title = "Verify and continue",
             onClick = { auth.verifyCode() },
             enabled = auth.isCodeValid,
             loading = auth.isLoading,
+            loadingTitle = "Verifying…",
+            disabledReason = if (!auth.isCodeValid && !auth.isLoading) "Enter all six digits of the code" else null,
         )
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextAction(
                 if (seconds > 0) "Resend code in ${seconds}s" else "Resend code",
                 onClick = { auth.resendCode() },
                 enabled = seconds == 0 && !auth.isLoading,
-                color = if (seconds > 0) Rv.TextDim else Rv.Red,
+                color = if (seconds > 0) Rv.TextDim else Rv.Text,
             )
             Spacer(Modifier.weight(1f))
             TextAction("Change email", onClick = { auth.changeEmail() }, enabled = !auth.isLoading, color = Rv.TextMuted)
@@ -241,57 +243,22 @@ private fun CodeStep(auth: AuthViewModel) {
 
 @Composable
 private fun EmailField(text: String, enabled: Boolean, error: String?, onChange: (String) -> Unit, onGo: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val stroke by animateColorAsState(
-        when {
-            error != null -> Rv.Red
-            focused -> Rv.BorderStrong
-            else -> Rv.Border
-        },
-        RvMotion.tween(RvMotion.FAST),
-        label = "emailStroke",
+    // The message itself is shown (and announced) by [ErrorText] right under the field; here it only
+    // marks the field as invalid for TalkBack.
+    RvTextField(
+        value = text,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth().semantics { if (error != null) error(error) },
+        label = "Email address",
+        placeholder = "you@gmail.com",
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Email,
+            autoCorrectEnabled = false,
+            imeAction = ImeAction.Go,
+        ),
+        keyboardActions = KeyboardActions(onGo = { onGo() }),
     )
-    val shape = RvRadius.shapeS
-    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-        Eyebrow("EMAIL ADDRESS", color = Rv.TextMuted)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .clip(shape)
-                .background(Rv.Surface0.copy(alpha = 0.85f))
-                .border(1.dp, stroke, shape)
-                .padding(horizontal = RvSpace.l),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-        ) {
-            Icon(RvIcons.of("envelope"), null, tint = Rv.TextDim, modifier = Modifier.size(20.dp))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (text.isEmpty()) Text("you@gmail.com", color = Rv.TextDim, style = RvType.titleM.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal))
-                BasicTextField(
-                    value = text,
-                    onValueChange = onChange,
-                    enabled = enabled,
-                    singleLine = true,
-                    textStyle = RvType.titleM.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, color = Rv.Text),
-                    cursorBrush = SolidColor(Rv.Red),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Go,
-                    ),
-                    keyboardActions = KeyboardActions(onGo = { onGo() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { focused = it.isFocused }
-                        .semantics {
-                            contentDescription = "Email address"
-                            if (error != null) error(error)
-                        },
-                )
-            }
-        }
-    }
 }
 
 /**
@@ -353,27 +320,27 @@ fun OTPTextField(
 private fun OtpCell(digit: Char?, active: Boolean, isError: Boolean, modifier: Modifier) {
     val stroke by animateColorAsState(
         when {
-            isError -> Rv.Red
-            active -> Rv.Red
+            isError -> Rv.RedText
+            active -> Rv.Text
             digit != null -> Rv.BorderStrong
             else -> Rv.Border
         },
         RvMotion.tween(RvMotion.FAST),
         label = "otpStroke",
     )
-    val shape = RvRadius.shapeS
+    val shape = RvRadius.shapeControl
     Box(
         modifier
             .heightIn(min = 64.dp)
             .clip(shape)
-            .background(if (digit != null) Rv.Surface else Rv.Surface0.copy(alpha = 0.85f))
-            .border(if (active) 1.5.dp else 1.dp, stroke, shape),
+            .background(Rv.Surface1)
+            .border(if (active || isError) 2.dp else 1.dp, stroke, shape),
         contentAlignment = Alignment.Center,
     ) {
         if (digit != null) {
-            Text(digit.toString(), style = RvType.mono.copy(fontSize = 28.sp, lineHeight = 32.sp), color = Rv.Text, textAlign = TextAlign.Center)
+            Text(digit.toString(), style = RvType.readoutL, color = Rv.Text, textAlign = TextAlign.Center)
         } else if (active) {
-            Box(Modifier.size(width = 14.dp, height = 2.dp).background(Rv.Red))
+            Box(Modifier.size(width = 14.dp, height = 2.dp).background(Rv.Text))
         }
     }
 }
@@ -388,7 +355,7 @@ fun LoadingScreen() {
         showLoader = true
     }
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.Center) {
-        if (showLoader) com.ravers.app.core.components.RvLoader(color = Rv.Red, height = 32.dp)
+        if (showLoader) com.ravers.app.core.components.RvLoader(color = Rv.Text, height = 32.dp)
     }
 }
 

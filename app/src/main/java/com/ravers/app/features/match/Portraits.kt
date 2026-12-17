@@ -7,9 +7,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
@@ -19,7 +16,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ravers.app.core.components.RvImage
 import com.ravers.app.core.model.RaverProfile
 import com.ravers.app.core.theme.Rv
@@ -40,53 +36,40 @@ fun RaverPortrait(raver: RaverProfile, modifier: Modifier = Modifier) {
 }
 
 /**
- * Fallback portrait: initials in Syne on a deep-red gradient with film grain and faint
- * scanlines, the same industrial texture as the signal background. Static, so it is safe
- * everywhere (lists, the swipe deck, the match moment).
+ * Fallback portrait (2a, kept in 2b): initials in the display face on a flat Surface 2 matte with a faint
+ * grain, no red wash. The initials snap to the nearest type size for the tile. Static, so it is
+ * safe everywhere (lists, the swipe deck, the match moment).
  */
 @Composable
 fun MonogramPortrait(name: String, modifier: Modifier = Modifier) {
     BoxWithConstraints(
         modifier.drawWithCache {
-            val base = Brush.linearGradient(
-                listOf(Rv.RedDeep, Rv.Surface0, Rv.Background),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
-            )
-            val bloom = Brush.radialGradient(
-                listOf(Rv.Red.copy(alpha = 0.45f), Color.Transparent),
-                center = Offset(size.width * 0.2f, size.height * 0.15f),
-                radius = maxOf(size.width, size.height) * 0.75f,
-            )
             val grain = ShaderBrush(ImageShader(GrainTile, TileMode.Repeated, TileMode.Repeated))
-            val lineGap = 3.dp.toPx()
-            val lineColor = Color.Black.copy(alpha = 0.14f)
             onDrawBehind {
-                drawRect(base)
-                drawRect(bloom)
-                drawRect(grain, alpha = 0.55f)
-                if (size.width > 120.dp.toPx()) {
-                    var y = 0f
-                    while (y < size.height) {
-                        drawLine(lineColor, Offset(0f, y), Offset(size.width, y), 1f)
-                        y += lineGap
-                    }
-                }
+                drawRect(Rv.Surface)
+                drawRect(grain, alpha = 0.25f)
             }
         },
         contentAlignment = Alignment.Center,
     ) {
-        // Display type scaled to the tile: the hero card gets a poster-sized monogram.
-        val size = (minOf(maxWidth, maxHeight).value * 0.36f).coerceIn(18f, 120f)
+        val side = minOf(maxWidth, maxHeight)
+        val style = when {
+            side >= 160.dp -> RvType.displayXL
+            side >= 110.dp -> RvType.displayL
+            side >= 72.dp -> RvType.displayM
+            side >= 44.dp -> RvType.title
+            else -> RvType.labelStrong
+        }
         Text(
             initials(name),
-            style = RvType.displayXL.copy(fontSize = size.sp, lineHeight = size.sp),
-            color = Rv.Text,
+            style = style,
+            color = Rv.TextMuted,
             textAlign = TextAlign.Center,
             maxLines = 1,
         )
     }
 }
+
 
 internal fun initials(name: String): String {
     val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }

@@ -13,23 +13,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MicExternalOn
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.MicExternalOn
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -37,26 +37,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.ravers.app.services.DjApplicationService
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ravers.app.BuildConfig
 import com.ravers.app.app.AppTab
 import com.ravers.app.app.LocalAppNavigator
@@ -67,23 +65,34 @@ import com.ravers.app.app.LocalProfile
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.app.Route
-import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.LocalTabBarInset
 import com.ravers.app.core.components.QrImage
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvBottomSheet
 import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
 import com.ravers.app.core.components.RvErrorState
+import com.ravers.app.core.components.RvEyebrow
+import com.ravers.app.core.components.RvFeatureRow
+import com.ravers.app.core.components.RvHeaderIconButton
+import com.ravers.app.core.components.RvIconTile
 import com.ravers.app.core.components.RvIcons
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.RvListRow
+import com.ravers.app.core.components.RvMembershipCard
+import com.ravers.app.core.components.RvMenuCard
+import com.ravers.app.core.components.RvRootTopBar
+import com.ravers.app.core.components.RvSectionHeader
+import com.ravers.app.core.components.RvSpinner
+import com.ravers.app.core.components.ScanBoost
 import com.ravers.app.core.components.Skeleton
-import com.ravers.app.core.components.TabHeader
+import com.ravers.app.core.components.SkeletonLine
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
+import com.ravers.app.core.components.rvEntrance
 import com.ravers.app.core.model.Ticket
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
@@ -96,6 +105,8 @@ import com.ravers.app.features.organizer.organizerMenuVisible
 import com.ravers.app.features.party.scheduledDate
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wallet.walletVisible
+import com.ravers.app.services.DjApplicationService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
 
@@ -128,16 +139,26 @@ fun ProfileView() {
     val parties = vault.tickets.filter { it.grantsEventChat }.map { it.event.id }.distinct().size
     val crew = matches.crewCount
 
-    // statusBarsPadding here consumes the inset (as on Parties), so scrolled content stops below the
-    // status bar and TabHeader's own status bar padding resolves to zero.
+    // The sections rise in once, staggered, when the profile first shows (direction 3). The window
+    // restarts when the profile lands, so a slow first load still gets its entrance; after it, rows
+    // scrolled back into view or a return to the tab show at once.
+    var entranceDone by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(profile != null) {
+        delay(ENTRANCE_WINDOW_MS)
+        entranceDone = true
+    }
+    val play = !entranceDone
+
+    // statusBarsPadding here consumes the inset (as on Party), so scrolled content stops below the
+    // status bar and the top bar's own status bar padding resolves to zero.
     Box(Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 560.dp).fillMaxSize(),
-            contentPadding = PaddingValues(bottom = RvSpace.xxxl),
+            contentPadding = PaddingValues(bottom = RvSpace.xxxl + LocalTabBarInset.current),
         ) {
             item(key = "header") {
-                TabHeader("Profile") {
-                    CircleIconButton("gearshape", Modifier.offset(x = RvSpace.xs), contentDescription = "Accounts and settings") { nav.push(Route.AccountSettings) }
+                RvRootTopBar("Profile") {
+                    RvHeaderIconButton(RvIcons.Settings, "Accounts and settings", onClick = { nav.push(Route.AccountSettings) })
                 }
             }
             when {
@@ -150,89 +171,107 @@ fun ProfileView() {
                         RvBanner(
                             "Couldn't refresh your profile. Showing what was last synced.",
                             Modifier.padding(horizontal = RvSpace.gutter, vertical = RvSpace.s),
-                            actionTitle = "RETRY",
+                            actionTitle = "Retry",
                             onAction = { scope.launch { model.load(forceRefresh = true) } },
                         )
                     }
+                    // "0 / 0 / 0" reads as a placeholder, so a fresh member gets no stats row.
+                    val stats = profileStats(parties, vault.count, crew)
                     item(key = "identity") {
-                        IdentityHeader(
+                        IdentityCard(
+                            modifier = Modifier.rvEntrance(0, play = play),
                             name = profile.displayName,
                             handle = profile.handle,
                             city = profile.city,
                             memberSince = profile.memberSince,
                             photo = profile.primaryPhoto,
+                            genres = profile.genres,
+                            stats = stats,
                             onEdit = { nav.push(Route.EditProfile) },
                         )
                     }
-                    item(key = "stats") {
-                        if (parties == 0 && vault.count == 0 && crew == 0) {
-                            // With passes already booked, "No parties yet" would contradict Upcoming below.
-                            if (upcoming.isEmpty()) NoPartiesLine { appNav.selectTab(AppTab.Party) }
-                        } else {
-                            StatReadouts(parties = parties, pieces = vault.count, crew = crew)
-                        }
+                    if (stats == null && upcoming.isEmpty()) item(key = "no-parties") {
+                        // With passes already booked, "No parties yet" would contradict Upcoming below.
+                        NoPartiesLine(Modifier.rvEntrance(1, play = play)) { appNav.selectTab(AppTab.Party) }
                     }
-                    val email = profile.email.trim()
-                    val phone = profile.phone.trim()
-                    if (email.isEmpty() || phone.isEmpty()) item(key = "contact") {
-                        ContactPrompt(email, phone) { nav.push(Route.EditProfile) }
+                    val missing = contactPromptTitle(profile.email, profile.phone)
+                    if (missing != null) item(key = "contact") {
+                        ContactPrompt(
+                            missing,
+                            Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.m).rvEntrance(1, play = play),
+                        ) { nav.push(Route.EditProfile) }
                     }
+                }
+            }
+            // Make the night: what you can create on RAVERS.IN, right under who you are and above Upcoming.
+            // The icons carry the only red besides an unfinished-profile eyebrow; no red button on this tab.
+            item(key = "make") {
+                Column(
+                    Modifier.padding(horizontal = RvSpace.gutter),
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.m),
+                ) {
+                    RvSectionHeader(
+                        "Make the night",
+                        Modifier.rvEntrance(2, play = play),
+                        subtitle = "Throw your own party or play at ours.",
+                        bottom = RvSpace.xs,
+                    )
+                    HostRaveRow(
+                        isHosting = profile?.isHostingRave == true,
+                        enabled = profile != null,
+                        modifier = Modifier.rvEntrance(3, play = play),
+                    ) { nav.push(Route.HostRave) }
+                    DjApplyRow(enabled = profile != null, modifier = Modifier.rvEntrance(4, play = play)) { nav.push(Route.DjApply) }
                 }
             }
             if (upcoming.isNotEmpty()) {
                 item(key = "upcoming-title") {
-                    SectionHeader(
+                    RvSectionHeader(
                         "Upcoming",
-                        Modifier.padding(start = RvSpace.gutter, end = RvSpace.gutter - RvSpace.xs, top = RvSpace.xl, bottom = RvSpace.s),
-                        action = "All passes",
+                        Modifier.padding(horizontal = RvSpace.gutter).rvEntrance(5, play = play),
+                        actionLabel = "All passes",
                         onAction = { appNav.showVault(VaultTab.Passes) },
                     )
                 }
                 items(upcoming, key = { "ticket-${it.id}" }) { ticket ->
-                    UpcomingRow(ticket, Modifier.padding(horizontal = RvSpace.gutter, vertical = RvSpace.xs)) { openTicketID = ticket.id }
+                    UpcomingRow(
+                        ticket,
+                        Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.m).rvEntrance(6, play = play),
+                    ) { openTicketID = ticket.id }
                 }
             }
-            item(key = "host") {
-                HostRaveCard(
-                    isHosting = profile?.isHostingRave == true,
-                    enabled = profile != null,
-                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l),
-                ) { nav.push(Route.HostRave) }
-            }
-            item(key = "dj-apply") {
-                DjApplyCard(
-                    enabled = profile != null,
-                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l),
-                ) { nav.push(Route.DjApply) }
+            // The lower group: organizer tools for party admins. Passes live in Upcoming ("All passes") and the Vault tab.
+            if (showOrganizer) {
+                item(key = "features") {
+                    Column(
+                        Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.xl).rvEntrance(6, play = play),
+                        verticalArrangement = Arrangement.spacedBy(RvSpace.m),
+                    ) {
+                        RvFeatureRow(Icons.Outlined.Badge, "Organizer tools", "Take payments and see your team's totals", onClick = { nav.push(Route.Organizer) })
+                    }
+                }
             }
             item(key = "settings") {
-                SettingsCard(model, Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l))
-            }
-            item(key = "menu") {
-                MenuCard(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l)) {
-                    MenuRow("ticket", "Your Passes", "Event tickets and entry QR codes") { appNav.showVault(VaultTab.Passes) }
-                    MenuDivider()
-                    if (showOrganizer) {
-                        MenuRow("qrcode", "Organizer", "Take payments and see your team's totals", icon = Icons.Outlined.Badge) {
-                            nav.push(Route.Organizer)
-                        }
-                        MenuDivider()
-                    }
-                    MenuRow("questionmark.circle", "Help & Support", "FAQs and how to reach us") { nav.push(Route.HelpSupport) }
-                    MenuDivider()
-                    MenuRow("gearshape", "Accounts & Settings", "Payments, your data and account") { nav.push(Route.AccountSettings) }
+                Column(Modifier.padding(horizontal = RvSpace.gutter).rvEntrance(6, play = play)) {
+                    RvSectionHeader("Settings")
+                    SettingsCard(model)
                 }
             }
-            item(key = "signout") {
-                RvButton(
-                    "SIGN OUT",
-                    onClick = { confirmSignOut = true },
-                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.xl),
-                    variant = RvButtonVariant.Destructive,
-                    loading = auth.isLoading,
-                    leadingSymbol = "rectangle.portrait.and.arrow.right",
-                    height = 52.dp,
-                )
+            item(key = "menu") {
+                RvMenuCard(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.m).rvEntrance(6, play = play)) {
+                    MenuRow("questionmark.circle", "Help & support", "FAQs and how to reach us") { nav.push(Route.HelpSupport) }
+                    MenuDivider()
+                    RvListRow(
+                        title = if (auth.isLoading) "Signing out…" else "Sign out",
+                        symbol = "rectangle.portrait.and.arrow.right",
+                        showChevron = false,
+                        enabled = !auth.isLoading,
+                        onClick = { confirmSignOut = true },
+                        trailing = if (auth.isLoading) {
+                            { RvSpinner() }
+                        } else null,
+                    )
+                }
             }
         }
     }
@@ -241,7 +280,7 @@ fun ProfileView() {
         RvConfirmDialog(
             title = "Sign out?",
             message = "You'll need a new code from your email to sign back in. Your passes and profile stay saved to your account.",
-            confirmTitle = "SIGN OUT",
+            confirmTitle = "Sign out",
             // The dialog stays up with its loader until the session ends and this screen goes away.
             onConfirm = { auth.signOut() },
             onDismiss = { if (!auth.isLoading) confirmSignOut = false },
@@ -251,186 +290,226 @@ fun ProfileView() {
     RvAlert("Settings not saved", model.errorMessage) { model.errorMessage = null }
     val openTicket = openTicketID?.let { id -> vault.tickets.firstOrNull { it.id == id } }
     if (openTicket != null) {
-        RvBottomSheet(onDismiss = { openTicketID = null }) { TicketQRSheet(openTicket) }
+        RvBottomSheet(onDismiss = { openTicketID = null }, title = "Entry pass") { TicketQRSheet(openTicket) }
     }
 }
 
+/** How long after the profile shows its sections may still rise in; later rows show at once. */
+private const val ENTRANCE_WINDOW_MS = 1_500L
+
+/** Skeleton in the shape of the membership card and the Edit profile pill. */
 @Composable
 private fun HeaderSkeleton() {
-    Column(Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.l), verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
-            Skeleton(Modifier.size(88.dp), CircleShape)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Skeleton(Modifier.fillMaxWidth(0.8f).height(26.dp))
-                Skeleton(Modifier.fillMaxWidth(0.5f).height(14.dp))
-                Skeleton(Modifier.fillMaxWidth(0.4f).height(14.dp))
-            }
-        }
-        Skeleton(Modifier.fillMaxWidth().height(84.dp), RvRadius.shapeM)
-    }
-}
-
-@Composable
-private fun IdentityHeader(name: String, handle: String, city: String, memberSince: String, photo: ByteArray?, onEdit: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter).padding(top = RvSpace.m, bottom = RvSpace.l),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
-            ProfileAvatar(name, photo, Modifier.semantics { contentDescription = if (photo != null) "Profile photo" else "Profile monogram" })
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                val cleanHandle = handle.trim().trimStart('@')
-                val hasName = name.isNotBlank()
-                // No name yet: the @handle takes the headline; never a "not set" placeholder.
-                val headline = when {
-                    hasName -> name
-                    cleanHandle.isNotEmpty() -> "@$cleanHandle"
-                    else -> "Raver"
-                }
-                // A handle is an identifier, not a name: mono, original case, never broken across lines.
-                Text(
-                    if (hasName) headline.uppercase() else headline,
-                    style = if (hasName) RvType.displayM else RvType.readoutM,
-                    color = Rv.Text,
-                    maxLines = if (hasName) 2 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
-                if (hasName && cleanHandle.isNotEmpty()) {
-                    Text("@$cleanHandle", style = RvType.mono, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (!hasName) {
-                    TextAction("Add your name", onEdit, Modifier.offset(x = -RvSpace.xs))
-                }
-                // Only when there is a city, so an empty row doesn't add a gap.
-                if (city.isNotBlank()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(RvIcons.of("mappin"), null, tint = Rv.Red, modifier = Modifier.size(14.dp))
-                        Text(city, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                Eyebrow("MEMBER SINCE ${memberSince.uppercase()}", color = Rv.TextDim)
-            }
-        }
-        RvButton("EDIT PROFILE", onClick = onEdit, variant = RvButtonVariant.Secondary, leadingSymbol = "pencil", height = 48.dp)
-    }
-}
-
-@Composable
-private fun StatReadouts(parties: Int, pieces: Int, crew: Int) {
-    RvCard(
-        Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter),
-        contentPadding = PaddingValues(vertical = RvSpace.l),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Readout(parties, "PARTIES", Modifier.weight(1f))
-            Box(Modifier.width(1.dp).height(40.dp).background(Rv.Hairline))
-            Readout(pieces, "PIECES", Modifier.weight(1f))
-            Box(Modifier.width(1.dp).height(40.dp).background(Rv.Hairline))
-            Readout(crew, "CREW", Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun Readout(value: Int, label: String, modifier: Modifier) {
-    Column(
-        modifier.semantics(mergeDescendants = true) { contentDescription = "$value ${spokenUnit(value, label)}" },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
-    ) {
-        Text(value.toString(), style = RvType.readoutL, color = Rv.Text)
-        Eyebrow(label, color = Rv.TextDim)
-    }
-}
-
-/** Replaces the stats card while every count is zero: "00 / 00 / 00" reads as a placeholder. */
-@Composable
-private fun NoPartiesLine(onFindOne: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = RvSpace.gutter)
-            .heightIn(min = RvSpace.touch)
-            .pressable(onClickLabel = "Open Party", pressedScale = 0.985f, onClick = onFindOne)
-            .semantics(mergeDescendants = true) {},
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("No parties yet · ", style = RvType.bodyS, color = Rv.TextMuted)
-        Text("Find one →", style = RvType.label, color = Rv.RedText)
-    }
-}
-
-@Composable
-private fun ContactPrompt(email: String, phone: String, onClick: () -> Unit) {
-    val missing = when {
-        email.isEmpty() && phone.isEmpty() -> "Add your email and phone"
-        email.isEmpty() -> "Add your email address"
-        else -> "Add your phone number"
-    }
-    Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = RvSpace.gutter, vertical = RvSpace.s)
-            .clip(RvRadius.shapeS)
-            .background(Rv.RedTint)
-            .border(1.dp, Rv.Red.copy(alpha = 0.35f), RvRadius.shapeS)
-            .pressable(pressedScale = 0.985f, onClick = onClick)
-            .heightIn(min = 56.dp)
-            .padding(horizontal = RvSpace.l, vertical = RvSpace.m),
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-        verticalAlignment = Alignment.CenterVertically,
+            .semantics { contentDescription = "Loading your profile" },
+        verticalArrangement = Arrangement.spacedBy(RvSpace.m),
     ) {
-        Icon(RvIcons.of("envelope.fill"), null, tint = Rv.Red, modifier = Modifier.size(20.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(missing, style = RvType.titleS, color = Rv.Text)
-            Text("We send pass confirmations and receipts here.", style = RvType.bodyS, color = Rv.TextMuted)
+        Column(
+            Modifier.fillMaxWidth().clip(RvRadius.shapeCard).background(Rv.Surface1).border(1.dp, Rv.Hairline10, RvRadius.shapeCard).padding(RvSpace.cardInner),
+            verticalArrangement = Arrangement.spacedBy(RvSpace.m),
+        ) {
+            SkeletonLine(Modifier.width(96.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Skeleton(Modifier.size(56.dp), androidx.compose.foundation.shape.CircleShape)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                    SkeletonLine(Modifier.fillMaxWidth(0.8f), height = 28.dp)
+                    SkeletonLine(Modifier.fillMaxWidth(0.55f))
+                }
+            }
+            SkeletonLine(Modifier.fillMaxWidth(0.6f))
         }
-        Icon(RvIcons.of("chevron.right"), null, tint = Rv.TextDim, modifier = Modifier.size(18.dp))
+        Skeleton(Modifier.fillMaxWidth().height(40.dp), RvRadius.shapePill)
+    }
+}
+
+/**
+ * The membership card leads the tab (filled, the one filled card here): wordmark, @handle in mono,
+ * avatar, Display M name as typed, city · member since, genres. Then the [stats] row (when any count
+ * is above zero) and the Edit profile pill.
+ */
+@Composable
+internal fun IdentityCard(
+    name: String,
+    handle: String,
+    city: String,
+    memberSince: String,
+    photo: ByteArray?,
+    genres: List<String>,
+    stats: List<ProfileStat>?,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cleanHandle = handle.trim().trimStart('@')
+    val hasName = name.isNotBlank()
+    // No name yet: the @handle carries the identity; never a "not set" placeholder.
+    val headline = if (hasName) name else "Raver"
+    val initials = monogram(if (hasName) name else cleanHandle).ifEmpty { "R" }
+    val subtitle = listOfNotNull(
+        city.trim().takeIf { it.isNotEmpty() },
+        // ProfileService gives "New member" when there is no join date; never "member since New member".
+        memberSince.trim().takeIf { it.isNotEmpty() }?.let { if (it == "New member") "new member" else "member since $it" },
+    ).joinToString(" · ").ifEmpty { null }
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter).padding(top = RvSpace.s, bottom = RvSpace.s),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.m),
+    ) {
+        RvMembershipCard(
+            name = headline,
+            initials = initials,
+            memberNumber = cleanHandle.takeIf { it.isNotEmpty() }?.let { "@$it" },
+            subtitle = subtitle,
+            genres = genres.take(6),
+            avatar = if (photo != null) {
+                { ProfileAvatar(name, photo, Modifier.semantics { contentDescription = "Profile photo" }, size = 56.dp) }
+            } else null,
+        )
+        stats?.let { ProfileStatsRow(it) }
+        if (!hasName) TextAction("Add your name", onEdit)
+        RvButton(
+            "Edit profile",
+            onClick = onEdit,
+            variant = RvButtonVariant.Outline,
+            size = RvButtonSize.Small,
+            leadingSymbol = "pencil",
+            fillWidth = false,
+        )
+    }
+}
+
+/** Shown instead of a stats line while every count is zero. */
+@Composable
+private fun NoPartiesLine(modifier: Modifier = Modifier, onFindOne: () -> Unit) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter).heightIn(min = RvSpace.touch),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
+    ) {
+        Text("No parties yet", style = RvType.label, color = Rv.TextMuted)
+        TextAction("Find one", onFindOne, trailingSymbol = "rv.chevron.right", contentDescription = "Find a party")
+    }
+}
+
+/** One count under the membership card: the [value] big, the [label] ("parties") small. */
+internal data class ProfileStat(val value: Int, val label: String)
+
+/** Parties, items and crew for the stats row, or null while every count is zero. */
+internal fun profileStats(parties: Int, items: Int, crew: Int): List<ProfileStat>? {
+    if (parties == 0 && items == 0 && crew == 0) return null
+    return listOf(
+        ProfileStat(parties, if (parties == 1) "party" else "parties"),
+        ProfileStat(items, if (items == 1) "item" else "items"),
+        ProfileStat(crew, "crew"),
+    )
+}
+
+/** What the contact prompt asks for, or null when email and phone are both set. */
+internal fun contactPromptTitle(email: String, phone: String): String? {
+    val noEmail = email.isBlank()
+    val noPhone = phone.isBlank()
+    return when {
+        noEmail && noPhone -> "Add your email and phone"
+        noEmail -> "Add your email address"
+        noPhone -> "Add your phone number"
+        else -> null
+    }
+}
+
+/** Eyebrow on the contact prompt. */
+internal const val CONTACT_PROMPT_EYEBROW = "Finish your profile"
+internal const val CONTACT_PROMPT_BODY = "We send pass confirmations and receipts here."
+
+/**
+ * Stats row: three equal cells on the page (no card, so the tab gains no box), each a Display M
+ * number with tabular figures over a Label Muted word, so the value reads before its label. Each
+ * cell is one TalkBack stop ("3 parties").
+ */
+@Composable
+internal fun ProfileStatsRow(stats: List<ProfileStat>, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().padding(vertical = RvSpace.s)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            stats.forEach { stat ->
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clearAndSetSemantics { contentDescription = "${stat.value} ${stat.label}" },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.xxs),
+                ) {
+                    Text("${stat.value}", style = RvType.readoutL, color = Rv.Text, maxLines = 1)
+                    Text(stat.label, style = RvType.label, color = Rv.TextMuted, textAlign = TextAlign.Center)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Contact prompt (2b): an outlined card with an eyebrow, the missing detail as a Title headline
+ * and a Label Muted reason, plus a chevron. The whole card opens Edit profile.
+ */
+@Composable
+internal fun ContactPrompt(missing: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    RvCard(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            Column(Modifier.weight(1f)) {
+                RvEyebrow(CONTACT_PROMPT_EYEBROW)
+                Spacer(Modifier.height(RvSpace.m))
+                Text(missing, style = RvType.title, color = Rv.Text)
+                Spacer(Modifier.height(RvSpace.xs))
+                Text(CONTACT_PROMPT_BODY, style = RvType.label, color = Rv.TextMuted)
+            }
+            Icon(RvIcons.ChevronRight, null, tint = Rv.TextDim, modifier = Modifier.size(20.dp))
+        }
     }
 }
 
 @Composable
 private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) {
+    val date = ticket.event.scheduledDate
+    // Outlined 2b card: Base fill, Hairline 12 ring, radius 24.
+    val shape = RvRadius.shapeCard
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RvRadius.shapeM)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, RvRadius.shapeM)
-            .pressable(onClickLabel = "Show entry QR", pressedScale = 0.985f, onClick = onOpen)
-            .padding(RvSpace.m),
+            .pressable(onClickLabel = "Show pass", pressedScale = 0.98f, focusShape = shape, onClick = onOpen)
+            .clip(shape)
+            .background(Rv.Background)
+            .border(1.dp, Rv.Hairline12, shape)
+            .padding(horizontal = RvSpace.l, vertical = RvSpace.m),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
-            Modifier.width(56.dp).clip(RvRadius.shapeS).background(Rv.Surface0).border(1.dp, Rv.Border, RvRadius.shapeS)
-                .padding(vertical = RvSpace.s),
+            Modifier.width(56.dp).clip(RvRadius.shapeThumb).background(Rv.Surface).padding(vertical = RvSpace.s),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(Fmt.pattern(ticket.event.scheduledDate, "d"), style = RvType.readoutM, color = Rv.Text)
-            Text(Fmt.pattern(ticket.event.scheduledDate, "MMM").uppercase(), style = RvType.monoS, color = Rv.RedText)
+            Text(Fmt.pattern(date, "d"), style = RvType.readoutM, color = Rv.Text)
+            Text(Fmt.pattern(date, "MMM"), style = RvType.caption, color = Rv.TextMuted)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(ticket.event.name, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(ticket.event.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${Fmt.pattern(ticket.event.scheduledDate, "EEE · HH:mm").uppercase()} · ${ticket.tier.name.uppercase()}" +
-                    if (ticket.quantity > 1) " ×${ticket.quantity}" else "",
-                style = RvType.monoS,
+                "${Fmt.partyDate(date)} · ${ticket.tier.name}" + if (ticket.quantity > 1) " · admits ${ticket.quantity}" else "",
+                style = RvType.label,
                 color = Rv.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(ticket.event.venue, style = RvType.bodyS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(ticket.event.venue, style = RvType.caption, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.size(RvSpace.touch), contentAlignment = Alignment.Center) {
-            Icon(RvIcons.of("qrcode"), null, tint = Rv.Text, modifier = Modifier.size(24.dp))
+            Icon(RvIcons.Qr, null, tint = Rv.Text, modifier = Modifier.size(24.dp))
         }
     }
 }
 
 @Composable
 private fun TicketQRSheet(ticket: Ticket) {
+    // Full brightness and screen kept on while the entry QR is up.
+    ScanBoost()
     val code = ticket.code ?: ticket.id
     Column(
         Modifier.fillMaxWidth().padding(bottom = RvSpace.xl),
@@ -438,110 +517,78 @@ private fun TicketQRSheet(ticket: Ticket) {
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            Eyebrow("ENTRY PASS", color = Rv.RedText)
             Text(
-                ticket.event.name.uppercase(),
-                style = RvType.displayS,
+                ticket.event.name,
+                style = RvType.displayM,
                 color = Rv.Text,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
+            Text(Fmt.partyDate(ticket.event.scheduledDate), style = RvType.label, color = Rv.TextMuted)
             Text(
-                "${Fmt.dateBadge(ticket.event.scheduledDate)} · ${Fmt.time(ticket.event.scheduledDate)}",
-                style = RvType.mono,
-                color = Rv.TextMuted,
-            )
-            Text(
-                ticket.tier.name.uppercase() + if (ticket.quantity > 1) " · ADMITS ${ticket.quantity}" else "",
-                style = RvType.monoS,
+                ticket.tier.name + if (ticket.quantity > 1) " · admits ${ticket.quantity}" else "",
+                style = RvType.labelStrong,
                 color = Rv.Text,
             )
         }
         QrImage(code, size = 220.dp, contentDescription = "Entry QR code for ${ticket.event.name}")
-        Text(code, style = RvType.mono.copy(letterSpacing = 2.sp), color = Rv.Text, textAlign = TextAlign.Center)
-        Text("Show this at the door to be scanned.", style = RvType.bodyS, color = Rv.TextMuted)
+        Text(code, style = RvType.code, color = Rv.Text, textAlign = TextAlign.Center)
+        Text("Show this at the door to be scanned.", style = RvType.label, color = Rv.TextMuted)
         Box(Modifier.navigationBarsPadding())
     }
 }
 
+/**
+ * "Host a rave" feature row (Make the night). Tagged Live while the rave shows in Party; static until
+ * the profile loads.
+ */
 @Composable
-private fun HostRaveCard(isHosting: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val shape = RvRadius.shapeM
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Brush.horizontalGradient(listOf(Rv.Surface, Rv.RedTint)))
-            .border(1.dp, Rv.Red.copy(alpha = 0.32f), shape)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .pressable(enabled = enabled, pressedScale = 0.985f, onClick = onClick)
-            .padding(RvSpace.l),
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(56.dp).clip(RvRadius.shapeS).background(Rv.RedTint), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.MicExternalOn, null, tint = Rv.Red, modifier = Modifier.size(26.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            if (isHosting) {
-                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(Rv.Red))
-                    Eyebrow("LIVE IN PARTY", color = Rv.RedText)
-                }
-            }
-            Text("HOST A RAVE", style = RvType.displayS, color = Rv.Text)
-            Text(
-                if (isHosting) "Edit or unpublish your rave." else "Share a party with the RAVERS.IN community.",
-                style = RvType.bodyS,
-                color = Rv.TextMuted,
-            )
-        }
-        Icon(RvIcons.of("chevron.right"), null, tint = Rv.TextDim, modifier = Modifier.size(18.dp))
-    }
+internal fun HostRaveRow(isHosting: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    RvFeatureRow(
+        icon = Icons.Outlined.MicExternalOn,
+        title = "Host a rave",
+        body = when {
+            !enabled -> "Available once your profile has loaded"
+            isHosting -> "Showing in Party. Edit or unpublish your rave."
+            else -> "Throw your own night. Publish it and ravers find it in the Party tab."
+        },
+        onClick = if (enabled) onClick else null,
+        modifier = modifier.loadingDim(enabled),
+        tag = if (enabled && isHosting) "Live" else null,
+    )
 }
+
+/** Reads as disabled, not static, while the profile loads. */
+private fun Modifier.loadingDim(enabled: Boolean): Modifier =
+    if (enabled) this else this.alpha(0.5f).semantics { disabled() }
 
 /** "Apply as a DJ": showcase on RAVERS.IN and get considered for sets. Shows the application's status once sent. */
 @Composable
-private fun DjApplyCard(enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun DjApplyRow(enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     LaunchedEffect(Unit) { runCatching { DjApplicationService.mine() } }
-    val app = DjApplicationService.current
-    val shape = RvRadius.shapeM
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            // Same treatment as Host a rave, so the two creator cards read as a pair.
-            .background(Brush.horizontalGradient(listOf(Rv.Surface, Rv.RedTint)))
-            .border(1.dp, Rv.Red.copy(alpha = 0.32f), shape)
-            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
-            .pressable(enabled = enabled, pressedScale = 0.985f, onClick = onClick)
-            .padding(RvSpace.l),
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(56.dp).clip(RvRadius.shapeS).background(Rv.RedTint), contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Headphones, null, tint = Rv.Red, modifier = Modifier.size(26.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            if (app != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (app.status == "declined") Rv.TextDim else Rv.Red))
-                    Eyebrow(app.status.uppercase(), color = Rv.RedText)
-                }
-            }
-            Text(if (app == null) "APPLY AS A DJ" else "YOUR DJ APPLICATION", style = RvType.displayS, color = Rv.Text)
-            Text(
-                app?.let { djStatusLine(it.status) } ?: "Showcase your sound on RAVERS.IN and get booked for parties.",
-                style = RvType.bodyS,
-                color = Rv.TextMuted,
-            )
-        }
-        Icon(RvIcons.of("chevron.right"), null, tint = Rv.TextDim, modifier = Modifier.size(18.dp))
-    }
+    DjApplyFeatureRow(DjApplicationService.current?.status, enabled, modifier, onClick)
+}
+
+/** The DJ feature row for an application [status] ("pending", "approved"), or null before applying. */
+@Composable
+internal fun DjApplyFeatureRow(status: String?, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    RvFeatureRow(
+        icon = Icons.Outlined.Headphones,
+        title = if (status == null) "Apply as a DJ" else "Your DJ application",
+        body = when {
+            !enabled -> "Available once your profile has loaded"
+            status != null -> djStatusLine(status)
+            else -> "Send us a mix. Get showcased on RAVERS.IN and considered for sets at our parties."
+        },
+        onClick = if (enabled) onClick else null,
+        modifier = modifier.loadingDim(enabled),
+        // The status ("Pending", "Approved") as a tag; the body says what it means.
+        tag = status?.replaceFirstChar { it.uppercase() },
+    )
 }
 
 @Composable
-private fun SettingsCard(model: ProfileViewModel, modifier: Modifier) {
+private fun SettingsCard(model: ProfileViewModel, modifier: Modifier = Modifier) {
     var privacyOpen by rememberSaveable { mutableStateOf(false) }
     var notificationsOpen by rememberSaveable { mutableStateOf(false) }
     val ready = model.settingsReady
@@ -550,14 +597,23 @@ private fun SettingsCard(model: ProfileViewModel, modifier: Modifier) {
         update()
         model.scheduleSettingsSave()
     }
-    MenuCard(modifier) {
+    RvMenuCard(modifier) {
         Disclosure(Icons.Outlined.Security, "Privacy", "Ghost mode, visibility and attendance", privacyOpen, { privacyOpen = !privacyOpen }) {
             ToggleRow("Ghost mode", "Hide your profile from Partner discovery", model.ghostMode, ready) { set { model.ghostMode = it } }
             ToggleRow("Show my area", "Partners see your neighbourhood, never your address", model.showMyArea, ready) { set { model.showMyArea = it } }
             ToggleRow("Share attendance", "Crew can see which parties you hold passes for", model.shareAttendance, ready) { set { model.shareAttendance = it } }
-            if (model.ghostMode) Eyebrow("You are invisible on Partner right now", color = Rv.RedText, modifier = Modifier.padding(top = RvSpace.xs))
+            if (model.ghostMode) {
+                Row(
+                    Modifier.padding(vertical = RvSpace.xs),
+                    horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(RvIcons.Info, null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
+                    Text("You are invisible on Partner right now", style = RvType.caption, color = Rv.TextMuted)
+                }
+            }
         }
-        MenuDivider(inset = false)
+        MenuDivider()
         Disclosure(RvIcons.of("bell"), "Notifications", "Drops, party alerts and sync requests", notificationsOpen, { notificationsOpen = !notificationsOpen }) {
             ToggleRow("Drops", "New hardware and apparel releases", model.notifyDrops, ready) { set { model.notifyDrops = it } }
             ToggleRow("Party alerts", "New parties near you and lineup changes", model.notifyPartyAlerts, ready) { set { model.notifyPartyAlerts = it } }
@@ -566,16 +622,16 @@ private fun SettingsCard(model: ProfileViewModel, modifier: Modifier) {
         if (!ready) {
             Text(
                 "Settings unlock once your profile has loaded.",
-                style = RvType.bodyS,
-                color = Rv.TextDim,
-                modifier = Modifier.padding(horizontal = RvSpace.l).padding(bottom = RvSpace.m),
+                style = RvType.caption,
+                color = Rv.TextMuted,
+                modifier = Modifier.padding(bottom = RvSpace.m),
             )
         }
     }
 }
 
 @Composable
-private fun Disclosure(
+internal fun Disclosure(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -588,37 +644,26 @@ private fun Disclosure(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 56.dp)
+                .heightIn(min = 64.dp)
                 .semantics { stateDescription = if (isOpen) "Expanded" else "Collapsed" }
                 .pressable(pressedScale = 1f, onClickLabel = if (isOpen) "Collapse" else "Expand", onClick = onToggle)
-                .padding(horizontal = RvSpace.l, vertical = RvSpace.m),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
+                .padding(vertical = RvSpace.s),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) { Icon(icon, null, tint = Rv.Text, modifier = Modifier.size(20.dp)) }
+            RvIconTile(icon)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                Text(title, style = RvType.titleS, color = Rv.Text)
-                Text(subtitle, style = RvType.bodyS, color = Rv.TextMuted)
+                Text(title, style = RvType.body, color = Rv.Text)
+                Text(subtitle, style = RvType.caption, color = Rv.TextDim)
             }
-            Icon(RvIcons.of("chevron.down"), null, tint = Rv.TextDim, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation })
+            Icon(RvIcons.Expand, null, tint = Rv.TextDim, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation })
         }
         AnimatedVisibility(
             isOpen,
             enter = expandVertically(RvMotion.tween()) + fadeIn(RvMotion.tween()),
             exit = shrinkVertically(RvMotion.tween()) + fadeOut(RvMotion.tween(RvMotion.FAST)),
         ) {
-            Column(Modifier.padding(horizontal = RvSpace.l).padding(bottom = RvSpace.l), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) { content() }
+            Column(Modifier.padding(start = 54.dp).padding(bottom = RvSpace.s)) { content() }
         }
-    }
-}
-
-/** "1 piece", "2 pieces", "1 party" — the readout labels are plural uppercase. */
-private fun spokenUnit(value: Int, label: String): String {
-    val plural = label.lowercase()
-    if (value != 1) return plural
-    return when {
-        plural.endsWith("ies") -> plural.dropLast(3) + "y"
-        plural.endsWith("s") -> plural.dropLast(1)
-        else -> plural
     }
 }

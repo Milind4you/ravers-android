@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,7 +43,6 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RaveTokenAmount
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RvButton
@@ -53,7 +53,7 @@ import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvSpace
@@ -189,11 +189,11 @@ fun AdminReceiveView(eid: Int) {
                 verticalArrangement = Arrangement.spacedBy(RvSpace.l),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                    Eyebrow(partyName ?: "RAVERS.IN")
+                    Text(partyName ?: "RAVERS.IN", style = RvType.title, color = Rv.Text, modifier = Modifier.padding(top = RvSpace.s))
                     Text(
                         "Enter the amount, then scan the payer's Pay code. The tokens go to RAVERS.IN" +
                             (partyName?.let { " for $it." } ?: "."),
-                        style = RvType.bodyS,
+                        style = RvType.labelRegular,
                         color = Rv.TextMuted,
                     )
                 }
@@ -205,7 +205,7 @@ fun AdminReceiveView(eid: Int) {
                     RaveTokenAmount(
                         amount,
                         numberStyle = RvType.displayXL,
-                        unitStyle = RvType.monoS,
+                        unitStyle = RvType.label,
                         color = when {
                             amount == 0L -> Rv.TextDim
                             problem != null -> Rv.Warning
@@ -227,10 +227,11 @@ fun AdminReceiveView(eid: Int) {
             }
             Box(Modifier.navigationBarsPadding().padding(RvSpace.gutter)) {
                 RvButton(
-                    if (problem == null) "SCAN TO RECEIVE ${RaveTokens.label(amount)}" else "SCAN TO RECEIVE",
+                    if (problem == null) "Scan to receive ${RaveTokens.label(amount)}" else "Scan to receive",
                     onClick = { store.showReceiveStep(ReceiveStep.Scan) },
                     enabled = problem == null,
                     leadingSymbol = "qrcode",
+                    disabledReason = if (amount == 0L) "Enter the amount first" else problem,
                 )
             }
         }
@@ -243,7 +244,7 @@ fun AdminReceiveView(eid: Int) {
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(RvSpace.gutter), verticalAlignment = Alignment.CenterVertically) {
                 CircleIconButton("xmark", contentDescription = "Close scanner") { store.showReceiveStep(ReceiveStep.Amount) }
                 Spacer(Modifier.weight(1f))
-                Text("RECEIVE ${RaveTokens.label(amount)}", style = RvType.titleM, color = Rv.Text)
+                Text("Receive ${RaveTokens.label(amount)}", style = RvType.title, color = Rv.Text)
             }
         }
 
@@ -254,7 +255,7 @@ fun AdminReceiveView(eid: Int) {
         ) {
             RvLoader(height = 36.dp, barWidth = 5.dp)
             Spacer(Modifier.height(RvSpace.l))
-            Text("CHECKING CODE…", style = RvType.eyebrow, color = Rv.Text)
+            Text("Checking code…", style = RvType.bodyStrong, color = Rv.Text)
         }
 
         ReceiveStep.Done -> {
@@ -296,7 +297,7 @@ private fun ReceiveResultView(
     val tint = when (look) {
         is ReceiveLook.Approved -> Rv.Success
         is ReceiveLook.Unconfirmed -> Rv.Warning
-        is ReceiveLook.Declined -> Rv.Red
+        is ReceiveLook.Declined -> Rv.RedText
     }
     val symbol = when (look) {
         is ReceiveLook.Approved -> "checkmark"
@@ -318,48 +319,48 @@ private fun ReceiveResultView(
         }
         when (look) {
             is ReceiveLook.Approved -> {
-                RaveTokenAmount(look.amount, numberStyle = RvType.displayXL, unitStyle = RvType.monoS)
-                Text(if (look.replay) "ALREADY RECEIVED ✓" else "RECEIVED", style = RvType.displayS, color = Rv.Success)
-                Text(look.detail, style = RvType.mono, color = Rv.TextMuted)
+                Text(if (look.replay) "Already Received" else "Received", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center)
+                RaveTokenAmount(look.amount, numberStyle = RvType.displayXL, unitStyle = RvType.label)
+                Text(look.detail, style = RvType.label, color = Rv.TextMuted)
             }
             is ReceiveLook.Unconfirmed -> {
                 // The receipt may have committed: never "nothing was taken", never a new code first.
-                Text("NOT CONFIRMED", style = RvType.displayS, color = Rv.Warning)
-                Text(look.detail, style = RvType.mono, color = Rv.TextMuted, textAlign = TextAlign.Center)
+                Text("Not Confirmed", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center)
+                Text(look.detail, style = RvType.label, color = Rv.TextMuted, textAlign = TextAlign.Center)
                 if (receipts.isNotEmpty()) RecentReceipts(receipts.take(3))
             }
             is ReceiveLook.Declined -> {
-                Text(look.message, style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
-                Text(look.detail, style = RvType.mono, color = Rv.TextMuted)
+                Text(look.message, style = RvType.title, color = Rv.Text, textAlign = TextAlign.Center)
+                Text(look.detail, style = RvType.label, color = Rv.TextMuted)
             }
         }
         Spacer(Modifier.weight(1f))
         when (look) {
             is ReceiveLook.Unconfirmed ->
-                if (look.canRetry) RvButton("RETRY", onRetry, leadingSymbol = "arrow.clockwise")
-                else RvButton("CHECK RECEIVED", onCheckReceived, leadingSymbol = "clock")
-            is ReceiveLook.Declined -> RvButton("SCAN AGAIN", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
+                if (look.canRetry) RvButton("Retry", onRetry, leadingSymbol = "arrow.clockwise")
+                else RvButton("Check received", onCheckReceived, leadingSymbol = "clock")
+            is ReceiveLook.Declined -> RvButton("Scan again", onScanAgain, variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode")
             is ReceiveLook.Approved -> Unit
         }
-        RvButton("DONE", onDone, variant = if (look is ReceiveLook.Approved) RvButtonVariant.Primary else RvButtonVariant.Ghost)
+        RvButton("Done", onDone, variant = if (look is ReceiveLook.Approved) RvButtonVariant.Primary else RvButtonVariant.Ghost)
     }
 }
 
 @Composable
 private fun RecentReceipts(receipts: List<AdminReceipt>) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-        SectionHeader("Received")
-        RvCard(contentPadding = PaddingValues(horizontal = RvSpace.l, vertical = RvSpace.s)) {
+        RvSectionHeader("Received")
+        RvCard(contentPadding = PaddingValues(horizontal = RvSpace.cardInner, vertical = RvSpace.s)) {
             receipts.take(10).forEachIndexed { i, r ->
                 if (i > 0) RvDivider()
                 val at = runCatching { Instant.parse(r.acceptedAt) }.getOrNull()
                 val time = at?.let { "${Fmt.pattern(it, "d MMM")} · ${Fmt.time(it)}" }
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = RvSpace.m)
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = RvSpace.s)
                         .clearAndSetSemantics { contentDescription = listOfNotNull("Received ${RaveTokens.label(r.amount)}", time).joinToString(", ") },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(time ?: "", style = RvType.bodyS, color = Rv.TextDim, modifier = Modifier.weight(1f))
+                    Text(time ?: "", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
                     RaveTokenAmount(r.amount, color = Rv.Text, unitColor = Rv.TextMuted)
                 }
             }

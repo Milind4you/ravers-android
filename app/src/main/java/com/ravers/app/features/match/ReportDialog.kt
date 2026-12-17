@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -75,20 +76,20 @@ internal fun ReportDialog(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RvRadius.shapeM)
-                        .background(if (selected) Rv.RedTint else Rv.Surface2)
-                        .border(1.dp, if (selected) Rv.Red else Rv.Border, RvRadius.shapeM)
+                        .clip(RvRadius.shapeControl)
+                        .background(if (selected) Rv.Surface2 else Rv.Surface1)
+                        .border(if (selected) 1.5.dp else 1.dp, if (selected) Rv.Text else Rv.Border, RvRadius.shapeControl)
                         .selectable(selected = selected, enabled = !working, role = Role.RadioButton) { reason = r }
                         .padding(horizontal = RvSpace.m),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
                 ) {
                     Box(
-                        Modifier.size(18.dp).clip(CircleShape)
-                            .border(2.dp, if (selected) Rv.Red else Rv.TextDim, CircleShape)
-                            .padding(4.dp)
+                        Modifier.size(20.dp).clip(CircleShape)
+                            .border(2.dp, if (selected) Rv.Text else Rv.ControlStroke, CircleShape)
+                            .padding(5.dp)
                             .clip(CircleShape)
-                            .background(if (selected) Rv.Red else Rv.Surface2),
+                            .background(if (selected) Rv.Text else Color.Transparent),
                     )
                     Text(r.label, style = RvType.body, color = Rv.Text)
                 }
@@ -97,9 +98,9 @@ internal fun ReportDialog(
                 Modifier
                     .fillMaxWidth()
                     .padding(top = RvSpace.xs)
-                    .clip(RvRadius.shapeM)
-                    .background(Rv.Surface2)
-                    .border(1.dp, Rv.Border, RvRadius.shapeM)
+                    .clip(RvRadius.shapeControl)
+                    .background(Rv.Surface1)
+                    .border(1.dp, Rv.Border, RvRadius.shapeControl)
                     .padding(RvSpace.m),
             ) {
                 if (details.isEmpty()) Text("Add details (optional)", style = RvType.body, color = Rv.TextDim)
@@ -108,7 +109,7 @@ internal fun ReportDialog(
                     onValueChange = { details = it.take(1000) },
                     enabled = !working,
                     textStyle = RvType.body.copy(color = Rv.Text),
-                    cursorBrush = SolidColor(Rv.Red),
+                    cursorBrush = SolidColor(Rv.Text),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 )
@@ -118,10 +119,11 @@ internal fun ReportDialog(
             "Report & block",
             { reason?.let { onSubmit(it.code, details.trim().ifEmpty { null }) } },
             variant = RvButtonVariant.Destructive,
-            height = 48.dp,
             enabled = reason != null,
             loading = working,
+            loadingTitle = "Sending report…",
+            disabledReason = if (reason == null && !working) "Choose a reason to send the report." else null,
         )
-        RvButton("Cancel", onDismiss, variant = RvButtonVariant.Ghost, height = 48.dp, enabled = !working)
+        RvButton("Cancel", onDismiss, variant = RvButtonVariant.Ghost, enabled = !working)
     }
 }

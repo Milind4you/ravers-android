@@ -1,15 +1,5 @@
 package com.ravers.app.features.wallet
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.unit.dp
-import com.ravers.app.core.components.RaveTokenSymbol
-import com.ravers.app.core.components.pressable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,10 +15,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import com.ravers.app.app.LocalSession
 import com.ravers.app.features.checkout.tokenLoadsShown
-import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.RvTokenPill
+import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
 import com.ravers.app.core.components.RvButton
@@ -155,60 +145,39 @@ fun PassTokensRow(kicks: EventKicks, onPay: () -> Unit, onLoad: () -> Unit, modi
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Eyebrow(RaveTokens.WALLET)
+            Text(RaveTokens.WALLET, style = RvType.caption, color = Rv.TextMuted, maxLines = 1)
             if (kicks.balance > 0) RaveTokenAmount(kicks.balance)
-            else Text("Skip the bar queue", style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1)
+            else Text("Skip the bar queue", style = RvType.labelRegular, color = Rv.TextMuted, maxLines = 1)
         }
+        // Secondary, not red: the LIVE pay bar is the one red thing while a party is on.
         if (kicks.canPay) {
-            RvButton("PAY", onPay, Modifier.weight(0.8f), variant = RvButtonVariant.Primary, height = RvSpace.touch)
+            RvButton("Pay", onPay, Modifier.weight(0.8f), variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode", size = RvButtonSize.Small, height = RvSpace.touch)
         }
         if (tokenLoadsShown(LocalSession.current.gatewayConfig)) {
-            RvButton("LOAD", onLoad, Modifier.weight(0.8f), variant = RvButtonVariant.Secondary, leadingSymbol = "plus", height = RvSpace.touch)
+            RvButton("Load", onLoad, Modifier.weight(0.8f), variant = if (kicks.canPay) RvButtonVariant.Ghost else RvButtonVariant.Secondary, leadingSymbol = "plus", size = RvButtonSize.Small, height = RvSpace.touch)
         }
     }
 }
 
 /** Event detail, open wallet event with no tokens yet: invite a LOAD. */
 @Composable
-fun LoadTokensPromptCard(onLoad: () -> Unit, modifier: Modifier = Modifier, message: String = "Load Rave Tokens — skip the bar queue") {
+fun LoadTokensPromptCard(onLoad: () -> Unit, modifier: Modifier = Modifier, message: String = "Load Rave Tokens and skip the bar queue.") {
     // Nothing to invite while the server has token loads switched off.
     if (!tokenLoadsShown(LocalSession.current.gatewayConfig)) return
     RvCard(modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                Eyebrow(RaveTokens.WALLET, color = Rv.Red)
-                Text(message, style = RvType.titleS, color = Rv.Text)
-                Text("${RaveTokens.RATE_NOTE} · ${RaveTokens.EXPIRY_NOTE}", style = RvType.bodyS, color = Rv.TextDim)
+                Text(message, style = RvType.bodyStrong, color = Rv.Text)
+                Text("${RaveTokens.RATE_NOTE} · ${RaveTokens.EXPIRY_NOTE}", style = RvType.caption, color = Rv.TextDim)
             }
-            RvButton("LOAD TOKENS", onLoad, variant = RvButtonVariant.Secondary, leadingSymbol = "plus", height = RvSpace.touch)
+            RvButton("Load tokens", onLoad, variant = RvButtonVariant.Secondary, leadingSymbol = "plus", size = RvButtonSize.Small, fillWidth = false)
         }
     }
 }
 
 
-/** Vault header pill: the coin symbol and the Rave Tokens the user holds. */
+/** Vault header pill: the 2a token pill (RT mark + balance), tap to open Rave Tokens. */
 @Composable
 fun RaveTokenBalancePill(tokens: Long, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .heightIn(min = RvSpace.touch)
-            .clip(RoundedCornerShape(percent = 50))
-            .pressable(onClickLabel = "Open Rave Tokens", onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = "${RaveTokens.label(tokens)}. Open Rave Tokens" }
-            .padding(vertical = RvSpace.xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier
-                .clip(RoundedCornerShape(percent = 50))
-                .background(Rv.Surface2)
-                .border(1.dp, Rv.BorderStrong, RoundedCornerShape(percent = 50))
-                .padding(start = RvSpace.xs, end = RvSpace.m, top = RvSpace.xs, bottom = RvSpace.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-        ) {
-            RaveTokenSymbol(28.dp)
-            RaveTokenAmount(tokens, showSymbol = false, unitColor = Rv.TextMuted)
-        }
-    }
+    RvTokenPill(balance = tokens, onClick = onClick)
 }

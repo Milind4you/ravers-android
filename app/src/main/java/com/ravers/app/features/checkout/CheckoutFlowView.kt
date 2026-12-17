@@ -51,14 +51,13 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalPayments
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.Price
-import com.ravers.app.core.components.RvAlert
+import com.ravers.app.core.components.RvInlineError
+import com.ravers.app.core.components.RvIconTile
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvIcons
-import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.Order
 import com.ravers.app.core.model.PaymentMethod
@@ -180,10 +179,10 @@ private fun AddressView(
     val isValid = listOf(nameError, phoneError, lineError, cityError, pinError).all { it == null }
 
     CheckoutScaffold(
-        header = { CheckoutHeader("Delivery address", "Step 1/2 · Address", onClose, step = 1, stepCount = 2) },
+        header = { CheckoutHeader("Checkout", "Step 1 of 2 · Delivery address", onClose, step = 1, stepCount = 2) },
         bottom = {
             RvButton(
-                "CONTINUE TO PAYMENT",
+                "Continue to payment",
                 onClick = {
                     if (isValid) {
                         onContinue()
@@ -196,11 +195,13 @@ private fun AddressView(
             )
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { items.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
-            SectionHeader("Ship to")
+        CheckoutSummaryCard(items)
+        CheckoutSection("Ship to", spacing = RvSpace.l) {
             CheckoutField("Full name", name, "Your name", error = nameError.takeIf { attempted }, onChange = onName)
-            CheckoutField("Phone", phone, "98765 43210", keyboard = KeyboardType.Phone, error = phoneError.takeIf { attempted }, onChange = onPhone)
+            CheckoutField(
+                "Phone", phone, "98765 43210", keyboard = KeyboardType.Phone, error = phoneError.takeIf { attempted },
+                helper = "For the delivery partner only", onChange = onPhone,
+            )
             CheckoutField("Address", line, "Flat / house, street, area", error = lineError.takeIf { attempted }, onChange = onLine)
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                 CheckoutField("City", city, "City", Modifier.weight(1f), error = cityError.takeIf { attempted }, onChange = onCity)
@@ -404,34 +405,52 @@ private fun PaymentView(
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
         header = {
-            CheckoutHeader("Payment", "Step 2/2 · Payment", { if (canLeave) onClose() }, step = 2, stepCount = 2, closeEnabled = canLeave)
+            CheckoutHeader("Checkout", "Step 2 of 2 · Payment", { if (canLeave) onClose() }, step = 2, stepCount = 2, closeEnabled = canLeave)
         },
         bottom = {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Eyebrow("Total", modifier = Modifier.weight(1f))
-                Price(total, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
+            // Failures stay inline next to the pay button (announced politely), not in a dialog.
+            errorMessage?.let { message ->
+                RvInlineError(
+                    if (errorTitle == TOKEN_PAY_FAILED_TITLE) "$errorTitle. $message" else message,
+                    warning = errorTitle == PAYMENT_PROCESSING_TITLE,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Total", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
+                Price(total, style = RvType.title.copy(fontFeatureSettings = "tnum"))
+            }
+            val disabledReason = when {
+                enabled || busy -> null
+                shownItems.isEmpty() -> "Nothing to check out"
+                vault.isBusy || (legacyPreferences && payments.isBusy) -> null
+                !payingWithTokens -> "Finish your payment details above first"
+                else -> null
             }
             RvButton(
-                if (payingWithTokens) "PAY ${RaveTokens.number(total.toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(total)}",
+                if (payingWithTokens) "Pay ${RaveTokens.number(total.toLong())} tokens" else "Pay ${Fmt.rupees(total)}",
                 onClick = ::proceed,
                 enabled = enabled,
                 loading = busy,
-                leadingSymbol = "lock.fill",
+                leadingSymbol = "lock",
+                disabledReason = disabledReason,
+                loadingTitle = "Paying…",
             )
             if (!canLeave && gatewayStep == GatewayStep.Confirming) {
-                Text(CONFIRMING_PAYMENT, style = RvType.bodyS, color = Rv.TextMuted)
+                Text(CONFIRMING_PAYMENT, style = RvType.label, color = Rv.TextMuted)
             }
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { shownItems.forEach { CheckoutSummaryStrip(it.product, it.size, it.quantity) } }
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Ship to", action = "Edit", onAction = { if (canLeave) onBack() })
-            RvCard(Modifier.fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(RvSpace.l)) {
+        CheckoutSummaryCard(shownItems)
+        CheckoutSection("Ship to", action = "Edit", onAction = { if (canLeave) onBack() }) {
+            RvCard(Modifier.fillMaxWidth()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(RvIcons.of("location.fill"), null, tint = Rv.Red, modifier = Modifier.size(16.dp))
+                    RvIconTile(RvIcons.of("rv.venue"))
                     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                        Text(address.name, style = RvType.titleS, color = Rv.Text)
-                        Text(address.oneLine, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
+                        Text(address.name, style = RvType.bodyStrong, color = Rv.Text)
+                        Text(address.oneLine, style = RvType.label, color = Rv.TextMuted, maxLines = 2)
                         Text(address.phone, style = RvType.monoS, color = Rv.TextDim)
                     }
                 }
@@ -444,7 +463,7 @@ private fun PaymentView(
         )
         if (!payingWithTokens && showsTestModeCopy(gatewayMode)) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
-            style = RvType.bodyS,
+            style = RvType.caption,
             color = Rv.TextDim,
         )
     }
@@ -452,7 +471,6 @@ private fun PaymentView(
         TestPaymentGateway(total, phase, onPay = ::pay, onCancel = { if (!isPlacingOrder) gateway = null })
     }
     }
-    RvAlert(errorTitle, errorMessage) { errorMessage = null }
     if (askPhone) PhonePrompt(onSubmit = { askPhone = false; payWithGateway(it) }, onDismiss = { askPhone = false })
 }
 
@@ -472,25 +490,24 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
         ) {
             Spacer(Modifier.weight(1f))
             Box(
-                Modifier.size(88.dp).clip(RvRadius.pill).background(Rv.RedTint).border(1.dp, Rv.Red.copy(alpha = 0.4f), RvRadius.pill),
+                Modifier.size(56.dp).clip(RvRadius.pill).background(Rv.Surface).border(1.5.dp, Rv.Success, RvRadius.pill),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(RvIcons.of("checkmark"), null, tint = Rv.Red, modifier = Modifier.size(40.dp))
+                Icon(RvIcons.of("rv.done"), null, tint = Rv.Success, modifier = Modifier.size(24.dp))
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             ) {
-                Eyebrow("// Order placed", color = Rv.Red)
-                Text("ORDER PLACED", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                Text("Order Placed", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
                     when {
                         order.paidWithTokens -> "Paid with Rave Tokens. Track your items and delivery under Vault → Orders."
                         order.paymentStatus == "paid" -> "Payment received. Track your items and delivery under Vault → Orders."
                         else -> "Test payment approved. No money was charged. Track your items and delivery under Vault → Orders."
                     },
-                    style = RvType.body,
+                    style = RvType.label,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
                 )
@@ -498,17 +515,17 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
             RvCard(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                     ReceiptRow("Order") {
-                        SelectionContainer { Text(order.id.takeLast(8).uppercase(), style = RvType.mono, color = Rv.Text) }
+                        SelectionContainer { Text(order.id.takeLast(8).uppercase(), style = RvType.code, color = Rv.Text) }
                     }
                     RvDivider()
                     ReceiptRow("Payment") {
                         Text(
                             when {
-                                order.paidWithTokens -> "PAID · ${RaveTokens.number(order.total.toLong())} TOKENS"
-                                order.paymentStatus == "paid" -> "PAID"
-                                else -> "TEST · APPROVED"
+                                order.paidWithTokens -> "Paid · ${RaveTokens.number(order.total.toLong())} tokens"
+                                order.paymentStatus == "paid" -> "Paid"
+                                else -> "Test · approved"
                             },
-                            style = RvType.monoS,
+                            style = RvType.labelStrong.copy(fontFeatureSettings = "tnum"),
                             color = Rv.Success,
                         )
                     }
@@ -518,11 +535,11 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
             }
             Text(
                 Fmt.dateTime(order.placedAt) + " · " + if (order.isPaid && !order.paidWithTokens) "Paid online" else order.paymentLabel,
-                style = RvType.monoS,
+                style = RvType.caption.copy(fontFeatureSettings = "tnum"),
                 color = Rv.TextDim,
             )
             Spacer(Modifier.weight(1f))
-            RvButton("VIEW MY ORDERS", onFinish)
+            RvButton("View my orders", onFinish)
         }
     }
 }
@@ -530,7 +547,7 @@ private fun OrderConfirmedView(order: Order, onFinish: () -> Unit) {
 @Composable
 private fun ReceiptRow(label: String, value: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-        Eyebrow(label, modifier = Modifier.weight(1f))
+        Text(label, style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
         value()
     }
 }

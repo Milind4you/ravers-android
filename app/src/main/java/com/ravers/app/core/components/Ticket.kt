@@ -5,6 +5,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.layout.ContentScale
+import com.ravers.app.core.theme.RvType
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,14 +64,15 @@ class TicketShape(private val cornerRadius: Dp, private val notchRadius: Dp, pri
 }
 
 /**
- * A ticket stub: [top] (event, tier) above a dashed perforation, [bottom] (code, QR action) below.
- * [splitFraction] is where the perforation sits as a fraction of the height.
+ * A dark ticket stub: [top] (event, tier) above a dashed perforation, [bottom] (code, QR action) below.
+ * [splitFraction] is where the perforation sits as a fraction of the height. Surface 1 with a 10% ring;
+ * [accent] is ignored (2a has no coloured stripes). New pass UI should use [RvPassTicketCard] / [RvDoorTicket].
  */
 @Composable
 fun TicketStub(
     modifier: Modifier = Modifier,
     splitFraction: Float = 0.68f,
-    accent: Color = Rv.Red,
+    @Suppress("UNUSED_PARAMETER") accent: Color = Rv.Red,
     top: @Composable ColumnScope.() -> Unit,
     bottom: @Composable ColumnScope.() -> Unit,
 ) {
@@ -72,11 +81,9 @@ fun TicketStub(
         modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Border, shape)
+            .background(Rv.Surface1)
+            .border(1.dp, Rv.Hairline10, shape)
             .drawBehind {
-                // Accent spine on the left edge.
-                drawRect(accent, size = Size(3.dp.toPx(), size.height))
                 // Perforation.
                 val y = size.height * splitFraction
                 val inset = 18.dp.toPx()
@@ -95,22 +102,72 @@ fun TicketStub(
     }
 }
 
-/** QR code for [content] (ZXing, error correction M), drawn pixel-crisp on a white quiet zone. */
+/**
+ * QR code for [content] (ZXing, error correction M), black on bone, pixel-crisp, with a 4-module
+ * quiet zone, on a bone card (radius 16, 16 padding). Keep [size] ≥ 280dp for door scans.
+ */
 @Composable
 fun QrImage(content: String, modifier: Modifier = Modifier, size: Dp = 220.dp, contentDescription: String = "Entry QR code") {
     val bitmap = remember(content) { qrBitmap(content) }
-    Box(modifier.clip(RvRadius.shapeM).background(Color.White).padding(RvSpace.m)) {
+    Box(modifier.clip(RvRadius.shapeControl).background(Rv.Bone).padding(RvSpace.l)) {
         Image(bitmap.asImageBitmap(), contentDescription, Modifier.size(size), filterQuality = FilterQuality.None)
     }
 }
 
-fun qrBitmap(text: String): Bitmap {
+/** Bare QR square (no card), black on bone with a 4-module quiet zone, filling [modifier]'s width. */
+@Composable
+fun QrSquare(content: String, modifier: Modifier = Modifier, contentDescription: String = "Entry QR code") {
+    val bitmap = remember(content) { qrBitmap(content) }
+    Image(
+        bitmap.asImageBitmap(),
+        contentDescription,
+        modifier.fillMaxWidth().aspectRatio(1f),
+        filterQuality = FilterQuality.None,
+        contentScale = ContentScale.FillBounds,
+    )
+}
+
+/**
+ * QR block (2a): bone fill, radius 16, 16 padding, the QR square (≥280dp wide), then
+ * [admitsLabel] in Display M ("Admits 3", shown uppercase) and [passId] in Mono Caption Ink 2.
+ * Call [ScanBoost] on the screen that shows it (max brightness, screen kept on). Render it from the
+ * stored pass so it works offline.
+ */
+@Composable
+fun RvQrBlock(
+    content: String,
+    modifier: Modifier = Modifier,
+    admitsLabel: String? = null,
+    passId: String? = null,
+    contentDescription: String = "Entry QR code",
+) {
+    Column(
+        modifier
+            .widthIn(min = 280.dp + RvSpace.l * 2)
+            .clip(RvRadius.shapeControl)
+            .background(Rv.Bone)
+            .padding(RvSpace.l),
+    ) {
+        QrSquare(content, contentDescription = contentDescription)
+        if (admitsLabel != null || passId != null) {
+            Row(Modifier.fillMaxWidth().padding(top = RvSpace.m), verticalAlignment = Alignment.Bottom) {
+                admitsLabel?.let { Text(it.uppercase(), style = RvType.ticketAdmits, color = Rv.Ink, modifier = Modifier.weight(1f)) }
+                    ?: Spacer(Modifier.weight(1f))
+                passId?.let { Text(it, style = RvType.codeS, color = Rv.Ink2) }
+            }
+        }
+    }
+}
+
+/** QR bitmap: black modules on bone with a 4-module quiet zone. */
+fun qrBitmap(text: String, quietZone: Int = 4): Bitmap {
     val matrix = QRCodeWriter().encode(
         text, BarcodeFormat.QR_CODE, 0, 0,
-        mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 0),
+        mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to quietZone),
     )
     val w = matrix.width
     val h = matrix.height
-    val pixels = IntArray(w * h) { i -> if (matrix.get(i % w, i / w)) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
+    val bone = android.graphics.Color.rgb(0xF5, 0xF2, 0xEA)
+    val pixels = IntArray(w * h) { i -> if (matrix.get(i % w, i / w)) android.graphics.Color.BLACK else bone }
     return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
 }

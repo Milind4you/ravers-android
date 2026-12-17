@@ -2,6 +2,7 @@ package com.ravers.app.features.organizer
 
 import androidx.compose.ui.graphics.Color
 import com.ravers.app.core.model.PartyPass
+import com.ravers.app.core.theme.RvVenue
 import com.ravers.app.features.party.Area
 import com.ravers.app.features.party.VenuePlan
 import com.ravers.app.features.party.VenueZone
@@ -43,9 +44,9 @@ val ZoneColorPresets: List<Pair<String, Color>> = listOf(
     "Red" to VenueZoneColors.Pit,
     "Cyan" to VenueZoneColors.Floor,
     "Amber" to VenueZoneColors.Deck,
-    "Violet" to Color(0xFFA78BFA),
-    "Green" to Color(0xFF4ADE80),
-    "Pink" to Color(0xFFF472B6),
+    "Violet" to RvVenue.Violet,
+    "Green" to RvVenue.Green,
+    "Pink" to RvVenue.Pink,
 )
 
 /** A party with no plan starts the Venue step from a copy of the built-in warehouse room. */

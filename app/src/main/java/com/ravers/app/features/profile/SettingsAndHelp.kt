@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,7 +24,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -44,8 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ravers.app.BuildConfig
@@ -57,20 +58,21 @@ import com.ravers.app.app.LocalProfile
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvConfirmDialog
+import com.ravers.app.core.components.RvIconTile
 import com.ravers.app.core.components.RvIcons
+import com.ravers.app.core.components.RvMenuCard
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.Skeleton
-import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.PaymentMethod
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
+import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.features.checkout.PaymentPreferenceEditor
@@ -122,7 +124,7 @@ private fun SubpageScaffold(title: String, content: @Composable ColumnScope.() -
                     .padding(horizontal = RvSpace.gutter)
                     .padding(top = RvSpace.s, bottom = RvSpace.xxl)
                     .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
+                // No gap here: each section opens with an RvSectionHeader, which brings its own 32 above.
                 content = content,
             )
         }
@@ -177,34 +179,33 @@ fun AccountSettingsView() {
         }
     }
 
-    SubpageScaffold("Accounts & Settings") {
+    SubpageScaffold("Accounts & settings") {
+        RvSectionHeader("Payment methods", actionLabel = "Add", onAction = {
+            if (!payments.isBusy) {
+                editingMethod = null
+                showEditor = true
+            }
+        })
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Payment methods", action = "Add", onAction = {
-                if (!payments.isBusy) {
-                    editingMethod = null
-                    showEditor = true
-                }
-            })
             payments.errorMessage?.let {
-                RvBanner(it, actionTitle = "RETRY", onAction = { scope.launch { payments.load() } })
+                RvBanner(it, actionTitle = "Retry", onAction = { scope.launch { payments.load() } })
             }
             when {
-                payments.methods.isEmpty() && payments.isLoading -> Skeleton(Modifier.fillMaxWidth().height(64.dp))
-                payments.methods.isEmpty() -> MenuCard {
+                payments.methods.isEmpty() && payments.isLoading -> Skeleton(Modifier.fillMaxWidth().height(72.dp), RvRadius.shapeCard)
+                payments.methods.isEmpty() -> RvMenuCard {
                     Column(
-                        Modifier.fillMaxWidth().padding(vertical = RvSpace.xl, horizontal = RvSpace.l),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+                        // Start-aligned like every other empty state; the card already pads 20 at the sides.
+                        Modifier.fillMaxWidth().padding(vertical = RvSpace.l),
+                        verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
                     ) {
-                        Icon(RvIcons.of("creditcard"), null, tint = Rv.TextDim, modifier = Modifier.size(28.dp))
-                        Text("No payment methods yet", style = RvType.titleS, color = Rv.Text)
+                        Text("No payment methods yet", style = RvType.bodyStrong, color = Rv.Text)
                         Text(
                             "Save a UPI ID or a masked card preference for faster checkout.",
-                            style = RvType.bodyS, color = Rv.TextMuted, textAlign = TextAlign.Center,
+                            style = RvType.label, color = Rv.TextMuted,
                         )
                     }
                 }
-                else -> MenuCard {
+                else -> RvMenuCard {
                     payments.methods.forEachIndexed { index, method ->
                         PaymentRow(
                             method,
@@ -220,9 +221,9 @@ fun AccountSettingsView() {
                 }
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Account")
-            MenuCard {
+        Column {
+            RvSectionHeader("Account")
+            RvMenuCard {
                 MenuRow(null, "Personal details", "Name, handle, email, phone and photos", icon = Icons.Outlined.Badge) {
                     nav.push(Route.EditProfile)
                 }
@@ -253,7 +254,7 @@ fun AccountSettingsView() {
         RvConfirmDialog(
             title = "Remove payment method?",
             message = "${method.label} (${method.detail}) will no longer be offered at checkout. You can add it again any time.",
-            confirmTitle = "REMOVE",
+            confirmTitle = "Remove",
             onConfirm = {
                 scope.launch {
                     payments.delete(method)
@@ -269,7 +270,7 @@ fun AccountSettingsView() {
             title = "Delete your account?",
             message = "This permanently deletes your profile, photos, passes, orders, saved payment preferences, matches and messages. " +
                 "Passes for upcoming parties will stop working. This can't be undone.",
-            confirmTitle = "DELETE FOREVER",
+            confirmTitle = "Delete account",
             onConfirm = { deleteAccount() },
             onDismiss = { if (!deleting) confirmDelete = false },
             dismissTitle = "Keep my account",
@@ -280,7 +281,7 @@ fun AccountSettingsView() {
         RvConfirmDialog(
             title = "Not available yet",
             message = "Account deletion isn't available yet. Email $SUPPORT_EMAIL and we'll delete it within 30 days.",
-            confirmTitle = "EMAIL SUPPORT",
+            confirmTitle = "Email support",
             destructive = false,
             dismissTitle = "Close",
             onConfirm = {
@@ -304,30 +305,23 @@ fun AccountSettingsView() {
 @Composable
 private fun PaymentRow(method: PaymentMethod, enabled: Boolean, onEdit: () -> Unit, onRemove: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = RvSpace.l, end = RvSpace.xs),
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = RvSpace.s),
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(24.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                RvIcons.of(if (method.kind == PaymentMethod.Kind.UPI) "indianrupeesign.circle" else "creditcard"),
-                null, tint = Rv.Red, modifier = Modifier.size(20.dp),
-            )
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(method.label, style = RvType.titleS, color = Rv.Text)
+        RvIconTile(RvIcons.of(if (method.kind == PaymentMethod.Kind.UPI) "indianrupeesign.circle" else "creditcard"))
+        Column(Modifier.weight(1f).padding(start = RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+            Text(method.label, style = RvType.body, color = Rv.Text)
             Text(method.detail, style = RvType.monoS, color = Rv.TextMuted)
         }
         CircleIconButton(
             "pencil", size = 40.dp, tint = Rv.Text, enabled = enabled,
             contentDescription = "Edit ${method.label}",
-            modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.4f },
             onClick = onEdit,
         )
         CircleIconButton(
             "trash", size = 40.dp, tint = Rv.TextMuted, enabled = enabled,
             contentDescription = "Remove ${method.label}",
-            modifier = Modifier.graphicsLayer { alpha = if (enabled) 1f else 0.4f },
             onClick = onRemove,
         )
     }
@@ -373,46 +367,46 @@ fun HelpSupportView() {
         openSection = if (openSection == title) null else title
     }
 
-    SubpageScaffold("Help & Support") {
+    SubpageScaffold("Help & support") {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            Eyebrow("SUPPORT", color = Rv.Red)
-            Text("WE'VE GOT YOU.", style = RvType.displayM, color = Rv.Text)
+            Text("We’ve Got You", style = RvType.displayM, color = Rv.Text, modifier = Modifier.semantics { heading() })
             Text(
                 "Trouble with a pass, an order or your account? Email the crew or check the common questions below.",
-                style = RvType.body, color = Rv.TextMuted,
+                style = RvType.label, color = Rv.TextMuted,
             )
         }
-        MenuCard {
-            MenuRow("envelope.fill", "Email us", SUPPORT_EMAIL, iconTint = Rv.Red) {
+        Spacer(Modifier.height(RvSpace.xl))
+        RvMenuCard {
+            MenuRow("envelope", "Email us", SUPPORT_EMAIL) {
                 if (!emailSupport(context, subject = "RAVERS.IN support")) alertMessage = NO_EMAIL_APP
             }
             MenuDivider()
-            MenuRow("ticket.fill", "Find your passes", "Vault › Passes, with the QR for the door", iconTint = Rv.Red) {
+            MenuRow("ticket", "Find your passes", "Vault › Passes, with the QR for the door") {
                 appNav.showVault(VaultTab.Passes)
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Common questions")
-            MenuCard {
+        Column {
+            RvSectionHeader("Common questions")
+            RvMenuCard {
                 faqs.forEachIndexed { index, (q, a) ->
                     Expandable(q, a, openSection == q) { toggle(q) }
                     if (index < faqs.lastIndex) MenuDivider(inset = false)
                 }
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Legal")
-            MenuCard {
-                Expandable("Terms & Conditions", termsText, openSection == "Terms & Conditions") { toggle("Terms & Conditions") }
+        Column {
+            RvSectionHeader("Legal")
+            RvMenuCard {
+                Expandable("Terms and conditions", termsText, openSection == "Terms and conditions") { toggle("Terms and conditions") }
                 MenuDivider(inset = false)
-                Expandable("Privacy Policy", privacyText, openSection == "Privacy Policy") { toggle("Privacy Policy") }
+                Expandable("Privacy policy", privacyText, openSection == "Privacy policy") { toggle("Privacy policy") }
             }
             Text(
-                "RAVERS.IN · v${BuildConfig.VERSION_NAME} · MADE FOR THE NIGHT",
-                style = RvType.monoS,
+                "RAVERS.IN · v${BuildConfig.VERSION_NAME} · Made for the night",
+                style = RvType.caption,
                 color = Rv.TextDim,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = RvSpace.s),
+                modifier = Modifier.fillMaxWidth().padding(top = RvSpace.xl),
             )
         }
     }
@@ -429,12 +423,12 @@ private fun Expandable(title: String, body: String, isOpen: Boolean, onToggle: (
                 .heightIn(min = 56.dp)
                 .semantics { stateDescription = if (isOpen) "Expanded" else "Collapsed" }
                 .pressable(pressedScale = 1f, onClickLabel = if (isOpen) "Collapse" else "Expand", onClick = onToggle)
-                .padding(horizontal = RvSpace.l, vertical = RvSpace.m),
+                .padding(vertical = RvSpace.m),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(title, style = RvType.titleS, color = Rv.Text, modifier = Modifier.weight(1f))
-            Icon(RvIcons.of("chevron.down"), null, tint = Rv.TextDim, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation })
+            Text(title, style = RvType.body, color = Rv.Text, modifier = Modifier.weight(1f))
+            Icon(RvIcons.Expand, null, tint = Rv.TextDim, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation })
         }
         AnimatedVisibility(
             isOpen,
@@ -442,8 +436,8 @@ private fun Expandable(title: String, body: String, isOpen: Boolean, onToggle: (
             exit = shrinkVertically(RvMotion.tween()) + fadeOut(RvMotion.tween(RvMotion.FAST)),
         ) {
             Text(
-                body, style = RvType.bodyS, color = Rv.TextMuted,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = RvSpace.l).padding(bottom = RvSpace.l),
+                body, style = RvType.label, color = Rv.TextMuted,
+                modifier = Modifier.fillMaxWidth().padding(bottom = RvSpace.l),
             )
         }
     }

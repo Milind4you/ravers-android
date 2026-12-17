@@ -20,7 +20,9 @@ import com.ravers.app.features.checkout.PaymentMethodStore
 import com.ravers.app.features.checkout.PendingPayments
 import com.ravers.app.services.GatewayPayments
 import com.ravers.app.services.WalletService
+import com.ravers.app.features.community.CommunityStore
 import com.ravers.app.features.match.MatchStore
+import com.ravers.app.services.CommunityService
 import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
 import com.ravers.app.features.organizer.OrganizerStore
@@ -63,6 +65,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (current != null) current.pendingPay = true else pendingPay = true
     }
 
+    /** A friends-group invite code from a `raverse://group/<code>` link that arrived before a session existed. */
+    private var pendingGroupCode: String? = null
+
+    /** Called by MainActivity for a `raverse://group/<code>` link. RootView opens the join screen. */
+    fun requestJoinGroup(code: String) {
+        val current = session
+        if (current != null) current.pendingGroupCode = code else pendingGroupCode = code
+    }
+
     fun sessionFor(userID: String): AppSession {
         session?.let { if (it.userID == userID) return it }
         session?.close()
@@ -70,6 +81,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .also {
                 it.pendingPay = pendingPay
                 pendingPay = false
+                it.pendingGroupCode = pendingGroupCode
+                pendingGroupCode = null
                 session = it
             }
     }
@@ -87,12 +100,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
+/**
+ * The five tabs, in bottom-nav order: Party · Partner · Shop · Vault · Profile.
+ * [Home] is the store tab, labelled "Shop" (the constant name is kept for existing code).
+ */
 enum class AppTab(val label: String, val symbol: String, val selectedSymbol: String) {
-    Partner("Partner", "person.2", "person.2.fill"),
-    Party("Party", "waveform", "waveform"),
-    Home("Home", "house", "house.fill"),
-    Vault("Vault", "lock.square", "lock.fill"),
-    Profile("Profile", "person.circle", "person.crop.circle.fill"),
+    // Bar order, left to right. Party stays the launch tab (selectedTab default).
+    Partner("Partner", "rv.partner", "rv.partner.fill"),
+    Party("Party", "rv.party", "rv.party.fill"),
+    Home("Shop", "rv.shop", "rv.shop.fill"),
+    Vault("Vault", "rv.vault", "rv.vault.fill"),
+    Profile("Profile", "rv.profile", "rv.profile.fill"),
 }
 
 private const val WALLET_FLAGS_KEY = "wallet.flags.v1"
@@ -110,6 +128,7 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     val wishlist = WishlistStore(prefs)
     val bookmarks = BookmarkStore(prefs)
     val matches = MatchStore(userID, scope, defaults = context.getSharedPreferences("raverse", Context.MODE_PRIVATE))
+    val community = CommunityStore(CommunityService(), scope)
     val payments = PaymentMethodStore(userID)
     val profile = ProfileViewModel(scope)
     /** 18+ gate: a confirmed adult is remembered here so the app opens offline. */
@@ -165,11 +184,14 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     fun openPartyEditorKeys(): Set<String> =
         navigators.values.flatMap { it.stack }.filterIsInstance<Route.PartyEditor>().map { PartyEditorStores.keyFor(it.id) }.toSet()
 
-    var selectedTab by mutableStateOf(AppTab.Home)
+    /** The app opens on Party. */
+    var selectedTab by mutableStateOf(AppTab.Party)
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
     var requestedVaultTab by mutableStateOf<VaultTab?>(null)
     /** Open Pay requested by the app-icon shortcut; RootView pushes Route.WalletPay and clears it. */
     var pendingPay by mutableStateOf(false)
+    /** A group invite code from a deep link; RootView pushes Route.JoinGroup and clears it. */
+    var pendingGroupCode by mutableStateOf<String?>(null)
     val navigators: Map<AppTab, Navigator> = AppTab.entries.associateWith { Navigator() }
 
     fun showVault(tab: VaultTab) {

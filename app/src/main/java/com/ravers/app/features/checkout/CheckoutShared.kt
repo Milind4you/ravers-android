@@ -14,6 +14,7 @@ import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RaveTokenSymbol
+import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.Chip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -24,12 +25,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -47,7 +46,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
@@ -66,9 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -84,22 +79,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ravers.app.app.LocalPayments
-import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.Price
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvFrostedBar
 import com.ravers.app.core.components.RvIcons
+import com.ravers.app.core.components.RvIconButton
+import com.ravers.app.core.components.RvTextField
+import com.ravers.app.core.components.RvInlineError
+import com.ravers.app.core.components.RvIconTile
+import com.ravers.app.core.components.RvSpinner
+import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.RvLoader
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.RvCard
+import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.components.rememberRvHaze
 import com.ravers.app.core.components.rvHazeSource
 import com.ravers.app.core.model.PaymentMethod
 import com.ravers.app.core.model.Product
+import com.ravers.app.core.model.VaultItem
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvRadius
@@ -107,14 +107,16 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import kotlinx.coroutines.launch
 
-private val SheetShape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = RvRadius.l, topEnd = RvRadius.l)
+private val SheetShape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = RvRadius.sheet, topEnd = RvRadius.sheet)
 
 /** Max content width for checkout forms on large screens. */
 internal val CheckoutMaxWidth = 480.dp
 
 /**
- * Checkout header: close button, a red mono eyebrow ("STEP 1/2 · ADDRESS") over a
- * Syne title, and a segmented progress rail when the flow has more than one step.
+ * Checkout header, the pushed bar (unchanged in 2b): a 48dp close glyph on the left and the [title] centred in
+ * Title style. When the flow has more than one step, a bone progress rail and a Caption Dim
+ * step line ([eyebrow], e.g. "Step 1 of 2 · Delivery address") sit under the bar. Single-step
+ * flows show no kicker: [eyebrow] is only read by TalkBack there.
  */
 @Composable
 fun CheckoutHeader(
@@ -126,34 +128,51 @@ fun CheckoutHeader(
     stepCount: Int = 1,
     closeEnabled: Boolean = true,
 ) {
-    Column(
-        modifier.fillMaxWidth().statusBarsPadding().padding(start = RvSpace.gutter - RvSpace.xs, end = RvSpace.gutter, top = RvSpace.xs),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.s),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CircleIconButton("xmark", contentDescription = "Close checkout", enabled = closeEnabled, onClick = onClose)
-            Spacer(Modifier.width(RvSpace.s))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                Eyebrow(eyebrow, color = Rv.Red)
-                Text(
-                    title.uppercase(),
-                    style = RvType.displayS,
-                    color = Rv.Text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
-            }
+    Column(modifier.fillMaxWidth().statusBarsPadding()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = RvSpace.xs),
+        ) {
+            RvIconButton(
+                "rv.close",
+                contentDescription = "Close checkout",
+                onClick = onClose,
+                modifier = Modifier.align(Alignment.CenterStart),
+                enabled = closeEnabled,
+            )
+            Text(
+                title,
+                style = RvType.title,
+                color = Rv.Text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 56.dp)
+                    .semantics { heading() },
+            )
         }
         if (stepCount > 1) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = RvSpace.xs).semantics { contentDescription = "Step $step of $stepCount" },
-                horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = RvSpace.gutter)
+                    .padding(top = RvSpace.xs, bottom = RvSpace.s),
+                verticalArrangement = Arrangement.spacedBy(RvSpace.s),
             ) {
-                repeat(stepCount) { i ->
-                    val color by animateColorAsState(if (i < step) Rv.Red else Rv.Border, RvMotion.tween(), label = "stepRail")
-                    Box(Modifier.weight(1f).height(2.dp).clip(RvRadius.pill).background(color))
+                Row(
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Step $step of $stepCount" },
+                    horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
+                ) {
+                    repeat(stepCount) { i ->
+                        val color by animateColorAsState(if (i < step) Rv.Text else Rv.Hairline12, RvMotion.tween(), label = "stepRail")
+                        Box(Modifier.weight(1f).height(3.dp).clip(RvRadius.pill).background(color))
+                    }
                 }
+                Text(eyebrow, style = RvType.caption, color = Rv.TextDim)
             }
         }
     }
@@ -205,37 +224,95 @@ fun CheckoutScaffold(
     }
 }
 
-/** Product line in a checkout summary: thumbnail, name, size/qty readout and line price. */
+/**
+ * Order summary (2b): one outlined card (Base, Hairline 12 ring, radius 24, 20 padding) listing each
+ * line (thumb, name, size and quantity, line price), split by Hairline 12 rules.
+ */
 @Composable
-fun CheckoutSummaryStrip(product: Product, size: String?, quantity: Int) {
+fun CheckoutSummaryCard(items: List<VaultItem>) {
+    RvCard(Modifier.fillMaxWidth()) {
+        items.forEachIndexed { i, item ->
+            if (i > 0) RvDivider(Modifier.padding(vertical = RvSpace.l), color = Rv.Hairline12)
+            CheckoutSummaryLine(item.product, item.size, item.quantity)
+        }
+    }
+}
+
+/**
+ * One summary line: a 56×70 thumb (radius 12), the name (two lines), "Size M · Qty 1" and the line
+ * price. The price sits on the right; at large font sizes it moves under the size line so the name
+ * keeps room for whole words.
+ */
+@Composable
+private fun CheckoutSummaryLine(product: Product, size: String?, quantity: Int) {
+    val stacked = LocalDensity.current.fontScale >= LARGE_FONT_SCALE
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RvRadius.shapeM)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, RvRadius.shapeM)
-            .semantics(mergeDescendants = true) {}
-            .padding(RvSpace.m),
+            .semantics(mergeDescendants = true) {},
         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RvImage(
             product.imageName,
-            Modifier.size(width = 56.dp, height = 70.dp).clip(RvRadius.shapeS).background(Rv.Surface2),
+            Modifier.size(width = 56.dp, height = 70.dp).clip(RvRadius.shapeThumb).background(Rv.Surface),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            Text(product.name, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(product.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
-                listOfNotNull(size?.let { "SIZE $it" }, "QTY $quantity").joinToString(" · "),
-                style = RvType.monoS,
+                listOfNotNull(size?.let { "Size $it" }, "Qty $quantity").joinToString(" · "),
+                style = RvType.label,
                 color = Rv.TextMuted,
             )
+            if (stacked) Price(product.price * quantity)
         }
-        Price(product.price * quantity)
+        if (!stacked) Price(product.price * quantity)
     }
 }
 
-/** Labelled input used by checkout and payment forms. */
+/** Font scale from which summary lines stack the price under the text (Android's "largest" steps). */
+private const val LARGE_FONT_SCALE = 1.5f
+
+/**
+ * A checkout section (2b): its head in Title style (a heading for TalkBack) on a 48 row with an
+ * optional trailing text action in Muted ("Edit"), then [content] about 16 under the title and
+ * [spacing] apart. The scaffold's 24 gap plus the row's half height puts about 36 above the title,
+ * the 2b section rhythm, without [com.ravers.app.core.components.RvSectionHeader]'s own top padding
+ * stacking on the scaffold gap.
+ */
+@Composable
+internal fun CheckoutSection(
+    title: String,
+    modifier: Modifier = Modifier,
+    action: String? = null,
+    onAction: (() -> Unit)? = null,
+    spacing: Dp = RvSpace.m,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = RvSpace.touch), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                style = RvType.title,
+                color = Rv.Text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            if (action != null && onAction != null) {
+                TextAction(action, onAction, color = Rv.TextMuted, contentDescription = "$action, $title")
+            }
+        }
+        Spacer(Modifier.height(RvSpace.xs))
+        Column(verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+    }
+}
+
+/**
+ * Labelled input used by checkout and payment forms: the 2a [RvTextField] (label above, 52 tall,
+ * radius 16, 12% ring, 2dp bone focus ring, Signal-text error and Warning rings with a helper line).
+ * [height] is kept for callers; the field is 52 tall.
+ */
 @Composable
 fun CheckoutField(
     title: String,
@@ -243,59 +320,31 @@ fun CheckoutField(
     placeholder: String,
     modifier: Modifier = Modifier,
     keyboard: KeyboardType = KeyboardType.Text,
-    height: Dp = 52.dp,
+    @Suppress("UNUSED_PARAMETER") height: Dp = 52.dp,
     error: String? = null,
+    helper: String? = null,
+    warning: String? = null,
     onChange: (String) -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val stroke by animateColorAsState(
-        when {
-            error != null -> Rv.Red
-            focused -> Rv.BorderStrong
-            else -> Rv.Border
-        },
-        RvMotion.tween(RvMotion.FAST),
-        label = "fieldStroke",
+    RvTextField(
+        value = text,
+        onValueChange = onChange,
+        modifier = modifier,
+        label = title,
+        placeholder = placeholder,
+        helper = helper,
+        error = error,
+        warning = warning,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = keyboard == KeyboardType.Text),
     )
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-        Eyebrow(title)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(height)
-                .clip(RvRadius.shapeS)
-                .background(Rv.Surface0)
-                .border(1.dp, stroke, RvRadius.shapeS)
-                .padding(horizontal = RvSpace.m + RvSpace.xxs),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (text.isEmpty()) Text(placeholder, style = RvType.body, color = Rv.TextDim)
-            BasicTextField(
-                value = text,
-                onValueChange = onChange,
-                singleLine = true,
-                textStyle = RvType.body.copy(color = Rv.Text),
-                cursorBrush = SolidColor(Rv.Red),
-                keyboardOptions = KeyboardOptions(keyboardType = keyboard, autoCorrectEnabled = keyboard == KeyboardType.Text),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics {
-                        contentDescription = title
-                        if (error != null) stateDescription = error
-                    }
-                    .onFocusChanged { focused = it.isFocused },
-            )
-        }
-        error?.let { Text(it, style = RvType.bodyS, color = Rv.Red) }
-    }
 }
 
 /**
- * Segmented control with an animated red-tinted indicator. Each segment is a full
- * 48dp target that announces its role and selected state.
+ * Segmented control for checkout forms (2b, matching [com.ravers.app.core.components.RvSegmented]):
+ * an outlined pill track (no fill, 1dp Hairline 12 ring) and a Surface 3 pill indicator with a 10%
+ * ring (never red). Each segment is a full 48dp target that announces its role and selected state.
  *
- * - Concentric radii: the track is [RvRadius.m] with [RvSpace.xs] inner padding, so the
- *   indicator uses `RvRadius.m − RvSpace.xs`.
+ * - Pills inside a pill: the track's [RvSpace.xs] inner padding keeps the indicator concentric.
  * - Labels are one line and ellipsize; [badges] (e.g. counts) render as a separate small mono
  *   badge after the label instead of being concatenated into it.
  * - With [scrollable] (default: 4 or more segments) segments take their intrinsic width and the
@@ -314,8 +363,7 @@ fun SegmentedPicker(
     onSelect: (Int) -> Unit,
 ) {
     val reduced = LocalReducedMotion.current
-    val trackShape = RoundedCornerShape(RvRadius.m)
-    val indicatorRadius = RvRadius.m - RvSpace.xs
+    val trackShape = RvRadius.shapePill
     // Measured segment bounds (px, relative to the row's content), keyed by index.
     val lefts = remember(options.size) { mutableStateListOf(*Array(options.size) { 0f }) }
     val widths = remember(options.size) { mutableStateListOf(*Array(options.size) { 0f }) }
@@ -349,14 +397,13 @@ fun SegmentedPicker(
             if (reduced) scrollState.scrollTo(dest) else scrollState.animateScrollTo(dest, RvMotion.tweenSpec(reduced))
         }
     }
-    val fill = Rv.RedTint
-    val stroke = Rv.Red.copy(alpha = 0.55f)
+    val fill = Rv.Surface3
+    val stroke = Rv.Hairline10
     Box(
         modifier
             .fillMaxWidth()
             .clip(trackShape)
-            .background(Rv.Surface0)
-            .border(1.dp, Rv.Hairline, trackShape)
+            .border(1.dp, Rv.Hairline12, trackShape)
             .alpha(if (enabled) 1f else 0.5f)
             .padding(RvSpace.xs),
     ) {
@@ -367,7 +414,7 @@ fun SegmentedPicker(
                 .drawBehind {
                     val w = indicatorWidth.value
                     if (w <= 0f) return@drawBehind
-                    val r = CornerRadius(indicatorRadius.toPx())
+                    val r = CornerRadius(size.height / 2f)
                     val topLeft = Offset(indicatorLeft.value, 0f)
                     val box = Size(w, size.height)
                     drawRoundRect(fill, topLeft, box, r)
@@ -383,7 +430,7 @@ fun SegmentedPicker(
         ) {
             options.forEachIndexed { i, label ->
                 val isSelected = i == selected
-                val tint by animateColorAsState(if (isSelected) Rv.Text else Rv.TextDim, RvMotion.tween(RvMotion.FAST), label = "segmentTint")
+                val tint by animateColorAsState(if (isSelected) Rv.Text else Rv.TextMuted, RvMotion.tween(RvMotion.FAST), label = "segmentTint")
                 val badge = badges.getOrNull(i)
                 Row(
                     Modifier
@@ -407,8 +454,8 @@ fun SegmentedPicker(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        label.uppercase(),
-                        style = RvType.eyebrow,
+                        label,
+                        style = if (isSelected) RvType.labelStrong else RvType.label,
                         color = tint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -428,11 +475,11 @@ private fun SegmentBadge(text: String, selected: Boolean) {
     Box(
         Modifier
             .clip(RvRadius.pill)
-            .background(if (selected) Rv.Red else Rv.Surface2)
+            .background(if (selected) Rv.Text else Rv.Surface2)
             .padding(horizontal = RvSpace.xs + RvSpace.xxs, vertical = RvSpace.xxs),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = RvType.monoS, color = if (selected) Rv.OnRed else Rv.TextMuted, maxLines = 1, softWrap = false)
+        Text(text, style = RvType.monoS, color = if (selected) Rv.Ink else Rv.TextMuted, maxLines = 1, softWrap = false)
     }
 }
 
@@ -444,9 +491,10 @@ fun <T> MenuPicker(label: String, value: T, options: List<T>, display: (T) -> St
         Modifier
             .fillMaxWidth()
             .heightIn(min = RvSpace.touch)
-            .clip(RvRadius.shapeS)
-            .background(Rv.Surface0)
-            .border(1.dp, Rv.Border, RvRadius.shapeS)
+            .heightIn(min = 52.dp)
+            .clip(RvRadius.shapeControl)
+            .background(Rv.Surface1)
+            .border(1.dp, Rv.Border, RvRadius.shapeControl)
             .semantics(mergeDescendants = true) { stateDescription = display(value) }
             .pressable(role = Role.DropdownList, pressedScale = 1f) { open = true }
             .padding(start = RvSpace.m + RvSpace.xxs, end = RvSpace.s),
@@ -455,8 +503,8 @@ fun <T> MenuPicker(label: String, value: T, options: List<T>, display: (T) -> St
         Text(label, style = RvType.body, color = Rv.TextMuted, modifier = Modifier.weight(1f))
         Box {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                Text(display(value), style = RvType.titleS, color = Rv.Text)
-                Icon(RvIcons.of("chevron.down"), null, tint = Rv.Red, modifier = Modifier.size(18.dp))
+                Text(display(value), style = RvType.bodyStrong, color = Rv.Text)
+                Icon(RvIcons.of("rv.expand"), null, tint = Rv.TextMuted, modifier = Modifier.size(20.dp))
             }
             DropdownMenu(open, onDismissRequest = { open = false }) {
                 options.forEach { option ->
@@ -484,7 +532,7 @@ fun PaymentMethodFields(draft: PaymentMethodDraft, editing: Boolean = false, onC
             CheckoutField("UPI ID", draft.upiID, "name@bank", keyboard = KeyboardType.Email) {
                 onChange(draft.copy(upiID = it))
             }
-            Text("Enter your UPI ID. Never enter a UPI PIN.", style = RvType.bodyS, color = Rv.TextMuted)
+            Text("Enter your UPI ID. Never enter a UPI PIN.", style = RvType.caption, color = Rv.TextDim)
         } else {
             CheckoutField("Name on card", draft.cardholderName, "Name") { onChange(draft.copy(cardholderName = it)) }
             MenuPicker("Card network", draft.cardBrand, PaymentMethodDraft.BRANDS, { it }) { onChange(draft.copy(cardBrand = it)) }
@@ -501,8 +549,8 @@ fun PaymentMethodFields(draft: PaymentMethodDraft, editing: Boolean = false, onC
             }
             Text(
                 "This saves a card preference only. Full card details will be entered securely when payments are available.",
-                style = RvType.bodyS,
-                color = Rv.TextMuted,
+                style = RvType.caption,
+                color = Rv.TextDim,
             )
         }
     }
@@ -518,7 +566,11 @@ fun paymentIsValid(methods: List<PaymentMethod>, selectedID: String?, draft: Pay
     return draft.isValid()
 }
 
-/** A selectable row: radio semantics, red stroke when selected. */
+/**
+ * A selectable payment/tier row (2b): min 64, radius 24 like the cards around it, 16 side padding.
+ * Unselected rows are outlined (Base, 1dp Hairline 12 ring); the selected row sits on Surface 1 with
+ * a 1.5dp bone ring and a bone radio. Red never marks selection.
+ */
 @Composable
 internal fun ChoiceRow(
     selected: Boolean,
@@ -527,17 +579,18 @@ internal fun ChoiceRow(
     onClick: () -> Unit,
     content: @Composable RowScope.() -> Unit,
 ) {
-    val stroke by animateColorAsState(if (selected) Rv.Red else Rv.Hairline, RvMotion.tween(RvMotion.FAST), label = "choiceStroke")
-    val fill by animateColorAsState(if (selected) Rv.RedTint else Rv.Surface, RvMotion.tween(RvMotion.FAST), label = "choiceFill")
+    val stroke by animateColorAsState(if (selected) Rv.Text else Rv.Hairline12, RvMotion.tween(RvMotion.FAST), label = "choiceStroke")
+    val fill by animateColorAsState(if (selected) Rv.Surface1 else Rv.Background, RvMotion.tween(RvMotion.FAST), label = "choiceFill")
     Row(
         modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .clip(RvRadius.shapeM)
+            .clip(RvRadius.shapeCard)
             .background(fill)
-            .border(1.dp, stroke, RvRadius.shapeM)
+            .border(if (selected) 1.5.dp else 1.dp, stroke, RvRadius.shapeCard)
             .semantics(mergeDescendants = true) { this.selected = selected }
             .pressable(enabled = enabled, role = Role.RadioButton, pressedScale = 0.985f, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.6f)
             .padding(horizontal = RvSpace.l, vertical = RvSpace.m),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
@@ -547,13 +600,19 @@ internal fun ChoiceRow(
     }
 }
 
+/** 40dp icon tile (Surface 2, radius 12) with a 20dp bone glyph, for payment rows. */
+@Composable
+internal fun PayIconTile(symbol: String) {
+    RvIconTile(RvIcons.of(symbol))
+}
+
 @Composable
 private fun RadioDot(selected: Boolean) {
     Box(
-        Modifier.size(20.dp).clip(RvRadius.pill).border(1.5.dp, if (selected) Rv.Red else Rv.BorderStrong, RvRadius.pill),
+        Modifier.size(20.dp).clip(RvRadius.pill).border(if (selected) 2.dp else 1.5.dp, if (selected) Rv.Text else Rv.ControlStroke, RvRadius.pill),
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) Box(Modifier.size(10.dp).clip(RvRadius.pill).background(Rv.Red))
+        if (selected) Box(Modifier.size(10.dp).clip(RvRadius.pill).background(Rv.Text))
     }
 }
 
@@ -570,14 +629,13 @@ fun CheckoutPaymentChoice(
     gatewayCheckout: Boolean = false,
 ) {
     if (gatewayCheckout) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Payment")
+        CheckoutSection("Payment") {
             if (tokens != null) TokensChoice(tokens, tokensSelected, enabled = true, onSelectTokens)
             ChoiceRow(selected = !tokensSelected, enabled = true, onClick = { onSelect(null) }) {
-                Icon(RvIcons.of("creditcard"), null, tint = Rv.Red, modifier = Modifier.size(20.dp))
+                PayIconTile("creditcard")
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                    Text(GATEWAY_CHOICE_TITLE, style = RvType.titleS, color = Rv.Text, maxLines = 2)
-                    Text("Choose how to pay on the next screen", style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
+                    Text(GATEWAY_CHOICE_TITLE, style = RvType.body, color = Rv.Text, maxLines = 2)
+                    Text("Choose how to pay on the next screen", style = RvType.caption, color = Rv.TextDim, maxLines = 2)
                 }
             }
         }
@@ -589,50 +647,50 @@ fun CheckoutPaymentChoice(
     LaunchedEffect(Unit) { store.load() }
     val enabled = !store.isBusy
 
-    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        SectionHeader("Payment preference")
+    CheckoutSection("Payment preference") {
         if (tokens != null) TokensChoice(tokens, tokensSelected, enabled, onSelectTokens)
         if (store.isLoading && store.methods.isEmpty()) {
-            Box(Modifier.fillMaxWidth().height(64.dp), contentAlignment = Alignment.Center) { RvLoader(height = 20.dp, barWidth = 3.dp) }
+            // Skeleton in the shape of the payment rows.
+            repeat(2) {
+                Skeleton(
+                    Modifier.fillMaxWidth().height(64.dp).semantics { contentDescription = "Loading saved payment preferences" },
+                    shape = RvRadius.shapeCard,
+                )
+            }
         }
         store.methods.forEach { method ->
             val valid = PaymentMethodDraft.from(method).isValid()
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
                 ChoiceRow(selected = !tokensSelected && selectedID == method.id, enabled = enabled, onClick = { onSelect(method.id) }) {
-                    Icon(
-                        RvIcons.of(if (method.kind == PaymentMethod.Kind.UPI) "indianrupeesign.circle" else "creditcard"),
-                        null,
-                        tint = Rv.Red,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    PayIconTile(if (method.kind == PaymentMethod.Kind.UPI) "indianrupeesign.circle" else "creditcard")
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                        Text(method.label, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(method.detail, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(method.label, style = RvType.body, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(method.detail, style = RvType.caption, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!valid) Text("Update this preference before checkout.", style = RvType.bodyS, color = Rv.Red, modifier = Modifier.weight(1f))
+                    if (!valid) RvInlineError("Update this preference before checkout.", Modifier.weight(1f), warning = true)
                     else Spacer(Modifier.weight(1f))
-                    TextAction("EDIT", { editingMethod = method }, enabled = enabled)
+                    TextAction("Edit", { editingMethod = method }, enabled = enabled, contentDescription = "Edit ${method.label}")
                 }
             }
         }
         if (store.methods.isNotEmpty()) {
             ChoiceRow(selected = !tokensSelected && selectedID == null, enabled = enabled, onClick = { onSelect(null) }) {
-                Icon(RvIcons.of("plus"), null, tint = Rv.Red, modifier = Modifier.size(20.dp))
-                Text("Use a new UPI ID or card", style = RvType.titleS, color = Rv.Text, modifier = Modifier.weight(1f))
+                PayIconTile("rv.add")
+                Text("Use a new UPI ID or card", style = RvType.body, color = Rv.Text, modifier = Modifier.weight(1f))
             }
         }
         if (selectedID == null && !tokensSelected) {
             PaymentMethodFields(draft, onChange = onDraftChange)
             Text(
                 "Saved to your account for your next checkout. You can edit or remove it in Accounts & Settings.",
-                style = RvType.bodyS,
+                style = RvType.caption,
                 color = Rv.TextDim,
             )
         }
         store.errorMessage?.let {
-            RvBanner(it, actionTitle = "RETRY", onAction = { scope.launch { store.load() } })
+            RvBanner(it, actionTitle = "Try again", onAction = { scope.launch { store.load() } })
         }
     }
 
@@ -646,10 +704,17 @@ const val GATEWAY_CHOICE_TITLE = "Pay with UPI, card or netbanking"
 @Composable
 private fun TokensChoice(tokens: TokenOption, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
     ChoiceRow(selected = selected, enabled = enabled && tokens.enabled, onClick = onSelect) {
-        RaveTokenSymbol(size = 22.dp)
+        Box(Modifier.size(40.dp).clip(RvRadius.shapeThumb).background(Rv.Surface), contentAlignment = Alignment.Center) {
+            RaveTokenSymbol(size = 20.dp)
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text("Rave Tokens", style = RvType.titleS, color = Rv.Text, maxLines = 1)
-            Text(tokens.hint, style = RvType.bodyS, color = if (tokens.enabled) Rv.TextMuted else Rv.TextDim, maxLines = 2)
+            Text("Rave Tokens", style = RvType.body, color = Rv.Text, maxLines = 1)
+            Text(
+                if (tokens.enabled) "${tokens.hint} · ${RaveTokens.number(tokens.balance)} in your wallet" else tokens.hint,
+                style = RvType.caption.copy(fontFeatureSettings = "tnum"),
+                color = Rv.TextDim,
+                maxLines = 2,
+            )
         }
     }
 }
@@ -673,29 +738,26 @@ fun PaymentPreferenceEditor(method: PaymentMethod?, onDismiss: () -> Unit) {
                     .widthIn(max = CheckoutMaxWidth)
                     .fillMaxWidth()
                     .clip(SheetShape)
-                    .background(Rv.Surface)
-                    .border(1.dp, Rv.Border, SheetShape)
+                    .background(Rv.Surface1)
+                    .border(1.dp, Rv.Hairline9, SheetShape)
                     .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = RvSpace.gutter, vertical = RvSpace.l),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.l),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                        Eyebrow("Payment preference", color = Rv.Red)
-                        Text(
-                            if (method == null) "ADD PREFERENCE" else "EDIT PREFERENCE",
-                            style = RvType.displayS,
-                            color = Rv.Text,
-                            modifier = Modifier.semantics { heading() },
-                        )
-                    }
-                    CircleIconButton("xmark", contentDescription = "Cancel", enabled = !isSaving, onClick = onDismiss)
+                    Text(
+                        if (method == null) "Add payment preference" else "Edit payment preference",
+                        style = RvType.title,
+                        color = Rv.Text,
+                        modifier = Modifier.weight(1f).semantics { heading() },
+                    )
+                    RvIconButton("rv.close", contentDescription = "Cancel", onClick = onDismiss, enabled = !isSaving)
                 }
                 PaymentMethodFields(draft, editing = method != null) { draft = it }
-                errorMessage?.let { RvBanner(it) }
+                errorMessage?.let { RvInlineError(it) }
                 RvButton(
-                    "SAVE PREFERENCE",
+                    "Save preference",
                     onClick = {
                         if (isSaving) return@RvButton
                         isSaving = true
@@ -713,6 +775,8 @@ fun PaymentPreferenceEditor(method: PaymentMethod?, onDismiss: () -> Unit) {
                     },
                     enabled = !store.isBusy && draft.isValid(),
                     loading = isSaving,
+                    loadingTitle = "Saving…",
+                    disabledReason = if (!isSaving && !draft.isValid()) "Fill in every field above first" else null,
                 )
             }
         }
@@ -753,9 +817,9 @@ fun TestPaymentGateway(
             Modifier
                 .widthIn(max = CheckoutMaxWidth)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = RvRadius.l, topEnd = RvRadius.l))
-                .background(Rv.Surface)
-                .border(1.dp, Rv.Border, RoundedCornerShape(topStart = RvRadius.l, topEnd = RvRadius.l))
+                .clip(RvRadius.shapeSheetTop)
+                .background(Rv.Surface1)
+                .border(1.dp, Rv.Hairline9, RvRadius.shapeSheetTop)
                 .pointerInput(Unit) { detectTapGestures { } }
                 .navigationBarsPadding()
                 .padding(horizontal = RvSpace.gutter, vertical = RvSpace.xl)
@@ -765,7 +829,7 @@ fun TestPaymentGateway(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                 Chip("Test mode", background = Rv.Warning.copy(alpha = 0.16f), color = Rv.Warning)
-                Eyebrow("RAVERS.IN Pay")
+                Text("RAVERS.IN Pay", style = RvType.label, color = Rv.TextMuted)
             }
             AnimatedContent(phase, label = "testPay") { p ->
                 Column(
@@ -775,31 +839,43 @@ fun TestPaymentGateway(
                 ) {
                     when (p) {
                         TestPaymentPhase.Review -> {
-                            Price(amount, style = RvType.price.copy(fontSize = RvType.displayL.fontSize, lineHeight = RvType.displayL.lineHeight))
+                            Price(amount, style = RvType.displayL.copy(fontFeatureSettings = "tnum"))
                             Text(
                                 "Payments are simulated until a gateway is connected. Tapping Pay approves this instantly and charges nothing.",
-                                style = RvType.bodyS,
+                                style = RvType.label,
                                 color = Rv.TextMuted,
                                 textAlign = TextAlign.Center,
                             )
-                            RvButton("PAY ${Fmt.rupees(amount)}", onPay, leadingSymbol = "lock.fill")
+                            RvButton("Pay ${Fmt.rupees(amount)}", onPay, leadingSymbol = "lock", loadingTitle = "Paying…")
                             RvButton("Cancel", onCancel, variant = RvButtonVariant.Ghost, height = 48.dp)
                         }
                         TestPaymentPhase.Processing -> {
-                            RvLoader(height = 36.dp, barWidth = 5.dp)
-                            Text("PROCESSING PAYMENT…", style = RvType.eyebrow, color = Rv.Text)
-                            Text("Don't close the app.", style = RvType.bodyS, color = Rv.TextDim)
+                            RvSpinner(size = 24.dp)
+                            Text(
+                                "Processing Payment",
+                                style = RvType.displayL,
+                                color = Rv.Text,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            Text("Don't close the app.", style = RvType.label, color = Rv.TextMuted)
                         }
                         TestPaymentPhase.Approved -> {
                             Box(
-                                Modifier.size(72.dp).clip(RvRadius.pill).background(Rv.Success.copy(alpha = 0.14f))
-                                    .border(1.dp, Rv.Success.copy(alpha = 0.5f), RvRadius.pill),
+                                Modifier.size(56.dp).clip(RvRadius.pill).background(Rv.Surface)
+                                    .border(1.5.dp, Rv.Success, RvRadius.pill),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(RvIcons.of("checkmark"), null, tint = Rv.Success, modifier = Modifier.size(32.dp))
+                                Icon(RvIcons.of("rv.done"), null, tint = Rv.Success, modifier = Modifier.size(24.dp))
                             }
-                            Text("PAYMENT APPROVED", style = RvType.displayS, color = Rv.Text)
-                            Text("Test payment · no money charged", style = RvType.monoS, color = Rv.TextDim)
+                            Text(
+                                "Payment Approved",
+                                style = RvType.displayL,
+                                color = Rv.Text,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            Text("Test payment · no money charged", style = RvType.caption, color = Rv.TextDim)
                         }
                     }
                 }
@@ -808,7 +884,11 @@ fun TestPaymentGateway(
     }
 }
 
-/** − n + for a quantity from 1 to [max]; [name] labels the buttons for TalkBack. */
+/**
+ * − n + for a quantity from 1 to [max]; [name] labels the buttons for TalkBack. One outlined pill
+ * (2b: no fill, 1dp Hairline 14 ring, like the token pill) holds two 48dp Remove/Add glyphs and a
+ * tabular count.
+ */
 @Composable
 fun QuantityStepper(
     quantity: Int,
@@ -819,33 +899,31 @@ fun QuantityStepper(
     onIncrement: () -> Unit,
 ) {
     Row(
-        Modifier.clip(RvRadius.shapeS).background(Rv.Surface0).border(1.dp, Rv.Border, RvRadius.shapeS),
+        Modifier.clip(RvRadius.shapePill).border(1.dp, Rv.Hairline14, RvRadius.shapePill),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircleIconButton(
-            "minus",
-            size = 32.dp,
-            iconSize = 14.dp,
-            background = Rv.Surface0,
+        RvIconButton(
+            "rv.remove",
             contentDescription = "Decrease quantity of $name",
-            enabled = enabled && quantity > 1,
             onClick = onDecrement,
+            iconSize = 20.dp,
+            enabled = enabled && quantity > 1,
         )
         Text(
             "$quantity",
-            style = RvType.mono,
+            style = RvType.bodyStrong.copy(fontFeatureSettings = "tnum"),
             color = Rv.Text,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.widthIn(min = 24.dp).semantics { contentDescription = "Quantity $quantity" },
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .widthIn(min = 24.dp)
+                .semantics { contentDescription = "Quantity $quantity" },
         )
-        CircleIconButton(
-            "plus",
-            size = 32.dp,
-            iconSize = 14.dp,
-            background = Rv.Surface0,
+        RvIconButton(
+            "rv.add",
             contentDescription = "Increase quantity of $name",
-            enabled = enabled && quantity < max,
             onClick = onIncrement,
+            iconSize = 20.dp,
+            enabled = enabled && quantity < max,
         )
     }
 }

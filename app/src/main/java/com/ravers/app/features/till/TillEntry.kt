@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -27,8 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -52,9 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.BuildConfig
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
-import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.FullScreenCover
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvBanner
@@ -65,10 +64,16 @@ import com.ravers.app.core.components.RvConfirmDialog
 import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvErrorState
+import com.ravers.app.core.components.RvHeaderIconButton
 import com.ravers.app.core.components.RvIcons
+import com.ravers.app.core.components.RvListRow
 import com.ravers.app.core.components.RvLoader
+import com.ravers.app.core.components.RvSectionHeader
+import com.ravers.app.core.components.RvTag
+import com.ravers.app.core.components.RvTextField
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.Skeleton
+import com.ravers.app.core.components.SkeletonLine
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.components.rememberHaptics
@@ -154,14 +159,20 @@ private fun RegisterTillScreen() {
 private fun AssignmentCard(a: StaffAssignment, busy: Boolean, onPick: (String) -> Unit) {
     RvCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(a.title.uppercase(), style = RvType.displayS, color = Rv.Text, modifier = Modifier.weight(1f))
-            Chip(a.role.uppercase())
+            Text(a.title, style = RvType.title, color = Rv.Text, modifier = Modifier.weight(1f))
+            RvTag(roleLabel(a.role))
         }
         Spacer(Modifier.height(RvSpace.m))
-        if (a.vendors.isEmpty()) Text("No active bars or stalls for this event yet.", style = RvType.bodyS, color = Rv.TextDim)
-        a.vendors.forEach { v ->
-            RvButton(v.name, onClick = { onPick(v.id) }, variant = RvButtonVariant.Secondary, height = 48.dp, loading = busy,
-                modifier = Modifier.padding(top = RvSpace.s))
+        if (a.vendors.isEmpty()) Text("No active bars or stalls for this event yet.", style = RvType.label, color = Rv.TextMuted)
+        a.vendors.forEachIndexed { i, v ->
+            RvListRow(
+                title = v.name,
+                symbol = "rv.shop",
+                showDivider = i < a.vendors.lastIndex,
+                enabled = !busy,
+                onClickLabel = "Set up this till for ${v.name}",
+                onClick = { onPick(v.id) },
+            )
         }
     }
 }
@@ -187,22 +198,22 @@ private fun TillScreen() {
     val info = till.info
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
         RvTopBar(onBack = { nav.pop() }, title = info?.till?.vendorName ?: "Staff till") {
-            CircleIconButton("clock", contentDescription = "Recent payments") { showPayments = true }
-            if (till.isOrganizer) CircleIconButton("doc.text", contentDescription = "Organizer tools") { showOrganizer = true }
+            RvHeaderIconButton(RvIcons.of("clock"), "Recent payments", onClick = { showPayments = true })
+            if (till.isOrganizer) RvHeaderIconButton(RvIcons.of("doc.text"), "Organizer tools", onClick = { showOrganizer = true })
         }
         when {
             info == null && till.errorMessage != null ->
                 RvErrorState(till.errorMessage ?: "", onRetry = { session.scope.launch { till.sync() } }, title = "Till offline")
-            info == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RvLoader() }
+            info == null -> TillSkeleton()
             else -> {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
                 ) {
-                    Eyebrow(info.event.name, modifier = Modifier.weight(1f))
-                    Chip(info.role.uppercase())
-                    TextAction("SWITCH", { confirmSwitch = true }, color = Rv.TextMuted)
+                    Text(info.event.name, style = RvType.label, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    RvTag(roleLabel(info.role))
+                    TextAction("Switch till", { confirmSwitch = true }, color = Rv.TextMuted)
                 }
                 if (info.event.status != "open") {
                     RvBanner("This event is closed. The till can't take payments.", Modifier.padding(RvSpace.gutter))
@@ -232,6 +243,11 @@ private fun TillScreen() {
                     onClear = { till.newOrder() },
                     onCharge = { scanning = true },
                     enabled = till.total > 0 && info.event.status == "open",
+                    disabledReason = when {
+                        info.event.status != "open" -> "This event is closed, so the till can't take payments."
+                        till.total <= 0 -> "Add an item to the order first"
+                        else -> null
+                    },
                 )
             }
         }
@@ -286,28 +302,30 @@ private fun MenuGrid(menu: List<MenuItem>, quantities: Map<String, Int>, modifie
     ) {
         items(menu, key = { it.id }) { item ->
             val q = quantities[item.id] ?: 0
+            // Tile: Surface 2 + 8% ring; in the order: Surface 3 + 1.5dp bone ring and the count (never red).
             Column(
                 Modifier
-                    .clip(RvRadius.shapeM)
-                    .background(if (q > 0) Rv.RedTint else Rv.Surface)
-                    .border(1.dp, if (q > 0) Rv.Red else Rv.Hairline, RvRadius.shapeM)
+                    .clip(RvRadius.shapeControl)
+                    .background(if (q > 0) Rv.Surface3 else Rv.Surface)
+                    .border(if (q > 0) 1.5.dp else 1.dp, if (q > 0) Rv.Text else Rv.Hairline8, RvRadius.shapeControl)
                     .semantics(mergeDescendants = true) { contentDescription = "${item.name}, ${Fmt.rupees(item.price)}, $q in order" }
-                    .pressable { haptics.tick(); onAdd(item) }
+                    .pressable(onClickLabel = "Add one ${item.name}") { haptics.tick(); onAdd(item) }
                     .padding(RvSpace.m)
                     .heightIn(min = 92.dp),
             ) {
-                Text(item.name, style = RvType.titleS, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(item.name, style = RvType.labelStrong, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.weight(1f, fill = false).height(RvSpace.s))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(Fmt.rupees(item.price), style = RvType.price, color = Rv.TextMuted, modifier = Modifier.weight(1f))
                     if (q > 0) {
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).background(Rv.Surface2)
-                                .semantics { contentDescription = "Remove one ${item.name}" }
-                                .pressable { haptics.tick(); onRemove(item) },
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(RvIcons.of("minus"), null, tint = Rv.Text, modifier = Modifier.size(14.dp)) }
-                        Text("×$q", style = RvType.price, color = Rv.Text, modifier = Modifier.padding(start = RvSpace.s))
+                        CircleIconButton(
+                            "rv.remove",
+                            size = 32.dp,
+                            iconSize = 16.dp,
+                            background = Rv.Surface,
+                            contentDescription = "Remove one ${item.name}",
+                        ) { haptics.tick(); onRemove(item) }
+                        Text("×$q", style = RvType.price, color = Rv.Text, modifier = Modifier.padding(start = RvSpace.xs))
                     }
                 }
             }
@@ -316,19 +334,38 @@ private fun MenuGrid(menu: List<MenuItem>, quantities: Map<String, Int>, modifie
 }
 
 @Composable
-private fun OrderBar(total: Long, canClear: Boolean, onClear: () -> Unit, onCharge: () -> Unit, enabled: Boolean) {
+private fun OrderBar(
+    total: Long,
+    canClear: Boolean,
+    onClear: () -> Unit,
+    onCharge: () -> Unit,
+    enabled: Boolean,
+    disabledReason: String? = null,
+) {
     Column(
-        Modifier.fillMaxWidth().background(Rv.Surface).padding(RvSpace.gutter),
+        Modifier.fillMaxWidth().background(Rv.Surface1)
+            .drawBehind { drawLine(Rv.Hairline8, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
+            .padding(RvSpace.gutter),
         verticalArrangement = Arrangement.spacedBy(RvSpace.m),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Eyebrow("Order total")
-                Text(Fmt.rupees(total), style = RvType.displayM, color = Rv.Text)
+            Row(
+                Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+            ) {
+                Text("Order total", style = RvType.label, color = Rv.TextMuted)
+                Text(Fmt.rupees(total), style = RvType.readoutM, color = Rv.Text)
             }
-            if (canClear) TextAction("CLEAR", onClear, color = Rv.TextMuted)
+            if (canClear) TextAction("Clear order", onClear, color = Rv.TextMuted)
         }
-        RvButton("SCAN TO CHARGE ${Fmt.rupees(total)}", onCharge, enabled = enabled, leadingSymbol = "qrcode")
+        RvButton(
+            "Scan to charge ${Fmt.rupees(total)}",
+            onCharge,
+            enabled = enabled,
+            leadingSymbol = "rv.qr",
+            disabledReason = if (!enabled) disabledReason else null,
+        )
     }
 }
 
@@ -357,9 +394,9 @@ private fun ChargeScreen(onClose: () -> Unit) {
                 )
                 Column(Modifier.fillMaxWidth().statusBarsPadding().padding(RvSpace.gutter)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircleIconButton("xmark", contentDescription = "Close scanner", onClick = onClose)
+                        CircleIconButton("rv.close", contentDescription = "Close scanner", onClick = onClose)
                         Spacer(Modifier.weight(1f))
-                        Text("CHARGE ${Fmt.rupees(till.total)}", style = RvType.titleM, color = Rv.Text)
+                        Text("Charge ${Fmt.rupees(till.total)}", style = RvType.readoutM, color = Rv.Text)
                     }
                 }
             }
@@ -370,7 +407,7 @@ private fun ChargeScreen(onClose: () -> Unit) {
             ) {
                 RvLoader(height = 36.dp, barWidth = 5.dp)
                 Spacer(Modifier.height(RvSpace.l))
-                Text("CHECKING PAYMENT…", style = RvType.eyebrow, color = Rv.Text)
+                Text("Checking payment…", style = RvType.body, color = Rv.Text)
             }
             is RedeemState.Done -> ResultView(state, onClose = onClose)
         }
@@ -383,7 +420,6 @@ private fun ResultView(state: RedeemState.Done, onClose: () -> Unit) {
     val till = session.till
     val outcome = state.outcome
     val approved = outcome is RedeemOutcome.Approved
-    val tint = if (approved) Rv.Success else Rv.Red
     Column(
         Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(RvSpace.gutter)
             .semantics { liveRegion = LiveRegionMode.Assertive },
@@ -391,28 +427,36 @@ private fun ResultView(state: RedeemState.Done, onClose: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.size(120.dp).clip(CircleShape).background(tint.copy(alpha = 0.14f)).border(2.dp, tint.copy(alpha = 0.6f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(RvIcons.of(if (approved) "checkmark" else "xmark"), null, tint = tint, modifier = Modifier.size(56.dp))
+        // Paid: Success fill + check. Not paid: Signal-text ring + cross. Words differ too, never colour alone.
+        if (approved) {
+            Box(Modifier.size(88.dp).clip(CircleShape).background(Rv.Success), contentAlignment = Alignment.Center) {
+                Icon(RvIcons.Done, null, tint = Rv.Ink, modifier = Modifier.size(44.dp))
+            }
+        } else {
+            Box(Modifier.size(88.dp).border(2.dp, Rv.RedText, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(RvIcons.Close, null, tint = Rv.RedText, modifier = Modifier.size(44.dp))
+            }
         }
         if (outcome is RedeemOutcome.Approved) {
-            Text(Fmt.rupees(outcome.amount), style = RvType.displayXL, color = Rv.Text)
-            Text(state.message.uppercase(), style = RvType.displayS, color = Rv.Success, textAlign = TextAlign.Center)
+            Text(Fmt.rupees(outcome.amount), style = RvType.displayXL.copy(fontFeatureSettings = "tnum"), color = Rv.Text)
+            Text(state.message, style = RvType.title, color = Rv.Success, textAlign = TextAlign.Center)
             Text("Customer's balance: ${Fmt.rupees(outcome.balance)}", style = RvType.mono, color = Rv.TextMuted)
         } else {
-            Text(state.message, style = RvType.displayS, color = Rv.Text, textAlign = TextAlign.Center)
-            Text("Payment not taken", style = RvType.mono, color = Rv.TextMuted)
+            Text(state.message, style = RvType.title, color = Rv.Text, textAlign = TextAlign.Center)
+            Text("Payment not taken", style = RvType.label, color = Rv.RedText)
         }
         Spacer(Modifier.weight(1f))
         if (state.canRetry) {
-            RvButton("RETRY", { session.scope.launch { till.retry() } }, leadingSymbol = "arrow.clockwise")
+            RvButton("Try again", { session.scope.launch { till.retry() } }, leadingSymbol = "arrow.clockwise")
         }
         if (!approved) {
-            RvButton("SCAN AGAIN", { till.dismissResult() }, variant = RvButtonVariant.Secondary)
+            RvButton("Scan again", { till.dismissResult() }, variant = RvButtonVariant.Secondary)
         }
-        RvButton(if (approved) "NEXT ORDER" else "BACK TO ORDER", onClose, variant = if (approved) RvButtonVariant.Primary else RvButtonVariant.Ghost)
+        RvButton(
+            if (approved) "Next order" else "Back to order",
+            onClose,
+            variant = if (approved) RvButtonVariant.Primary else RvButtonVariant.Ghost,
+        )
     }
 }
 
@@ -432,7 +476,7 @@ private fun PaymentsScreen(onClose: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
         RvTopBar(onBack = onClose, title = "Recent payments")
         when {
-            !loaded && till.payments.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RvLoader() }
+            !loaded && till.payments.isEmpty() -> PaymentsSkeleton()
             till.payments.isEmpty() -> RvEmptyState(symbol = "shippingbox", title = "No payments yet", message = "Payments taken on this till show here.")
             else -> LazyColumn(contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.s)) {
                 items(till.payments, key = { it.paymentId }) { p ->
@@ -454,17 +498,23 @@ private fun PaymentsScreen(onClose: () -> Unit) {
 @Composable
 private fun PaymentRow(p: TillPayment, canRefund: Boolean, onRefund: () -> Unit, onBlock: (() -> Unit)?) {
     val at = parseInstant(p.acceptedAt)
-    Row(Modifier.fillMaxWidth().padding(vertical = RvSpace.m), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+    val time = at?.let { Fmt.time(it) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = RvSpace.s),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+    ) {
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Text(Fmt.rupees(p.amount), style = RvType.price, color = if (p.status == "reversed") Rv.TextDim else Rv.Text)
             Text(
-                listOfNotNull(at?.let { Fmt.time(it) }, if (p.status == "reversed") "Refunded" else null).joinToString(" · "),
-                style = RvType.bodyS,
+                listOfNotNull(time, if (p.status == "reversed") "Refunded" else null).joinToString(" · "),
+                style = RvType.caption,
                 color = Rv.TextDim,
             )
         }
-        if (onBlock != null) TextAction("BLOCK", onBlock, color = Rv.TextMuted)
-        if (canRefund) TextAction("REFUND", onRefund)
+        val what = listOfNotNull(Fmt.rupees(p.amount), time?.let { "at $it" }).joinToString(" ")
+        if (onBlock != null) TextAction("Block", onBlock, color = Rv.TextMuted, contentDescription = "Block the wallet that paid $what")
+        if (canRefund) TextAction("Refund", onRefund, contentDescription = "Refund $what")
     }
 }
 
@@ -486,20 +536,18 @@ private fun RefundDialog(payment: TillPayment, onDone: () -> Unit) {
                     style = RvType.body,
                     color = Rv.TextMuted,
                 )
-                OutlinedTextField(
+                RvTextField(
                     value = pin,
                     onValueChange = { v -> pin = v.filter(Char::isDigit).take(12); error = null },
-                    label = { Text("Supervisor PIN") },
+                    label = "Supervisor PIN",
+                    error = error,
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    isError = error != null,
-                    supportingText = error?.let { { Text(it) } },
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Rv.Red, cursorColor = Rv.Red, focusedLabelColor = Rv.Red),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 RvButton(
-                    "REFUND ${Fmt.rupees(payment.amount)}",
+                    "Refund ${Fmt.rupees(payment.amount)}",
                     onClick = {
                         session.scope.launch {
                             when (val r = till.refund(payment.paymentId, pin, "refund at till")) {
@@ -511,6 +559,7 @@ private fun RefundDialog(payment: TillPayment, onDone: () -> Unit) {
                     variant = RvButtonVariant.Destructive,
                     enabled = pin.length >= 4,
                     loading = till.isBusy,
+                    disabledReason = if (pin.length < 4) "Enter the supervisor PIN, at least 4 digits" else null,
                 )
             }
         }
@@ -570,10 +619,10 @@ private fun OrganizerScreen(onClose: () -> Unit) {
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = RvSpace.gutter),
             verticalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
-            SectionHeader("Settlement · ${till.info?.event?.name ?: ""}")
+            RvSectionHeader("Settlement", subtitle = till.info?.event?.name, top = RvSpace.s, bottom = 0.dp)
             val s = till.settlement?.takeIf { it.eid == eid }
             if (s == null) {
-                if (error == null) RvLoader() else Text(error ?: "", style = RvType.body, color = Rv.Warning)
+                if (error == null) SettlementSkeleton() else RvErrorState(error ?: "", onRetry = null, title = "Couldn't load the settlement")
             } else {
                 RvCard(Modifier.fillMaxWidth()) {
                     SettlementLine("Collected", s.totals.gross)
@@ -581,27 +630,27 @@ private fun OrganizerScreen(onClose: () -> Unit) {
                     SettlementLine("Platform fee (${s.feeBps / 100.0}%)".replace(".0%", "%"), -s.totals.fee)
                     RvDivider(Modifier.padding(vertical = RvSpace.s))
                     SettlementLine("Payable by RAVERS.IN", s.totals.payable, strong = true)
-                    Text("${s.totals.payments} payments · ${Fmt.rupees(s.forfeitedTotal)} expired unused", style = RvType.bodyS, color = Rv.TextDim)
+                    Text("${s.totals.payments} payments · ${Fmt.rupees(s.forfeitedTotal)} expired unused", style = RvType.caption.copy(fontFeatureSettings = "tnum"), color = Rv.TextDim)
                 }
                 if (s.organizers.size > 1) {
                     s.organizers.forEach { o ->
                         RvCard(Modifier.fillMaxWidth()) {
-                            Text(o.name, style = RvType.titleS, color = Rv.Text)
+                            Text(o.name, style = RvType.bodyStrong, color = Rv.Text)
                             SettlementLine("Payable", o.payable)
                         }
                     }
                 }
-                Text("Payouts are sent by bank transfer 7 days after the event.", style = RvType.bodyS, color = Rv.TextDim)
+                Text("Payouts are sent by bank transfer 7 days after the event.", style = RvType.caption, color = Rv.TextDim)
             }
-            SectionHeader("Safety")
-            RvButton("BLOCK A WALLET (SCAN ITS CODE)", { scanToBlock = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "lock.fill")
-            SectionHeader("End of event")
-            Text(
-                "Closing the event stops all payments. Tokens attendees didn't spend expire. You can close it once the event has ended.",
-                style = RvType.bodyS,
-                color = Rv.TextMuted,
+            RvSectionHeader("Safety", top = RvSpace.l, bottom = 0.dp)
+            RvButton("Block a wallet (scan its code)", { scanToBlock = true }, variant = RvButtonVariant.Secondary, leadingSymbol = "lock.fill")
+            RvSectionHeader(
+                "End of event",
+                subtitle = "Closing the event stops all payments. Tokens attendees didn't spend expire. You can close it once the event has ended.",
+                top = RvSpace.l,
+                bottom = 0.dp,
             )
-            RvButton("CLOSE EVENT", { confirmClose = true }, variant = RvButtonVariant.Destructive, loading = closing)
+            RvButton("Close event", { confirmClose = true }, variant = RvButtonVariant.Destructive, loading = closing, loadingTitle = "Closing…")
             Spacer(Modifier.height(RvSpace.xl))
         }
     }
@@ -613,7 +662,7 @@ private fun OrganizerScreen(onClose: () -> Unit) {
                 scanToBlock = false
             })
             Box(Modifier.statusBarsPadding().padding(RvSpace.gutter)) {
-                CircleIconButton("xmark", contentDescription = "Close scanner") { scanToBlock = false }
+                CircleIconButton("rv.close", contentDescription = "Close scanner") { scanToBlock = false }
             }
         }
     }
@@ -648,8 +697,61 @@ private fun OrganizerScreen(onClose: () -> Unit) {
 @Composable
 private fun SettlementLine(label: String, amount: Long, strong: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(vertical = RvSpace.xs).semantics(mergeDescendants = true) {}) {
-        Text(label, style = if (strong) RvType.titleS else RvType.body, color = Rv.Text, modifier = Modifier.weight(1f))
+        Text(label, style = if (strong) RvType.bodyStrong else RvType.body, color = Rv.Text, modifier = Modifier.weight(1f))
         Text(Fmt.rupees(amount), style = RvType.price, color = if (strong) Rv.Text else Rv.TextMuted)
+    }
+}
+
+// endregion
+
+// region Shared bits ------------------------------------------------------------------------------
+
+/** "Supervisor", "Cashier": the staff role in sentence case (it arrives lowercase or in caps). */
+private fun roleLabel(role: String): String = role.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+/** Loading the till: tile-shaped skeletons in the menu grid's own shapes (static under reduced motion). */
+@Composable
+private fun TillSkeleton() {
+    Column(Modifier.fillMaxWidth().padding(RvSpace.gutter), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+        SkeletonLine(Modifier.fillMaxWidth(0.5f))
+        Spacer(Modifier.height(RvSpace.s))
+        repeat(3) {
+            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                Skeleton(Modifier.weight(1f).height(92.dp), shape = RvRadius.shapeControl)
+                Skeleton(Modifier.weight(1f).height(92.dp), shape = RvRadius.shapeControl)
+            }
+        }
+    }
+}
+
+/** Loading recent payments: row-shaped skeletons. */
+@Composable
+private fun PaymentsSkeleton() {
+    Column(Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.s)) {
+        repeat(5) {
+            Column(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(vertical = RvSpace.m), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                SkeletonLine(Modifier.fillMaxWidth(0.25f), height = 16.dp)
+                SkeletonLine(Modifier.fillMaxWidth(0.4f), height = 12.dp)
+            }
+            RvDivider()
+        }
+    }
+}
+
+/** Loading the settlement: the card's lines as skeletons. */
+@Composable
+private fun SettlementSkeleton() {
+    Column(
+        // The settlement card's own shape: outlined, radius 24, 20 padding.
+        Modifier.fillMaxWidth().border(1.dp, Rv.Hairline12, RvRadius.shapeCard).padding(RvSpace.cardInner),
+        verticalArrangement = Arrangement.spacedBy(RvSpace.m),
+    ) {
+        repeat(4) {
+            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+                SkeletonLine(Modifier.weight(1f))
+                SkeletonLine(Modifier.width(72.dp))
+            }
+        }
     }
 }
 

@@ -52,8 +52,8 @@ object AppImages {
     fun isRemote(name: String) = name.startsWith("http://") || name.startsWith("https://")
 }
 
-/** Default fallback: the themed red-to-black wash used when an asset is missing. */
-val RvFallbackBrush = Brush.linearGradient(listOf(Rv.RedDeep, Color.Black))
+/** Default fallback when an asset is missing or fails: a Surface 2 matte (2a: no red wash). */
+val RvFallbackBrush: Brush = androidx.compose.ui.graphics.SolidColor(Rv.Surface)
 
 /**
  * Shows a bundled asset, a remote URL or raw JPEG bytes, falling back to [fallback]
@@ -69,7 +69,7 @@ fun RvImage(
     contentDescription: String? = null,
     fallback: @Composable (Modifier) -> Unit = { Box(it.background(RvFallbackBrush)) },
 ) {
-    // `fallback` only covers "no image at all"; a failed load shows the same red wash.
+    // `fallback` only covers "no image at all"; a failed load shows the same matte.
     // A server poster is `bundled:<name>` (a drawable) or a Storage URL.
     val key = name?.removePrefix("bundled:")
     val res = key?.let { AppImages.resource(it) }

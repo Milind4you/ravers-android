@@ -1,15 +1,9 @@
 package com.ravers.app.features.home
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +14,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -50,11 +43,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selectableGroup
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalAppNavigator
 import com.ravers.app.app.LocalNavigator
@@ -63,21 +56,21 @@ import com.ravers.app.app.LocalWishlist
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.DisabledReason
 import com.ravers.app.core.components.FullScreenCover
-import com.ravers.app.core.components.PartnerKeyTag
+import com.ravers.app.core.components.ImagePill
 import com.ravers.app.core.components.Price
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvFrostedBar
 import com.ravers.app.core.components.RvImage
+import com.ravers.app.core.components.RvListRow
+import com.ravers.app.core.components.RvProductCard
 import com.ravers.app.core.components.RvToast
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.SelectChip
 import com.ravers.app.core.components.TopToast
-import com.ravers.app.core.components.pressable
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.components.rememberRvHaze
 import com.ravers.app.core.components.rvHazeSource
@@ -85,7 +78,6 @@ import com.ravers.app.core.components.rvSharedElement
 import com.ravers.app.core.model.Product
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
@@ -94,12 +86,18 @@ import com.ravers.app.features.vault.VaultTab
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** Width of a "Runs with it" card. */
+private val RelatedCardWidth = 168.dp
+
 /** How long the "Added to Vault" toast stays up. */
 private const val TOAST_MILLIS = 3500L
 
 /**
- * Product page. The hero morphs from the tapped card; a frosted CTA bar floats over
- * the scrolling content. Products with sizes need one picked before adding or ordering.
+ * Product page (2b). The image morphs from the tapped card (radius 24, the card's frame); then the
+ * name in Display M as stored, the price once, size chips (bone when picked), the build as list rows
+ * and "Runs with it", 32 between sections. The bottom bar holds the actions only, as pills: "Add
+ * to cart" (bone Secondary), then "Buy now", the screen's one red action (Primary), at the end.
+ * Products with sizes need one picked first; until then both are disabled with the reason under them.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -164,7 +162,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                 vault.add(product, selectedSize)
             } catch (e: Exception) {
                 haptics.reject()
-                errorMessage = e.message ?: "We couldn't add this to your Vault. Please try again."
+                errorMessage = e.message ?: "We couldn't add this to your cart. Please try again."
             } finally {
                 isAdding = false
             }
@@ -184,31 +182,30 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
-                // Hero: same 4:5 frame and key as the card, so it morphs straight in.
+                // Image: same 4:5 frame and key as the card, so it morphs straight in.
                 Box(
                     Modifier
                         .statusBarsPadding()
-                        .padding(horizontal = RvSpace.s)
+                        .padding(horizontal = RvSpace.gutter)
                         .padding(top = RvSpace.xs)
                         .fillMaxWidth()
                         .aspectRatio(0.8f)
-                        .clip(RvRadius.shapeM)
-                        .background(Rv.Surface)
-                        .border(1.dp, Rv.Hairline, RvRadius.shapeM),
+                        .clip(RvRadius.shapeCard)
+                        .background(Rv.Surface),
                 ) {
                     RvImage(
                         product.imageName,
-                        Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}", RvRadius.shapeM),
+                        Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}", RvRadius.shapeCard),
                         contentDescription = product.name,
                     )
                     if (product.isPartnerKey) {
-                        PartnerKeyTag(modifier = Modifier.align(Alignment.BottomStart).padding(RvSpace.m))
+                        ImagePill("Unlocks Partner", Modifier.align(Alignment.BottomStart).padding(RvSpace.m))
                     }
                 }
 
                 Column(
-                    Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.xl),
-                    verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
+                    Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.l),
+                    verticalArrangement = Arrangement.spacedBy(RvSpace.section),
                 ) {
                     TitleBlock(product)
 
@@ -218,69 +215,79 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                             verticalArrangement = Arrangement.spacedBy(RvSpace.m),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                SectionHeader("Size", Modifier.weight(1f))
                                 Text(
-                                    selectedSize?.let { "SELECTED · $it" } ?: "PICK ONE",
-                                    style = RvType.monoS,
-                                    color = if (selectedSize == null) Rv.TextDim else Rv.Text,
+                                    "Size",
+                                    style = RvType.title,
+                                    color = Rv.Text,
+                                    modifier = Modifier.weight(1f).semantics { heading() },
+                                )
+                                Text(
+                                    selectedSize?.let { "Size $it" } ?: "Pick one",
+                                    style = RvType.label,
+                                    color = if (selectedSize == null) Rv.TextDim else Rv.TextMuted,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 )
                             }
                             Row(
                                 Modifier
                                     .graphicsLayer { translationX = shake.value * density.density }
                                     .semantics { selectableGroup() },
-                                horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+                                horizontalArrangement = Arrangement.spacedBy(RvSpace.chipGap),
                             ) {
                                 sizes.forEach { size ->
                                     SelectChip(
                                         size,
                                         selected = selectedSize == size,
-                                        modifier = Modifier.heightIn(min = RvSpace.touch).widthIn(min = 56.dp),
+                                        modifier = Modifier.widthIn(min = 56.dp),
+                                        role = Role.RadioButton,
                                     ) {
                                         selectedSize = size
                                         sizeMissing = false
                                     }
                                 }
                             }
-                            AnimatedVisibility(
-                                visible = sizeMissing && selectedSize == null,
-                                enter = fadeIn(RvMotion.tween(RvMotion.FAST)) + expandVertically(RvMotion.tween()),
-                                exit = fadeOut(RvMotion.tween(RvMotion.FAST)) + shrinkVertically(RvMotion.tween()),
-                            ) {
-                                Text(
-                                    "Pick a size to add this to your Vault or order it.",
-                                    style = RvType.bodyS,
-                                    color = Rv.RedText,
-                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
-                                )
-                            }
                         }
                     }
 
                     if (specs.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                            SectionHeader("Build")
-                            specs.chunked(2).forEachIndexed { row, pair ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                                    pair.forEachIndexed { col, spec ->
-                                        SpecTile(row * 2 + col + 1, spec, Modifier.weight(1f))
-                                    }
-                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                                }
+                        Column {
+                            Text(
+                                "Build",
+                                style = RvType.title,
+                                color = Rv.Text,
+                                modifier = Modifier.padding(bottom = RvSpace.xs).semantics { heading() },
+                            )
+                            specs.forEachIndexed { i, spec ->
+                                RvListRow(spec, showChevron = false, showDivider = i < specs.lastIndex)
                             }
                         }
                     }
                 }
 
                 if (related.isNotEmpty()) {
-                    Column(Modifier.padding(top = RvSpace.xl), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                        SectionHeader("Runs with it", Modifier.padding(horizontal = RvSpace.gutter))
+                    Column(Modifier.padding(top = RvSpace.section), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                        // Same Title head as "Size" and "Build" above, so the page has one heading size.
+                        Text(
+                            "Runs with it",
+                            style = RvType.title,
+                            color = Rv.Text,
+                            modifier = Modifier.padding(horizontal = RvSpace.gutter).semantics { heading() },
+                        )
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = RvSpace.gutter),
                             horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
                         ) {
                             items(related, key = { it.id }) { item ->
-                                RelatedCard(item) { nav.push(Route.ProductDetail(item, related.filter { it.id != item.id } + product)) }
+                                // No shared-element key: the page underneath may show the same product.
+                                RvProductCard(
+                                    name = item.name,
+                                    price = item.price,
+                                    imageName = item.imageName,
+                                    modifier = Modifier.width(RelatedCardWidth),
+                                    compareAt = item.compareAtPrice,
+                                    tag = if (item.isPartnerKey) "Unlocks Partner" else null,
+                                    onClick = { nav.push(Route.ProductDetail(item, related.filter { it.id != item.id } + product)) },
+                                )
                             }
                         }
                     }
@@ -292,9 +299,10 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
         RvTopBar(onBack = { nav.pop() }, overImage = true) {
             val saved = wishlist.contains(product)
             CircleIconButton(
-                if (saved) "heart.fill" else "heart",
-                tint = if (saved) Rv.Red else Rv.Text,
-                background = Color.Black.copy(alpha = 0.45f),
+                if (saved) "rv.save.fill" else "rv.save",
+                tint = Rv.Text,
+                background = Color.Black.copy(alpha = 0.6f),
+                bordered = false,
                 contentDescription = if (saved) "Remove ${product.name} from wishlist" else "Add ${product.name} to wishlist",
             ) {
                 haptics.tick()
@@ -302,6 +310,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
             }
         }
 
+        // Actions only: the price is shown once, in the title block.
         RvFrostedBar(haze, Modifier.align(Alignment.BottomCenter).onSizeChanged { barHeight = it.height }) {
             Column(
                 Modifier
@@ -312,37 +321,35 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                     .padding(horizontal = RvSpace.gutter, vertical = RvSpace.m),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Eyebrow(
-                        when {
-                            sizes.isEmpty() -> "One size"
-                            selectedSize != null -> "Size $selectedSize"
-                            else -> "Select a size"
-                        },
-                        color = if (sizeMissing && selectedSize == null) Rv.RedText else Rv.TextMuted,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Price(product.price, compareAt = product.compareAtPrice)
-                }
+                val sizeReason = if (needsSize) "Pick a size first" else null
                 Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                    // Buy now is the one red action; Add to cart is the bone pill before it.
                     RvButton(
-                        "ADD TO VAULT",
+                        "Add to cart",
                         ::addToVault,
                         Modifier.weight(1f),
                         variant = RvButtonVariant.Secondary,
-                        enabled = !vault.isBusy,
+                        enabled = !vault.isBusy && !needsSize,
                         loading = isAdding,
-                        height = 52.dp,
+                        loadingTitle = "Adding…",
+                        contentDescription = sizeReason?.let { "Add to cart. $it" },
                     )
-                    RvButton("ORDER NOW", ::orderNow, Modifier.weight(1f), enabled = ctaEnabled, height = 52.dp)
+                    RvButton(
+                        "Buy now",
+                        ::orderNow,
+                        Modifier.weight(1f),
+                        enabled = ctaEnabled && !needsSize,
+                        contentDescription = sizeReason?.let { "Buy now. $it" },
+                    )
                 }
+                sizeReason?.let { DisabledReason(it) }
             }
         }
 
         TopToast(toastVisible, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = RvSpace.s)) {
             RvToast(
-                "Added to Vault",
-                actionTitle = "VIEW",
+                "Added to your cart",
+                actionTitle = "View",
                 onAction = {
                     toastVisible = false
                     appNav.showVault(VaultTab.Holding)
@@ -351,7 +358,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
         }
     }
 
-    RvAlert("Couldn't update Vault", errorMessage) { errorMessage = null }
+    RvAlert("Couldn't add to your cart", errorMessage) { errorMessage = null }
     FullScreenCover(showCheckout, onDismiss = { showCheckout = false }) {
         CheckoutFlowView(
             product = product,
@@ -366,61 +373,24 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
     }
 }
 
+/** Name in Display M as stored (no forced capitals), the price once (struck compare price and "% off" when on sale), the description. */
 @Composable
 private fun TitleBlock(product: Product) {
-    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
-            Eyebrow("// " + product.category, color = Rv.RedText)
-            product.compareAtPrice?.takeIf { it > product.price }?.let {
-                Chip("${(100 - product.price * 100 / it)}% off", background = Rv.RedTint)
-            }
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
         Text(
-            product.name.uppercase(),
-            style = RvType.displayL,
+            product.name,
+            style = RvType.displayM,
             color = Rv.Text,
             modifier = Modifier.semantics { heading() },
         )
-        Price(product.price, compareAt = product.compareAtPrice, style = RvType.price.copy(fontSize = RvType.titleL.fontSize), color = Rv.Text)
-        product.description?.let { Text(it, style = RvType.body, color = Rv.TextMuted) }
-    }
-}
-
-@Composable
-private fun SpecTile(index: Int, spec: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier
-            .heightIn(min = 72.dp)
-            .clip(RvRadius.shapeS)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, RvRadius.shapeS)
-            .semantics(mergeDescendants = true) {}
-            .padding(RvSpace.m),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
-    ) {
-        Text(index.toString().padStart(2, '0'), style = RvType.monoS, color = Rv.RedText)
-        Text(spec, style = RvType.bodyS, color = Rv.Text)
-    }
-}
-
-/** Small rail card. No shared-element key: the page underneath may show the same product. */
-@Composable
-private fun RelatedCard(product: Product, onClick: () -> Unit) {
-    Column(
-        Modifier.width(140.dp).pressable(onClickLabel = "Open ${product.name}", onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.s),
-    ) {
-        RvImage(
-            product.imageName,
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.8f)
-                .clip(RvRadius.shapeM)
-                .background(Rv.Surface)
-                .border(1.dp, Rv.Hairline, RvRadius.shapeM),
-            contentDescription = null,
-        )
-        Text(product.name, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Price(product.price, compareAt = product.compareAtPrice)
+        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
+            Price(product.price, compareAt = product.compareAtPrice, style = RvType.readoutM, color = Rv.Text)
+            product.compareAtPrice?.takeIf { it > product.price }?.let {
+                Chip("${(100 - product.price * 100 / it)}% off")
+            }
+        }
+        product.description?.let {
+            Text(it, style = RvType.body, color = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.xs))
+        }
     }
 }

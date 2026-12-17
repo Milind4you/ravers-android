@@ -12,8 +12,30 @@ object Fmt {
             .withZone(ZoneId.systemDefault())
             .format(java.time.Instant.ofEpochMilli(instant.toEpochMilliseconds()))
 
-    /** "SAT, 8 AUG" */
-    fun dateBadge(date: Instant) = format(date, "EEE, d MMM").uppercase()
+    /** "Sat, 8 Aug" (sentence case in 2a). */
+    fun dateBadge(date: Instant) = format(date, "EEE, d MMM")
+
+    /** Party date pill / meta: "Sat 28 Nov · 9 PM" (minutes shown only when not on the hour: "9:30 PM"). */
+    fun partyDate(date: Instant): String {
+        val minutes = java.time.Instant.ofEpochMilli(date.toEpochMilliseconds()).atZone(ZoneId.systemDefault()).minute
+        return format(date, if (minutes == 0) "EEE d MMM · h a" else "EEE d MMM · h:mm a")
+    }
+
+    /** "Tonight" or "Tomorrow" when [date] falls on today or tomorrow in the phone's zone, else null. */
+    fun relativeDay(date: Instant, now: java.time.LocalDate = java.time.LocalDate.now()): String? {
+        val day = java.time.Instant.ofEpochMilli(date.toEpochMilliseconds()).atZone(ZoneId.systemDefault()).toLocalDate()
+        return when (day) {
+            now -> "Tonight"
+            now.plusDays(1) -> "Tomorrow"
+            else -> null
+        }
+    }
+
+    /** "Friday, 13 Nov". */
+    fun longDay(date: Instant) = format(date, "EEEE, d MMM")
+
+    /** "3 saved", "1 party", "2 parties": counts without zero padding, with the right plural. */
+    fun count(n: Int, one: String, many: String = one + "s"): String = "$n ${if (n == 1) one else many}"
 
     fun pattern(date: Instant, pattern: String) = format(date, pattern)
 
@@ -37,5 +59,26 @@ object Fmt {
             head.reversed().chunked(2).joinToString(",").reversed() + "," + digits.takeLast(3)
         }
         return (if (amount < 0) "-₹" else "₹") + grouped
+    }
+
+    /** Short words kept lowercase inside a Title case display line ("You're on the List"). */
+    private val titleSmallWords = setOf("a", "an", "the", "and", "but", "or", "nor", "for", "of", "on", "at", "to", "by", "in", "as")
+
+    /**
+     * Title case for Display text (2b): capitalises the first letter of each word except short joining
+     * words in the middle. Words that already hold a capital (RAVERS, DJ, McQueen) and line breaks are kept.
+     * Display only: TalkBack and stored data keep the text as written.
+     */
+    fun titleCase(text: String): String {
+        val parts = text.split(Regex("(?<=\\s)|(?=\\s)"))
+        val words = parts.indices.filter { parts[it].isNotBlank() }
+        return parts.mapIndexed { i, w ->
+            val edge = i == words.firstOrNull() || i == words.lastOrNull()
+            when {
+                w.isBlank() || w.any { it.isUpperCase() } || !w.first().isLowerCase() -> w
+                !edge && w.lowercase() in titleSmallWords -> w
+                else -> w.replaceFirstChar { it.uppercase() }
+            }
+        }.joinToString("")
     }
 }

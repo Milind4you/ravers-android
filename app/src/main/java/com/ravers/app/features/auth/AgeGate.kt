@@ -1,7 +1,6 @@
 package com.ravers.app.features.auth
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -26,22 +24,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvLoader
-import com.ravers.app.core.components.SignalBackground
+import com.ravers.app.core.components.RvWordmark
+import com.ravers.app.core.components.RvTextField
 import com.ravers.app.core.supabase.SupabaseProvider
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import io.github.jan.supabase.postgrest.postgrest
@@ -158,28 +153,29 @@ class AgeGateStore(
 @Composable
 fun AgeGateView(store: AgeGateStore, onSignOut: () -> Unit) {
     val scope = rememberCoroutineScope()
-    SignalBackground(Modifier.fillMaxSize().background(Rv.Background), intensity = 0.8f) {
+    // Plain black: the Signal shader is reserved for the sign-in hero.
+    Box(Modifier.fillMaxSize().background(Rv.Background)) {
         Column(
             Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = RvSpace.xl, vertical = RvSpace.xxl),
+                .padding(horizontal = RvSpace.gutter, vertical = RvSpace.xxl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(Modifier.widthIn(max = 440.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.xl)) {
-                Wordmark(Modifier.padding(bottom = RvSpace.xl))
+                RvWordmark(Modifier.padding(bottom = RvSpace.xl), width = AuthWordmarkWidth)
                 when (store.state) {
                     AgeGateStore.State.Checking, AgeGateStore.State.Adult ->
                         Box(Modifier.fillMaxWidth().heightIn(min = 200.dp), contentAlignment = Alignment.Center) { RvLoader() }
                     AgeGateStore.State.Error -> {
-                        StepHeader("CONNECTION", "SIGNAL\nLOST", "We couldn't check your account. Connect to the internet and try again.")
-                        RvButton("TRY AGAIN", { scope.launch { store.refresh() } }, leadingSymbol = "arrow.clockwise")
+                        StepHeader("Connection", "Signal\nLost", "We couldn't check your account. Connect to the internet and try again.")
+                        RvButton("Try again", { scope.launch { store.refresh() } }, leadingSymbol = "arrow.clockwise")
                         RvButton("Sign out", onSignOut, variant = RvButtonVariant.Ghost, height = 48.dp)
                     }
                     AgeGateStore.State.Underage -> {
-                        StepHeader("18+ ONLY", "SEE YOU\nSOON", "RAVERS.IN is only for adults aged 18 and over. Your account can't be used until then.")
+                        StepHeader("18+ only", "See You\nSoon", "RAVERS.IN is only for adults aged 18 and over. Your account can't be used until then.")
                         RvButton("Sign out", onSignOut, variant = RvButtonVariant.Secondary, height = 48.dp)
                     }
                     AgeGateStore.State.Needed -> BirthDateForm(store, onSignOut)
@@ -197,12 +193,12 @@ private fun BirthDateForm(store: AgeGateStore, onSignOut: () -> Unit) {
     var year by rememberSaveable { mutableStateOf("") }
     val complete = day.isNotEmpty() && month.isNotEmpty() && year.length == 4
     StepHeader(
-        "18+ ONLY",
-        "WHEN WERE\nYOU BORN?",
+        "18+ only",
+        "When Were\nYou Born?",
         "RAVERS.IN is for adults aged 18 and over. Your date of birth is saved once, can't be changed, and only your age is shown to matches.",
     )
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-        Eyebrow("DATE OF BIRTH", color = Rv.TextMuted)
+        Text("Date of birth", style = RvType.bodyStrong, color = Rv.Text, modifier = Modifier.semantics { heading() })
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             DateBox("DD", day, 2, "Day", Modifier.weight(1f)) { day = it }
             DateBox("MM", month, 2, "Month", Modifier.weight(1f)) { month = it }
@@ -211,14 +207,16 @@ private fun BirthDateForm(store: AgeGateStore, onSignOut: () -> Unit) {
         ErrorText(store.errorMessage)
     }
     RvButton(
-        "CONTINUE",
+        "Continue",
         { scope.launch { store.submit(day, month, year) } },
         enabled = complete,
         loading = store.isSubmitting,
+        loadingTitle = "Checking…",
+        disabledReason = if (!complete && !store.isSubmitting) "Enter your day, month and four-digit year of birth" else null,
     )
     Text(
         "Signed in with the wrong account?",
-        style = RvType.bodyS,
+        style = RvType.label,
         color = Rv.TextDim,
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth(),
@@ -235,24 +233,12 @@ private fun DateBox(
     modifier: Modifier,
     onChange: (String) -> Unit,
 ) {
-    Box(
-        modifier
-            .heightIn(min = 56.dp)
-            .clip(RvRadius.shapeM)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.BorderStrong, RvRadius.shapeM)
-            .padding(horizontal = RvSpace.m),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (value.isEmpty()) Text(placeholder, style = RvType.titleM, color = Rv.TextDim)
-        BasicTextField(
-            value = value,
-            onValueChange = { v -> onChange(v.filter(Char::isDigit).take(length)) },
-            singleLine = true,
-            textStyle = RvType.titleM.copy(color = Rv.Text, textAlign = TextAlign.Center),
-            cursorBrush = SolidColor(Rv.Red),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Next),
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
-        )
-    }
+    RvTextField(
+        value = value,
+        onValueChange = { v -> onChange(v.filter(Char::isDigit).take(length)) },
+        modifier = modifier,
+        label = label,
+        placeholder = placeholder,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Next),
+    )
 }

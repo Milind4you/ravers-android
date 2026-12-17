@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
@@ -55,13 +56,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvBottomSheet
 import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.RvInlineError
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.SelectChip
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.components.pressable
@@ -70,7 +72,6 @@ import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.features.party.Area
-import com.ravers.app.features.party.StageView
 import com.ravers.app.features.party.VenuePlan
 import com.ravers.app.features.party.VenueZone
 import com.ravers.app.features.party.hexColor
@@ -93,11 +94,11 @@ private fun metres(v: Float): String =
 
 @Composable
 private fun VenueError(text: String?) {
-    if (text != null) Text(text, style = RvType.bodyS, color = Rv.RedText)
+    if (text != null) RvInlineError(text)
 }
 
 internal fun LazyListScope.venueStep(store: PartyEditorStore) {
-    item(key = "venue-title") { SectionHeader("Venue") }
+    item(key = "venue-title") { RvSectionHeader("Venue", top = 0.dp, bottom = 0.dp) }
     if (store.draft.venuePlan == null) {
         item(key = "venue-builtin") { BuiltInRoomCard(store) }
     } else {
@@ -120,19 +121,18 @@ private fun problemLine(store: PartyEditorStore, p: PartyProblem): String {
 private fun BuiltInRoomCard(store: PartyEditorStore) {
     RvCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Eyebrow("Built-in warehouse room")
+            Text("Built-in warehouse room", style = RvType.bodyStrong, color = Rv.Text)
             Text(
                 "This party uses the standard 40 × 39 m warehouse: stage, front pit, main floor and a raised VIP deck. " +
                     "Start from it to change the room and its zones.",
-                style = RvType.body,
+                style = RvType.label,
                 color = Rv.TextMuted,
             )
             if (!store.readOnly) {
                 RvButton(
-                    "START FROM THE STANDARD WAREHOUSE ROOM",
+                    "Start from the standard warehouse room",
                     onClick = store::startCustomPlan,
-                    variant = RvButtonVariant.Secondary,
-                    height = 48.dp,
+                    variant = RvButtonVariant.Outline,
                 )
             }
         }
@@ -153,7 +153,7 @@ private fun RoomSizeCard(store: PartyEditorStore) {
     val dr = roomDepthRange(plan)
     RvCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Eyebrow("Room · ${metres(plan.width)} × ${metres(plan.depth)} m")
+            Text("Room · ${metres(plan.width)} × ${metres(plan.depth)} m", style = RvType.bodyStrong.copy(fontFeatureSettings = "tnum"), color = Rv.Text)
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                 LabeledField(
                     label = "Width (m)", value = width, placeholder = "40",
@@ -172,18 +172,23 @@ private fun RoomSizeCard(store: PartyEditorStore) {
                 val w = width.toFloatOrNull()
                 val d = depth.toFloatOrNull()
                 RvButton(
-                    "RESIZE ROOM",
+                    "Resize room",
                     onClick = {
                         if (w != null && d != null) store.setRoomSize(w, d)
                         resizes++
                     },
-                    variant = RvButtonVariant.Secondary,
+                    variant = RvButtonVariant.Outline,
                     enabled = w != null && d != null && (w != plan.width || d != plan.depth),
-                    height = 44.dp,
+                    size = RvButtonSize.Small,
+                    disabledReason = when {
+                        w == null || d == null -> "Enter a width and a depth in metres"
+                        w == plan.width && d == plan.depth -> "Change the width or depth first"
+                        else -> null
+                    },
                 )
                 Text(
                     "The stage stays where it is. Zones outside a smaller room are pulled back in.",
-                    style = RvType.bodyS, color = Rv.TextMuted,
+                    style = RvType.caption, color = Rv.TextMuted,
                 )
                 TextAction("Use the built-in room instead", onClick = { refusal = null; confirm = true })
                 VenueError(refusal)
@@ -194,7 +199,7 @@ private fun RoomSizeCard(store: PartyEditorStore) {
         RvConfirmDialog(
             title = "Use the built-in room?",
             message = "This party's own room and zones are discarded.",
-            confirmTitle = "USE BUILT-IN ROOM",
+            confirmTitle = "Use built-in room",
             dismissTitle = "Keep this room",
             onConfirm = {
                 refusal = store.useBuiltInRoom()
@@ -219,7 +224,7 @@ private fun PlanEditor(store: PartyEditorStore) {
             } else {
                 "Tap a zone to see it. Grid lines are 1 m apart; the stage is at the top."
             },
-            style = RvType.bodyS,
+            style = RvType.label,
             color = Rv.TextMuted,
         )
         ZoneMap(
@@ -236,7 +241,7 @@ private fun PlanEditor(store: PartyEditorStore) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             plan.zones.forEachIndexed { i, z ->
                 val bad = store.problems.any { it.field.startsWith("venue_plan.zones.") && it.index == i }
-                SelectChip(if (bad) "${z.name.ifBlank { "Zone ${i + 1}" }} · fix" else z.name.ifBlank { "Zone ${i + 1}" }, selected = z.id == selected) {
+                SelectChip(if (bad) "${z.name.ifBlank { "Zone ${i + 1}" }} · fix" else z.name.ifBlank { "Zone ${i + 1}" }, selected = z.id == selected, role = Role.RadioButton) {
                     selectedId = z.id
                     sheetId = z.id
                 }
@@ -244,32 +249,43 @@ private fun PlanEditor(store: PartyEditorStore) {
         }
         if (enabled && plan.zones.size < MAX_ZONES) {
             RvButton(
-                "ADD ZONE",
+                "Add zone",
                 onClick = {
                     store.addZone()?.let {
                         selectedId = it
                         sheetId = it
                     }
                 },
-                variant = RvButtonVariant.Ghost,
-                leadingSymbol = "plus",
-                height = 44.dp,
+                variant = RvButtonVariant.Outline,
+                leadingSymbol = "rv.add",
+                size = RvButtonSize.Small,
             )
         }
-        Eyebrow("Passes with no zone stand in")
+        Text("Passes with no zone stand in", style = RvType.label, color = Rv.TextMuted)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             plan.zones.forEach { z ->
-                SelectChip(z.name.ifBlank { z.id }, selected = (plan.defaultZone ?: plan.zones.first().id) == z.id) {
+                SelectChip(z.name.ifBlank { z.id }, selected = (plan.defaultZone ?: plan.zones.first().id) == z.id, role = Role.RadioButton, enabled = enabled) {
                     if (enabled) store.setDefaultZone(z.id)
                 }
             }
         }
-        SectionHeader("3D preview")
-        val zone = plan.zone(selected) ?: plan.zone(plan.defaultZone) ?: plan.zones.firstOrNull()
-        if (zone != null) {
-            Text("The stage from ${zone.name.ifBlank { "this zone" }}. Pick another zone to move the camera.", style = RvType.bodyS, color = Rv.TextMuted)
-            StageView(plan, zone)
-        }
+        // 12 column gap + 20 = the 2b 32 above a section head.
+        RvSectionHeader("3D preview", top = RvSpace.cardInner, bottom = 0.dp)
+        Text(
+            if (selected == null) "How ravers will see your room. Tap a zone to stand in it." else "The stage from ${plan.zone(selected)?.name?.ifBlank { null } ?: "this zone"}. Pick another zone to move the camera.",
+            style = RvType.label,
+            color = Rv.TextMuted,
+        )
+        val d = store.draft
+        com.ravers.app.features.party.VenueScene(
+            plan = plan,
+            offers = emptyMap(),
+            left = emptyMap(),
+            selectedZoneId = selected ?: "",
+            heldZoneId = null,
+            onSelect = { selectedId = it.ifEmpty { null } },
+            theme = com.ravers.app.features.party.venueThemeFor(d.id, d.name, d.lineup.map { it.artist }),
+        )
     }
     val sheetZone = plan.zone(sheetId)
     if (sheetZone != null) {
@@ -296,15 +312,18 @@ private fun ZoneSheet(store: PartyEditorStore, plan: VenuePlan, zone: VenueZone,
     fun err(field: String) = store.problemFor(field, index)?.let(store::problemMessage)
     var refusal by remember(id) { mutableStateOf<String?>(null) }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Eyebrow("Zone · ID $id", modifier = Modifier.weight(1f))
-            CircleIconButton("xmark", size = 32.dp, iconSize = 14.dp, contentDescription = "Close", onClick = onClose)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+            Column(Modifier.weight(1f)) {
+                Text(zone.name.ifBlank { "Zone ${index + 1}" }, style = RvType.title, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("ID $id", style = RvType.codeS, color = Rv.TextDim)
+            }
+            CircleIconButton("rv.close", contentDescription = "Close zone", onClick = onClose)
         }
         LabeledField(
-            label = "Name", value = zone.name, placeholder = "MAIN FLOOR", onChange = { store.setZoneName(id, it) },
-            capitalization = KeyboardCapitalization.Characters, enabled = enabled, error = err("venue_plan.zones.name"),
+            label = "Name", value = zone.name, placeholder = "Main floor", onChange = { store.setZoneName(id, it) },
+            capitalization = KeyboardCapitalization.Words, enabled = enabled, error = err("venue_plan.zones.name"),
         )
-        Eyebrow("Colour")
+        Text("Colour", style = RvType.label, color = Rv.TextMuted)
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             ZoneColorPresets.forEach { (label, color) ->
                 Swatch(color, label, selected = zone.color == color, enabled = enabled) { store.setZoneColor(id, color) }
@@ -344,39 +363,42 @@ private fun ZoneSheet(store: PartyEditorStore, plan: VenuePlan, zone: VenueZone,
             error = err("venue_plan.zones.includes"),
         )
         val a = zone.area
-        Eyebrow("Place · ${metres(a.x1 - a.x0)} × ${metres(a.z1 - a.z0)} m, ${zone.distanceLabel.lowercase()} from the stage")
+        Text(
+            "Place · ${metres(a.x1 - a.x0)} × ${metres(a.z1 - a.z0)} m, ${zone.distanceLabel.lowercase()} from the stage",
+            style = RvType.label.copy(fontFeatureSettings = "tnum"),
+            color = Rv.TextMuted,
+        )
         if (enabled) {
             // One-metre steps: the same rules as dragging, and reachable without it.
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                Text("Move", style = RvType.bodyS, color = Rv.TextMuted, modifier = Modifier.width(48.dp))
-                CircleIconButton("chevron.left", size = 32.dp, iconSize = 14.dp, contentDescription = "Move left 1 m") { store.moveZoneBy(id, -1f, 0f) }
-                CircleIconButton("chevron.up", size = 32.dp, iconSize = 14.dp, contentDescription = "Move 1 m towards the stage") { store.moveZoneBy(id, 0f, -1f) }
-                CircleIconButton("chevron.down", size = 32.dp, iconSize = 14.dp, contentDescription = "Move 1 m away from the stage") { store.moveZoneBy(id, 0f, 1f) }
-                CircleIconButton("chevron.right", size = 32.dp, iconSize = 14.dp, contentDescription = "Move right 1 m") { store.moveZoneBy(id, 1f, 0f) }
+                Text("Move", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.width(48.dp))
+                CircleIconButton("chevron.left", contentDescription = "Move left 1 m") { store.moveZoneBy(id, -1f, 0f) }
+                CircleIconButton("rv.collapse", contentDescription = "Move 1 m towards the stage") { store.moveZoneBy(id, 0f, -1f) }
+                CircleIconButton("rv.expand", contentDescription = "Move 1 m away from the stage") { store.moveZoneBy(id, 0f, 1f) }
+                CircleIconButton("chevron.right", contentDescription = "Move right 1 m") { store.moveZoneBy(id, 1f, 0f) }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-                Text("Size", style = RvType.bodyS, color = Rv.TextMuted, modifier = Modifier.width(48.dp))
-                CircleIconButton("minus", size = 32.dp, iconSize = 14.dp, contentDescription = "1 m narrower") { store.resizeZoneBy(id, ZoneEdge.Right, -1f) }
-                CircleIconButton("plus", size = 32.dp, iconSize = 14.dp, contentDescription = "1 m wider") { store.resizeZoneBy(id, ZoneEdge.Right, 1f) }
-                Text("W", style = RvType.monoS, color = Rv.TextDim)
+                Text("Size", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.width(48.dp))
+                CircleIconButton("rv.remove", size = 36.dp, iconSize = 16.dp, contentDescription = "1 m narrower") { store.resizeZoneBy(id, ZoneEdge.Right, -1f) }
+                CircleIconButton("rv.add", size = 36.dp, iconSize = 16.dp, contentDescription = "1 m wider") { store.resizeZoneBy(id, ZoneEdge.Right, 1f) }
+                Text("Width", style = RvType.caption, color = Rv.TextDim)
                 Box(Modifier.width(RvSpace.s))
-                CircleIconButton("minus", size = 32.dp, iconSize = 14.dp, contentDescription = "1 m shallower") { store.resizeZoneBy(id, ZoneEdge.Back, -1f) }
-                CircleIconButton("plus", size = 32.dp, iconSize = 14.dp, contentDescription = "1 m deeper") { store.resizeZoneBy(id, ZoneEdge.Back, 1f) }
-                Text("D", style = RvType.monoS, color = Rv.TextDim)
+                CircleIconButton("rv.remove", size = 36.dp, iconSize = 16.dp, contentDescription = "1 m shallower") { store.resizeZoneBy(id, ZoneEdge.Back, -1f) }
+                CircleIconButton("rv.add", size = 36.dp, iconSize = 16.dp, contentDescription = "1 m deeper") { store.resizeZoneBy(id, ZoneEdge.Back, 1f) }
+                Text("Depth", style = RvType.caption, color = Rv.TextDim)
             }
         }
         VenueError(err("venue_plan.zones.area"))
         if (enabled) {
             VenueError(refusal)
             RvButton(
-                "REMOVE ZONE",
+                "Remove zone",
                 onClick = {
                     refusal = store.removeZone(id)
                     if (refusal == null) onRemoved()
                 },
                 variant = RvButtonVariant.Destructive,
                 leadingSymbol = "trash",
-                height = 44.dp,
             )
         }
         Box(Modifier.height(RvSpace.l))
@@ -560,7 +582,7 @@ private fun ZoneMap(
 
 private val GridMinor = Color.White.copy(alpha = 0.05f)
 private val GridMajor = Color.White.copy(alpha = 0.11f)
-private val StageFill = Color(0xFF1B1B22)
+private val StageFill = Rv.Surface3
 
 private fun DrawScope.drawPlan(plan: VenuePlan, selected: String?, g: MapGeo, measurer: TextMeasurer, handleR: Float) {
     val room = Rect(g.x(plan.minX), g.z(plan.minZ), g.x(plan.maxX), g.z(plan.maxZ))
@@ -586,11 +608,11 @@ private fun DrawScope.drawPlan(plan: VenuePlan, selected: String?, g: MapGeo, me
         drawLine(if (m % 5 == 0) GridMajor else GridMinor, Offset(room.left, z), Offset(room.right, z), 1f)
     }
 
-    // The stage, its lip in red.
+    // The stage, its lip in bone (red is kept for the one primary action).
     val st = g.rect(plan.stage)
     drawRect(StageFill, st.topLeft, st.size)
-    drawLine(Rv.Red, Offset(st.left, st.bottom), Offset(st.right, st.bottom), 2.dp.toPx())
-    label(measurer, "STAGE", st, Rv.TextMuted, centred = true)
+    drawLine(Rv.Text, Offset(st.left, st.bottom), Offset(st.right, st.bottom), 2.dp.toPx())
+    label(measurer, "Stage", st, Rv.TextMuted, centred = true)
 
     plan.landmarks.forEach { l ->
         val c = Offset(g.x(l.x), g.z(l.z))

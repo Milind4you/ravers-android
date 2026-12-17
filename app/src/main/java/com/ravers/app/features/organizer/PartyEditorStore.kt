@@ -283,7 +283,7 @@ class PartyEditorStore(
             idEditable -> "Made from the name. It can't change after the first save."
             isNew && posterWorking -> "Wait for the poster to finish."
             isNew && draft.posterPath.isNotEmpty() -> ID_LOCKED_HINT
-            else -> "Fixed."
+            else -> "Set at the first save. It can't change now."
         }
 
     /** CANCEL is offered for a published party, or a draft that was published before (it may have passes sold). */
@@ -770,8 +770,8 @@ class PartyEditorStore(
             "address" -> "Keep the address under 200 characters."
             "about" -> "Keep the about text under 2,000 characters."
             "about_title" -> "Keep the heading under 40 characters."
-            "starts_at" -> "Enter the start as YYYY-MM-DD HH:MM, India time."
-            "ends_at" -> "Enter an end after the start, as YYYY-MM-DD HH:MM."
+            "starts_at" -> "Pick a start date and time."
+            "ends_at" -> "Pick an end after the start."
             "genres" -> "Up to 10 genres, each up to 40 characters."
             "poster_path" -> "Upload the poster again."
             "lineup" -> if (p.index == null) "Up to 40 lineup slots." else "Add a time and an artist."

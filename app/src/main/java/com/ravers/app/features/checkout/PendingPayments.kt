@@ -87,7 +87,7 @@ const val CONFIRMING_PAYMENT = "Confirming your payment…"
 
 const val PAYMENT_PROCESSING = "Payment processing. We'll update it shortly."
 const val PAYMENT_PROCESSING_TITLE = "Payment processing"
-const val PAYMENT_FAILED = "Payment didn't go through. Try again."
+const val PAYMENT_FAILED = "Payment didn't go through. Nothing was taken."
 const val PAYMENT_FAILED_TITLE = "Payment failed"
 const val PAYMENTS_UNREACHABLE = "Couldn't reach payments. Try again."
 const val PAYMENT_SCREEN_FAILED = "Couldn't open the payment screen. Try again."

@@ -3,6 +3,8 @@ package com.ravers.app.core.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,9 +12,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,12 +34,15 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -54,32 +57,104 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 
-// ───────────────────────── Text & structure ─────────────────────────
+// ───────────────────────── Top bars ─────────────────────────
 
-/**
- * Tab-root header: the display title, with optional trailing controls on the right margin.
- * Every tab uses this so the five roots read as one product.
- */
+/** Tab-root header (kept for existing call sites): routes to [RvRootTopBar]. [eyebrow] is ignored. */
 @Composable
 fun TabHeader(
     title: String,
     modifier: Modifier = Modifier,
-    eyebrow: String? = null,
+    @Suppress("UNUSED_PARAMETER") eyebrow: String? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+) = RvRootTopBar(title = title, modifier = modifier, trailing = trailing)
+
+/**
+ * The small line under a tab-root title: the city on Party, the party on Community. Tappable when
+ * [onClick] is set; [clickLabel] names the action for TalkBack ("Change city").
+ */
+data class ContextLine(val text: String, val onClick: (() -> Unit)?, val clickLabel: String?)
+
+/** The context line never wraps: a long city or party name ends in an ellipsis. */
+internal fun contextLineMaxLines(): Int = 1
+
+/**
+ * Top bar for a tab root (2b). Title in Display L, Title case, shrinking to fit ([AutoFitText]) so
+ * trailing buttons keep their 48 touch at 200% font scale. Optional [contextLine] under it.
+ * [trailing] holds up to two [RvHeaderIconButton]s and one [RvOutlinedPill]. 16 margins, status bar
+ * inset included.
+ */
+@Composable
+fun RvRootTopBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    contextLine: ContextLine? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(
+    Column(
         modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.m, bottom = RvSpace.l),
-        verticalAlignment = Alignment.Bottom,
+            .padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.s),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            eyebrow?.let { Eyebrow(it, color = Rv.RedText) }
-            AutoFitText(title.uppercase(), RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
+        Row(Modifier.fillMaxWidth().heightIn(min = RvSpace.touch), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).padding(end = RvSpace.s), contentAlignment = Alignment.CenterStart) {
+                AutoFitText(title, RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s), content = trailing)
         }
-        Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
+        contextLine?.let { RvContextLine(it) }
     }
+}
+
+/**
+ * Context line: 16 Venue pin in Signal red, the text in Label Muted (one line, ellipsis), then a 16
+ * Expand icon when it opens a picker. 48 touch. Used under the Party title and in Community.
+ */
+@Composable
+fun RvContextLine(line: ContextLine, modifier: Modifier = Modifier) {
+    val onClick = line.onClick
+    Row(
+        modifier
+            .heightIn(min = RvSpace.touch)
+            .then(
+                if (onClick != null) {
+                    Modifier.pressable(role = Role.DropdownList, onClickLabel = line.clickLabel, focusShape = RvRadius.shapeThumb, onClick = onClick)
+                } else Modifier,
+            )
+            .semantics(mergeDescendants = true) { contentDescription = line.text },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(RvIcons.Venue, null, tint = Rv.Red, modifier = Modifier.size(16.dp))
+        Text(
+            line.text,
+            style = RvType.label,
+            color = Rv.TextMuted,
+            maxLines = contextLineMaxLines(),
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (onClick != null) Icon(RvIcons.Expand, null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
+    }
+}
+
+/** Token balance: an [RvOutlinedPill] with the "RT" mark and the balance. Tappable when [onClick] is set. */
+@Composable
+fun RvTokenPill(balance: Long, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    RvOutlinedPill(
+        text = RaveTokens.number(balance),
+        onClick = onClick,
+        modifier = modifier,
+        contentDescription = "${RaveTokens.label(balance).lowercase()} left",
+        leadingContent = {
+            // The mark is a fixed 24 badge, so its glyphs are pinned in dp (no font scaling); the
+            // balance beside it scales, and TalkBack reads the balance, not the mark.
+            val markSize = with(LocalDensity.current) { 10.dp.toSp() }
+            Box(Modifier.size(24.dp).clip(CircleShape).border(1.dp, Rv.Hairline14, CircleShape), contentAlignment = Alignment.Center) {
+                Text("RT", style = RvType.captionStrong.copy(fontSize = markSize, lineHeight = markSize), color = Rv.TextMuted, maxLines = 1)
+            }
+        },
+    )
 }
 
 /**
@@ -108,7 +183,10 @@ fun AutoFitText(text: String, style: TextStyle, modifier: Modifier = Modifier, c
     )
 }
 
-/** Top bar for pushed screens: back button, optional title, trailing actions. */
+/**
+ * Top bar for pushed screens: 48 back on the left, Title (18/600) centred, at most one 48 action
+ * on the right ([actions]). Pass [onBack] = null to hide the back button.
+ */
 @Composable
 fun RvTopBar(
     onBack: (() -> Unit)?,
@@ -117,79 +195,98 @@ fun RvTopBar(
     overImage: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(
+    Box(
         modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .heightIn(min = 56.dp)
-            .padding(horizontal = RvSpace.gutter - RvSpace.xs),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = RvSpace.xs),
     ) {
-        if (onBack != null) BackButton(onBack, overImage = overImage)
+        if (onBack != null) BackButton(onBack, Modifier.align(Alignment.CenterStart), overImage = overImage)
         if (title != null) {
             Text(
                 title,
-                style = RvType.titleM,
+                style = RvType.title,
                 color = Rv.Text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = RvSpace.s).semantics { heading() },
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 56.dp)
+                    .semantics { heading() },
             )
-        } else {
-            Spacer(Modifier.weight(1f))
         }
-        Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+        Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically, content = actions)
     }
 }
 
-/** Mono uppercase label. The "frequency readout" voice of the brand. */
+/** Pushed top bar under its 2a name. Same as [RvTopBar]. */
 @Composable
-fun Eyebrow(text: String, modifier: Modifier = Modifier, color: Color = Rv.TextMuted) {
-    Text(text.uppercase(), style = RvType.eyebrow, color = color, modifier = modifier, maxLines = 1, overflow = TextOverflow.Ellipsis)
+fun RvPushedTopBar(
+    title: String?,
+    onBack: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    overImage: Boolean = false,
+    action: @Composable RowScope.() -> Unit = {},
+) = RvTopBar(onBack, modifier, title, overImage, action)
+
+/** Hairline divider (7%). */
+@Composable
+fun RvDivider(modifier: Modifier = Modifier, color: Color = Rv.Hairline7) {
+    Box(modifier.fillMaxWidth().height(1.dp).background(color))
 }
 
-/** Section title with a red tick and an optional trailing action. */
-@Composable
-fun SectionHeader(title: String, modifier: Modifier = Modifier, action: String? = null, onAction: (() -> Unit)? = null) {
-    Row(
-        modifier.fillMaxWidth().heightIn(min = 32.dp).semantics(mergeDescendants = true) { heading() },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.size(width = 3.dp, height = 12.dp).background(Rv.Red))
-        Spacer(Modifier.width(RvSpace.s))
-        Eyebrow(title, color = Rv.Text, modifier = Modifier.weight(1f))
-        if (action != null && onAction != null) TextAction(action.uppercase(), onAction, color = Rv.TextMuted)
-    }
-}
-
-/** Hairline divider. */
-@Composable
-fun RvDivider(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(1.dp).background(Rv.Hairline))
-}
-
-/** Surface card with a hairline border; tappable when [onClick] is set. */
+/**
+ * Card (direction 2b). Outlined by default: Base fill, 1dp Hairline 12 ring, radius 24, 20 inner
+ * padding. [filled] = true gives a Surface 2 fill with a Hairline 8 ring, for cards inside sheets,
+ * dialogs or other filled surfaces, and the membership card and next-pass strip. Tappable when
+ * [onClick] is set; it then scales to 0.98 on press (static under reduced motion).
+ *
+ * Older parameters still work and win over the 2b defaults: [shape], [color], [ring] and
+ * [contentPadding] (which replaces [padding] on every side). No shadows, no coloured stripes.
+ */
 @Composable
 fun RvCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RvRadius.shapeM,
-    color: Color = Rv.Surface,
-    contentPadding: PaddingValues = PaddingValues(RvSpace.l),
+    shape: Shape = RvRadius.shapeCard,
+    color: Color? = null,
+    contentPadding: PaddingValues? = null,
     onClick: (() -> Unit)? = null,
+    ring: Color? = null,
+    filled: Boolean = false,
+    padding: Dp = RvSpace.cardInner,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val fill = color ?: if (filled) Rv.Surface else Rv.Background
+    val outline = ring ?: if (filled) Rv.Hairline8 else Rv.Hairline12
     Column(
         modifier
+            // Press first so the scale applies to the whole card (fill and ring), not just its content.
+            .then(if (onClick != null) Modifier.pressable(pressedScale = PRESS_SCALE, focusShape = shape, onClick = onClick) else Modifier)
             .clip(shape)
-            .background(color)
-            .border(1.dp, Rv.Hairline, shape)
-            .then(if (onClick != null) Modifier.pressable(pressedScale = 0.985f, onClick = onClick) else Modifier)
-            .padding(contentPadding),
+            .background(fill)
+            .border(1.dp, outline, shape)
+            .padding(contentPadding ?: PaddingValues(padding)),
         content = content,
     )
 }
 
-/** Rupee price in Space Mono, with an optional struck-through compare-at price. */
+/**
+ * A grouped list (2b): a full-width [RvCard] (outlined on the page, [filled] inside sheets) with 20
+ * side and 4 top and bottom padding. Rows inside are [RvListRow]s, separated by [RvDivider]s.
+ */
+@Composable
+fun RvMenuCard(modifier: Modifier = Modifier, filled: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    RvCard(
+        modifier.fillMaxWidth(),
+        filled = filled,
+        contentPadding = PaddingValues(horizontal = RvSpace.cardInner, vertical = RvSpace.xs),
+        content = content,
+    )
+}
+
+/** Rupee price with tabular figures (Body 600), with an optional struck-through compare-at price. */
 @Composable
 fun Price(
     amount: Int,
@@ -204,7 +301,7 @@ fun Price(
         compareAt?.takeIf { it > amount }?.let {
             Text(
                 Fmt.rupees(it),
-                style = RvType.mono.copy(textDecoration = TextDecoration.LineThrough),
+                style = RvType.monoS.copy(textDecoration = TextDecoration.LineThrough),
                 color = Rv.TextDim,
                 modifier = Modifier.semantics { contentDescription = "was ${Fmt.rupees(it)}" },
             )
@@ -214,78 +311,130 @@ fun Price(
 
 // ───────────────────────── Tags & chips ─────────────────────────
 
+/** Image tag for products that unlock Partner: black 70% pill, Caption. */
 @Composable
-fun PartnerKeyTag(text: String = "PARTNER KEY", modifier: Modifier = Modifier) {
-    Row(
+fun PartnerKeyTag(text: String = "Unlocks Partner", modifier: Modifier = Modifier) {
+    ImagePill(text, modifier)
+}
+
+/** Small pill over imagery (date pill, stock pill): black 65–70%, Caption 600, 24–28 tall. */
+@Composable
+fun ImagePill(text: String, modifier: Modifier = Modifier, height: Dp = 24.dp, alpha: Float = 0.7f) {
+    Box(
         modifier
+            // A minimum, so the label grows the pill at large font sizes instead of being clipped.
+            .heightIn(min = height)
             .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.55f))
-            .border(1.dp, Rv.Red.copy(alpha = 0.6f), CircleShape)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .background(Color.Black.copy(alpha = alpha))
+            // 2 top and bottom so a grown (200% font) label never touches the pill's edge.
+            .padding(horizontal = 10.dp, vertical = RvSpace.xxs),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(Rv.Red))
-        Text(text, style = RvType.monoS, color = Rv.Text)
+        Text(text, style = RvType.captionStrong, color = Rv.Text, maxLines = 1)
     }
 }
 
-/** Small translucent capsule label (genres, statuses). Mono uppercase. */
+/** Small static capsule label (genres, statuses): 28 tall, Surface 3, Caption. Shown as passed (no caps). */
 @Composable
-fun Chip(text: String, modifier: Modifier = Modifier, background: Color = Color.White.copy(alpha = 0.10f), color: Color = Rv.Text) {
-    Text(
-        text.uppercase(),
-        style = RvType.monoS,
-        color = color,
-        maxLines = 1,
-        modifier = modifier
+fun Chip(text: String, modifier: Modifier = Modifier, background: Color = Rv.Surface3, color: Color = Rv.Text) {
+    Box(
+        modifier
+            .height(28.dp)
             .clip(CircleShape)
             .background(background)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-    )
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = RvType.caption, color = color, maxLines = 1)
+    }
 }
 
-/** Selectable capsule (filters, taste chips, sizes). Announces its selected state. */
+/**
+ * Selectable chip: 36 visible, 48 touch, full radius, Label 14. Selected: Bone fill, Ink 600 text
+ * (optional 16 check with [showCheck]). Default: 14% ring, Muted text. Pressed: bone 12%.
+ * Never red. [dropdown] ends it with a 16 Expand icon (a chip that opens a picker).
+ * [role]: Checkbox for multi-select (default), RadioButton for single choice, Tab for page tabs.
+ */
 @Composable
-fun SelectChip(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val fill by animateColorAsState(if (selected) Rv.Red else Rv.Overlay, RvMotion.tween(RvMotion.FAST), label = "chipFill")
-    val stroke by animateColorAsState(if (selected) Rv.Red else Rv.Border, RvMotion.tween(RvMotion.FAST), label = "chipStroke")
+fun SelectChip(
+    text: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    role: Role = Role.Checkbox,
+    showCheck: Boolean = false,
+    dropdown: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val fill by animateColorAsState(
+        when {
+            selected -> Rv.Text
+            pressed -> Rv.StateLayer
+            else -> Color.Transparent
+        },
+        RvMotion.tween(RvMotion.MICRO), label = "chipFill",
+    )
+    val content = when {
+        !enabled -> Rv.TextDim
+        selected -> Rv.Ink
+        else -> Rv.TextMuted
+    }
     val haptics = rememberHaptics()
     Box(
         modifier
             .heightIn(min = RvSpace.touch)
-            .clip(CircleShape)
-            .background(fill)
-            .border(1.dp, stroke, CircleShape)
             .semantics { this.selected = selected }
-            .pressable(role = Role.Checkbox, pressedScale = 0.95f) {
+            .pressable(enabled = enabled, role = role, pressedScale = 0.96f, focusShape = CircleShape, interactionSource = interaction) {
                 haptics.tick()
                 onClick()
-            }
-            .padding(horizontal = 16.dp),
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = RvType.label, color = if (selected) Rv.OnRed else Rv.Text, maxLines = 1)
+        Row(
+            Modifier
+                .height(36.dp)
+                .clip(CircleShape)
+                .background(fill)
+                .then(if (!selected) Modifier.border(1.dp, Rv.Hairline14, CircleShape) else Modifier)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showCheck && selected) Icon(RvIcons.Done, null, tint = content, modifier = Modifier.size(16.dp))
+            Text(text, style = if (selected) RvType.labelStrong else RvType.label, color = content, maxLines = 1)
+            if (dropdown) Icon(RvIcons.Expand, null, tint = content, modifier = Modifier.size(16.dp))
+        }
     }
 }
+
+/** A chip that opens a picker ("Size: M ▾"). Selected (bone) when [value] is set. */
+@Composable
+fun RvDropdownChip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false) =
+    SelectChip(text, selected, modifier, role = Role.DropdownList, dropdown = true, onClick = onClick)
 
 /** Bookmark toggle (kept for compatibility; prefer driving it from BookmarkStore). */
 @Composable
 fun SaveButton(modifier: Modifier = Modifier) {
     var isSaved by remember { mutableStateOf(false) }
     CircleIconButton(
-        symbol = if (isSaved) "bookmark.fill" else "bookmark",
+        symbol = if (isSaved) "rv.save.fill" else "rv.save",
         modifier = modifier,
-        tint = if (isSaved) Rv.Red else Rv.Text,
+        size = 36.dp,
+        iconSize = 18.dp,
+        background = Color.Black.copy(alpha = 0.6f),
+        bordered = false,
+        contentDescription = if (isSaved) "Saved" else "Save",
         onClick = { isSaved = !isSaved },
     )
 }
 
-// ───────────────────────── Cards ─────────────────────────
+// ───────────────────────── Cards (model-bound wrappers) ─────────────────────────
 
 /**
- * Product tile: 4:5 image on a lifted surface, Partner Key tag, name and mono price.
- * The image carries the "product-image-<id>" shared-element key.
+ * Product tile for a [Product] (2a): 4:5 image radius 16, name Label 600, price Label Muted,
+ * optional [stockLabel] pill ("Only M left"). The image carries "product-image-<id>".
  */
 @Composable
 fun ProductCard(
@@ -294,51 +443,30 @@ fun ProductCard(
     onClick: (() -> Unit)? = null,
     isWishlisted: Boolean? = null,
     onToggleWishlist: (() -> Unit)? = null,
+    stockLabel: String? = null,
 ) {
-    Column(
-        modifier
-            .then(if (onClick != null) Modifier.pressable(onClickLabel = "Open ${product.name}", onClick = onClick) else Modifier),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.s),
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.8f)
-                .clip(RvRadius.shapeM)
-                .background(Rv.Surface)
-                .border(1.dp, Rv.Hairline, RvRadius.shapeM),
-        ) {
-            RvImage(
-                product.imageName,
-                Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}", RvRadius.shapeM),
-                contentDescription = product.name,
-            )
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.7f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.35f))))
-            if (product.isPartnerKey) PartnerKeyTag(modifier = Modifier.padding(RvSpace.s))
-            if (isWishlisted != null && onToggleWishlist != null) {
-                CircleIconButton(
-                    if (isWishlisted) "heart.fill" else "heart",
-                    Modifier.align(Alignment.TopEnd),
-                    size = 34.dp,
-                    iconSize = 16.dp,
-                    tint = if (isWishlisted) Rv.Red else Rv.Text,
-                    background = Color.Black.copy(alpha = 0.45f),
-                    onClick = onToggleWishlist,
-                )
-            }
-        }
-        Text(product.name, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Price(product.price, compareAt = product.compareAtPrice)
-    }
+    RvProductCard(
+        name = product.name,
+        price = product.price,
+        imageName = product.imageName,
+        modifier = modifier,
+        compareAt = product.compareAtPrice,
+        stockLabel = stockLabel,
+        tag = if (product.isPartnerKey) "Unlocks Partner" else null,
+        sharedElementKey = "product-image-${product.id}",
+        isSaved = isWishlisted,
+        onToggleSave = onToggleWishlist,
+        onClick = onClick,
+    )
 }
 
-/** A themed gradient used when an event image asset is missing. */
+/** A neutral matte used when an event image asset is missing (Surface 2, no red wash). */
 val EventFallbackBrush: Brush
     get() = RvGradient.fallback
 
 /**
- * Event poster card: full-bleed photo, date readout, bookmark, Syne title,
- * genre chips and a mono "FROM ₹" price. The photo carries "event-image-<id>".
+ * Party card for an [Event] (2a): routes to [RvPartyCard]. [height] is the image height
+ * (clamped to the spec's 168–196 when it is larger, for old call sites that passed 300).
  */
 @Composable
 fun EventCard(
@@ -346,64 +474,28 @@ fun EventCard(
     modifier: Modifier = Modifier,
     isSaved: Boolean = false,
     onSave: () -> Unit = {},
-    height: Dp = 300.dp,
+    height: Dp = 196.dp,
+    onClick: (() -> Unit)? = null,
 ) {
-    val shape = RvRadius.shapeL
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(height)
-            .clip(shape)
-            .border(1.dp, Rv.Hairline, shape),
-    ) {
-        RvImage(
-            event.imageName,
-            Modifier.fillMaxSize().rvSharedElement("event-image-${event.id}", shape),
-            fallback = { Box(it.background(EventFallbackBrush)) },
-        )
-        Box(Modifier.fillMaxSize().background(RvGradient.imageScrim))
-        Row(Modifier.fillMaxWidth().padding(start = RvSpace.l, end = RvSpace.xs, top = RvSpace.xs), verticalAlignment = Alignment.CenterVertically) {
-            DateReadout(event)
-            Spacer(Modifier.weight(1f))
-            CircleIconButton(
-                symbol = if (isSaved) "bookmark.fill" else "bookmark",
-                size = 36.dp,
-                iconSize = 16.dp,
-                tint = if (isSaved) Rv.Red else Rv.Text,
-                background = Color.Black.copy(alpha = 0.45f),
-                contentDescription = if (isSaved) "Remove ${event.name} from saved" else "Save ${event.name}",
-                onClick = onSave,
-            )
-        }
-        Column(
-            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(RvSpace.l),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.s),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { event.genres.take(3).forEach { Chip(it) } }
-            Text(event.name.uppercase(), style = RvType.displayM, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                val subtitle = event.distanceKm?.let { "${event.venue} · ${"%.1f".format(it)} km" } ?: "${event.venue}, ${event.city}"
-                Text(subtitle, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(RvSpace.s))
-                if (event.fromPrice > 0) Price(event.fromPrice, prefix = "FROM")
-            }
-        }
-    }
+    RvPartyCard(
+        title = event.name,
+        venue = event.distanceKm?.let { "${event.venue} · ${"%.1f".format(it)} km" } ?: "${event.venue}, ${event.city}",
+        dateLabel = Fmt.partyDate(event.date),
+        imageName = event.imageName,
+        modifier = modifier,
+        details = event.genres.take(3).joinToString(", ").takeIf { it.isNotBlank() },
+        fromPrice = event.fromPrice.takeIf { it > 0 },
+        isSaved = isSaved,
+        onToggleSave = onSave,
+        imageHeight = height.coerceIn(168.dp, 196.dp),
+        sharedElementKey = "event-image-${event.id}",
+        onClick = onClick,
+    )
 }
 
-/** "● THU, 12 NOV · 22:00" mono readout pill. */
+/** Date pill over an event image: "Sat 28 Nov · 9 PM", black 65%, Caption 600, 28 tall. */
 @Composable
 fun DateReadout(event: Event, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .clip(CircleShape)
-            .background(Color.Black.copy(alpha = 0.55f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(Modifier.size(6.dp).clip(CircleShape).background(Rv.Red))
-        Text(Fmt.dateBadge(event.date), style = RvType.monoS, color = Rv.Text)
-    }
+    ImagePill(Fmt.partyDate(event.date), modifier, height = 28.dp, alpha = 0.65f)
 }
+

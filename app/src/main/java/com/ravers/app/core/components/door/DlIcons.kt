@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
-/** Doorlight stroke icons (24 grid, 1.7 stroke), drawn from the canvas's icon paths. */
+/** Doorlight stroke icons (24 grid, 1.75 stroke), drawn from the canvas's icon paths. */
 object DlIcons {
     private fun stroke(name: String, vararg paths: String): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
@@ -17,7 +17,7 @@ object DlIcons {
                     pathData = addPathNodes(d),
                     fill = null,
                     stroke = SolidColor(Color.White),
-                    strokeLineWidth = 1.7f,
+                    strokeLineWidth = 1.75f,
                     strokeLineCap = StrokeCap.Round,
                     strokeLineJoin = StrokeJoin.Round,
                 )

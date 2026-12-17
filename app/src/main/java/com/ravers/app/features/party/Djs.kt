@@ -1,12 +1,9 @@
 package com.ravers.app.features.party
 
-import kotlinx.coroutines.launch
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.draw.shadow
+import com.ravers.app.core.model.place
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,38 +17,40 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
+import com.ravers.app.core.components.RvMonogram
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.pressable
+import com.ravers.app.core.components.trailingFade
 import com.ravers.app.core.model.Event
+import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import kotlinx.coroutines.launch
 
 /** One set on one night: which party, when the set starts, headline or not, and any b2b partner. */
 data class DjSet(val event: Event, val time: String, val isHeadline: Boolean, val b2bWith: String?)
@@ -107,39 +106,36 @@ fun djsFrom(events: List<Event>): List<Dj> {
         .sortedWith(compareByDescending<Dj> { it.headlines }.thenBy { it.sets.first().event.scheduledDate })
 }
 
-// ───────────────────────── Circles row ─────────────────────────
+// ───────────────────────── DJ rail ─────────────────────────
 
-/** DJ circles under the genre chips. Tapping one opens their profile. */
+/**
+ * Section head and a rail of 60dp monogram circles under the genre chips. Tapping a circle opens
+ * the DJ's profile; "See more" pages the rail forward while there is more to show.
+ */
 @Composable
 fun DjRow(djs: List<Dj>, onOpen: (Dj) -> Unit, modifier: Modifier = Modifier) {
     if (djs.isEmpty()) return
-    val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    Box(modifier.fillMaxWidth()) {
+    val state = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val reduced = LocalReducedMotion.current
+    Column(modifier.fillMaxWidth()) {
+        RvSectionHeader(
+            "On the lineups",
+            Modifier.padding(horizontal = RvSpace.gutter),
+            actionLabel = if (state.canScrollForward) "See more" else null,
+            onAction = {
+                val target = (state.firstVisibleItemIndex + 3).coerceAtMost(djs.lastIndex)
+                scope.launch { if (reduced) state.scrollToItem(target) else state.animateScrollToItem(target) }
+            },
+        )
         LazyRow(
+            Modifier.fillMaxWidth().trailingFade(),
             state = state,
-            contentPadding = PaddingValues(start = RvSpace.gutter, end = 64.dp, top = RvSpace.s, bottom = RvSpace.s),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.l),
+            // The section head already leaves about 16 under its title.
+            contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter),
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
         ) {
             items(djs, key = { it.id }) { dj -> DjCircle(dj) { onOpen(dj) } }
-        }
-        if (state.canScrollForward) {
-            Box(
-                Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(72.dp)
-                    .height(96.dp)
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, Rv.Background))),
-            )
-            com.ravers.app.core.components.CircleIconButton(
-                "chevron.right",
-                Modifier.align(Alignment.CenterEnd).padding(end = RvSpace.s).offset(y = (-10).dp),
-                size = 40.dp,
-                background = Rv.Surface2,
-                contentDescription = "More DJs",
-            ) {
-                scope.launch { state.animateScrollToItem((state.firstVisibleItemIndex + 3).coerceAtMost(djs.lastIndex)) }
-            }
         }
     }
 }
@@ -148,42 +144,20 @@ fun DjRow(djs: List<Dj>, onOpen: (Dj) -> Unit, modifier: Modifier = Modifier) {
 private fun DjCircle(dj: Dj, onClick: () -> Unit) {
     Column(
         Modifier
-            .width(76.dp)
-            .clearAndSetSemantics { contentDescription = "${dj.name}" + if (dj.headlines) ", headliner" else "" }
-            .pressable(onClickLabel = "Open ${dj.name}", pressedScale = 0.94f, onClick = onClick),
+            .width(68.dp)
+            .pressable(onClickLabel = "Open ${dj.name}", pressedScale = 0.94f, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = dj.name + if (dj.headlines) ", headliner" else "" },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        DjAvatar(dj, 68.dp)
+        RvMonogram(dj.initials, size = 60.dp)
         Text(
             dj.name,
-            style = RvType.label,
-            color = Rv.Text,
+            style = RvType.caption,
+            color = Rv.TextMuted,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(top = RvSpace.s),
-        )
-    }
-}
-
-/** A monogram disc; headliners get the red ring. */
-@Composable
-fun DjAvatar(dj: Dj, size: Dp) {
-    val ring = if (dj.headlines) Brush.linearGradient(listOf(Rv.Red, Rv.RedDeep)) else Brush.linearGradient(listOf(Rv.BorderStrong, Rv.Border))
-    Box(
-        Modifier
-            .size(size)
-            .then(if (dj.headlines) Modifier.shadow(size * 0.22f, CircleShape, ambientColor = Rv.Red, spotColor = Rv.Red) else Modifier)
-            .border((size.value / 28f).coerceAtLeast(2f).dp, ring, CircleShape)
-            .padding((size.value / 22f).coerceAtLeast(3f).dp)
-            .clip(CircleShape)
-            .background(Brush.radialGradient(listOf(Rv.Surface2, Rv.Surface0))),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            dj.initials,
-            style = RvType.displayS.copy(fontSize = (size.value * 0.32f).sp, lineHeight = (size.value * 0.36f).sp),
-            color = Rv.Text,
+            modifier = Modifier.fillMaxWidth().padding(top = RvSpace.xs),
         )
     }
 }
@@ -204,9 +178,9 @@ fun DjProfile(dj: Dj, onClose: () -> Unit, onOpenEvent: (Event) -> Unit) {
         ) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Spacer(Modifier.height(RvSpace.l))
-                DjAvatar(dj, 128.dp)
+                RvMonogram(dj.initials, size = 128.dp, textStyle = RvType.displayL)
                 Text(
-                    dj.name.uppercase(),
+                    dj.name,
                     style = RvType.displayL,
                     color = Rv.Text,
                     textAlign = TextAlign.Center,
@@ -214,30 +188,29 @@ fun DjProfile(dj: Dj, onClose: () -> Unit, onOpenEvent: (Event) -> Unit) {
                 )
                 Text(
                     (dj.genres + dj.cities).joinToString(" · "),
-                    style = RvType.bodyS,
+                    style = RvType.label,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = RvSpace.xs),
                 )
                 if (dj.headlines) {
-                    Text(
-                        "Headliner",
-                        style = RvType.label,
-                        color = Rv.RedText,
-                        modifier = Modifier.padding(top = RvSpace.s),
-                    )
+                    Chip("Headliner", Modifier.padding(top = RvSpace.s))
                 }
             }
             dj.bio?.let {
                 Text(it, style = RvType.body, color = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.xl))
             }
 
-            SectionHeader(
+            RvSectionHeader(
                 if (dj.parties.size == 1) "Playing at 1 party" else "Playing at ${dj.parties.size} parties",
-                Modifier.padding(top = RvSpace.xl, bottom = RvSpace.m),
+                Modifier.padding(top = RvSpace.s),
             )
+            // An outlined card list on the page (2b): Base fill, Hairline 12 ring, radius 24.
             Column(
-                Modifier.fillMaxWidth().clip(RvRadius.shapeM).background(Rv.Surface).border(1.dp, Rv.Hairline, RvRadius.shapeM),
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RvRadius.shapeCard)
+                    .border(1.dp, Rv.Hairline12, RvRadius.shapeCard),
             ) {
                 dj.parties.forEachIndexed { i, sets ->
                     if (i > 0) RvDivider()
@@ -255,31 +228,27 @@ private fun PartyRow(sets: List<DjSet>, onClick: () -> Unit) {
     val date = Fmt.dateBadge(event.scheduledDate)
     val times = sets.joinToString(", ") { set -> set.time + (set.b2bWith?.let { " b2b $it" } ?: "") }
     val setLine = "$date · ${if (sets.size == 1) "Set" else "Sets"} $times"
+    val headline = sets.any { it.isHeadline }
     Row(
         Modifier
             .fillMaxWidth()
-            .clearAndSetSemantics { contentDescription = "${event.name}, ${event.venue}, $setLine. Open party" }
             .pressable(onClickLabel = "Open ${event.name}", pressedScale = 0.985f, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = "${event.name}${if (headline) ", headliner" else ""}, ${event.venue}, $setLine. Open party"
+            }
             .padding(RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
     ) {
-        RvImage(event.imageName, Modifier.size(64.dp).clip(RvRadius.shapeS))
+        RvImage(event.imageName, Modifier.size(64.dp).clip(RvRadius.shapeThumb))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Text(event.name, style = RvType.titleS, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (sets.any { it.isHeadline }) {
-                    Text(
-                        "Headline",
-                        style = RvType.monoS,
-                        color = Rv.RedText,
-                        modifier = Modifier.background(Rv.RedTint, CircleShape).padding(horizontal = RvSpace.s, vertical = RvSpace.xxs),
-                    )
-                }
+                Text(event.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (headline) Chip("Headliner")
             }
-            Text(setLine, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${event.venue}, ${event.city}", style = RvType.bodyS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(setLine, style = RvType.label, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(event.place(), style = RvType.label, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(RvIcons.of("chevron.right"), null, tint = Rv.TextDim, modifier = Modifier.size(16.dp))
+        Icon(RvIcons.ChevronRight, null, tint = Rv.TextDim, modifier = Modifier.size(20.dp))
     }
 }

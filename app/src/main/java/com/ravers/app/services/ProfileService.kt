@@ -377,7 +377,7 @@ class ProfileService {
         private fun memberSince(date: Instant?): String {
             date ?: return "New member"
             val local = date.toLocalDateTime(TimeZone.currentSystemDefault())
-            val month = java.time.Month.of(local.monthNumber).getDisplayName(TextStyle.FULL, Locale.getDefault())
+            val month = java.time.Month.of(local.monthNumber).getDisplayName(TextStyle.SHORT, Locale.getDefault())
             return "$month ${local.year}"
         }
 

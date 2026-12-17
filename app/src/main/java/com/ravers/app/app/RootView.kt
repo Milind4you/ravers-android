@@ -1,31 +1,29 @@
 package com.ravers.app.app
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import com.ravers.app.core.components.LocalTabBarInset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -35,12 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -48,14 +41,12 @@ import com.ravers.app.BuildConfig
 import com.ravers.app.core.components.LocalSharedTransitionScope
 import com.ravers.app.core.components.OverlayHost
 import com.ravers.app.core.components.RvAlert
-import com.ravers.app.core.components.RvFrostedBar
-import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvLoader
-import com.ravers.app.core.components.pressable
-import com.ravers.app.core.components.rememberHaptics
+import com.ravers.app.core.components.LocalToaster
+import com.ravers.app.core.components.RvToastHost
+import com.ravers.app.core.components.RvToastState
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvMotion
-import com.ravers.app.core.theme.RvType
 import com.ravers.app.features.auth.AgeGateStore
 import com.ravers.app.features.auth.AgeGateView
 import com.ravers.app.features.auth.AuthViewModel
@@ -166,6 +157,7 @@ private fun AuthenticatedAppView(session: AppSession) {
         LocalWishlist provides session.wishlist,
         LocalBookmarks provides session.bookmarks,
         LocalMatches provides session.matches,
+        LocalCommunity provides session.community,
         LocalProfile provides session.profile,
         LocalPayments provides session.payments,
         LocalAppNavigator provides appNavigator,
@@ -182,13 +174,26 @@ private fun MainTabView(session: AppSession) {
     val holder = rememberSaveableStateHolder()
     val selection = session.selectedTab
 
-    // Back from a tab's root returns to Home before leaving the app.
-    BackHandler(enabled = selection != AppTab.Home && session.navigators.getValue(selection).entries.isEmpty()) {
-        session.selectedTab = AppTab.Home
+    // Back from a tab's root returns to the start tab (Party) before leaving the app.
+    BackHandler(enabled = selection != AppTab.Party && session.navigators.getValue(selection).entries.isEmpty()) {
+        session.selectedTab = AppTab.Party
     }
+    val toaster = remember(session) { RvToastState() }
 
-    Column(Modifier.fillMaxSize().background(Rv.Background)) {
-        SharedTransitionLayout(Modifier.weight(1f).fillMaxWidth()) {
+    // The tab bar (and the LIVE pay bar above it) float over the content. Their measured height
+    // (capsule + gap + gesture inset, plus the pay bar when shown) is handed down as
+    // [LocalTabBarInset], the one source of bottom clearance for every tab root and pushed screen.
+    // Until the first measure, estimate it from the gesture inset and the bar's own constants.
+    val density = LocalDensity.current
+    var overlayPx by remember { mutableIntStateOf(0) }
+    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val barInset = if (overlayPx > 0) with(density) { overlayPx.toDp() } else tabBarInsetEstimate(navInset)
+
+    CompositionLocalProvider(LocalToaster provides toaster) {
+    Box(Modifier.fillMaxSize().background(Rv.Background)) {
+        Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalTabBarInset provides barInset) {
+        SharedTransitionLayout(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalSharedTransitionScope provides this) {
                 val fade = RvMotion.tween<Float>(RvMotion.BASE)
                 AnimatedContent(selection, transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) }, label = "tabs") { tab ->
@@ -203,6 +208,7 @@ private fun MainTabView(session: AppSession) {
                                     else -> PartnerLockedView(
                                         goToStore = { session.selectedTab = AppTab.Home },
                                         goToParties = { session.selectedTab = AppTab.Party },
+                                        goToProfile = { session.selectedTab = AppTab.Profile },
                                     )
                                 }
                             }
@@ -217,17 +223,46 @@ private fun MainTabView(session: AppSession) {
                 }
             }
         }
-        if (BuildConfig.WALLET_ENABLED) LiveWallet(session, selection)
-        RvTabBar(
-            selection = selection,
-            vaultCount = vault.count,
-            onSelect = { tab ->
-                // Re-selecting a tab pops it to root, like UITabBarController.
-                if (selection == tab) session.navigators.getValue(tab).popToRoot()
-                session.selectedTab = tab
-            },
+        }
+        }
+        // Scroll-edge fade: content passing under the floating bars dims toward the bottom edge, so the
+        // glass and the gesture handle never fight a busy poster. It ends at the bars' top edge, so it
+        // never covers a pushed screen (those are laid out above the bars).
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(barInset)
+                .background(Brush.verticalGradient(0f to Color.Transparent, 1f to Rv.Background.copy(alpha = 0.8f))),
         )
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { overlayPx = it.height }) {
+            GroupInviteLink(session)
+            if (BuildConfig.WALLET_ENABLED) LiveWallet(session, selection)
+            RvTabBar(
+                selection = selection,
+                vaultCount = vault.count,
+                passTonight = vault.tickets.any { it.isActive && it.event.date.isToday() },
+                onSelect = { tab ->
+                    // Re-selecting a tab pops it to root, like UITabBarController.
+                    if (selection == tab) session.navigators.getValue(tab).popToRoot()
+                    session.selectedTab = tab
+                },
+            )
+        }
+        // App-wide toasts float just above the nav (and the LIVE pay bar), over the content.
+        RvToastHost(toaster, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = barInset))
     }
+    }
+}
+
+/** Bottom clearance before the overlay is measured: gesture inset + gap + capsule ([BarHeight]). */
+internal fun tabBarInsetEstimate(navInset: Dp): Dp = navInset + BarBottomGap + BarHeight
+
+/** True when this instant falls on today's date in the device's time zone. */
+private fun kotlinx.datetime.Instant.isToday(): Boolean {
+    val zone = java.time.ZoneId.systemDefault()
+    val day = java.time.Instant.ofEpochMilli(toEpochMilliseconds()).atZone(zone).toLocalDate()
+    return day == java.time.LocalDate.now(zone)
 }
 
 /**
@@ -261,13 +296,24 @@ private fun LiveWallet(session: AppSession, selection: AppTab) {
     }
 }
 
-/** The app's tab bar: a fluid curved bar whose bump springs to the selected tab. See [FluidTabBar]. */
+/** A `raverse://group/<code>` link opens the join screen on the tab you are on, then forgets the code. */
 @Composable
-private fun RvTabBar(selection: AppTab, vaultCount: Int, onSelect: (AppTab) -> Unit) {
+private fun GroupInviteLink(session: AppSession) {
+    val code = session.pendingGroupCode ?: return
+    LaunchedEffect(code) {
+        session.navigators.getValue(session.selectedTab).push(Route.JoinGroup(code))
+        session.pendingGroupCode = null
+    }
+}
+
+/** The app's bottom navigation, in [AppTab] order. See [FluidTabBar]. */
+@Composable
+private fun RvTabBar(selection: AppTab, vaultCount: Int, passTonight: Boolean, onSelect: (AppTab) -> Unit) {
     FluidTabBar(
         tabs = AppTab.entries,
         selection = selection,
         onSelect = onSelect,
         badgeFor = { if (it == AppTab.Vault) vaultCount else 0 },
+        dotFor = { it == AppTab.Vault && passTonight },
     )
 }

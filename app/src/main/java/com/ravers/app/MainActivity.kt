@@ -20,6 +20,7 @@ import com.ravers.app.app.IntroGate
 import com.ravers.app.app.IntroVideo
 import com.ravers.app.app.RootView
 import com.ravers.app.core.theme.RaversTheme
+import com.ravers.app.features.community.groupInviteFromLink
 import com.ravers.app.features.wallet.EXTRA_OPEN_PAY
 
 /**
@@ -40,7 +41,7 @@ class MainActivity : FragmentActivity() {
         // Read before handlePayShortcut removes the extra: the Pay shortcut goes straight to Pay, no intro.
         val fromPayShortcut = launchedFromPayShortcut(intent)
         // A recreated activity (rotation, process restore) has already handled its launch intent.
-        if (savedInstanceState == null) handlePayShortcut(intent)
+        if (savedInstanceState == null) { handlePayShortcut(intent); handleGroupLink(intent) }
         setContent {
             RaversTheme {
                 // Recreation (rotation, process restore) never replays or restarts the intro. A Pay-shortcut
@@ -60,10 +61,19 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handlePayShortcut(intent)
+        handleGroupLink(intent)
     }
 
     private fun launchedFromPayShortcut(intent: Intent?): Boolean =
         BuildConfig.WALLET_ENABLED && intent?.getBooleanExtra(EXTRA_OPEN_PAY, false) == true
+
+    /** A `raverse://group/<code>` friends-group invite opens the join screen once the user is in. */
+    private fun handleGroupLink(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val code = groupInviteFromLink(intent.dataString) ?: return
+        intent.data = null
+        vm.requestJoinGroup(code)
+    }
 
     /** A6: the "Pay · <EVENT>" app shortcut asks to open Pay; RootView does it once the wallet is ready. */
     private fun handlePayShortcut(intent: Intent?) {

@@ -7,6 +7,8 @@ import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyAdminSetRequest
 import com.ravers.app.core.wallet.PartyPassList
 import com.ravers.app.core.wallet.PartyPassSetRequest
+import com.ravers.app.core.wallet.PartySales
+import com.ravers.app.core.wallet.PartySalesRequest
 import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletJson
 import com.ravers.app.core.wallet.WalletResult
@@ -38,6 +40,10 @@ interface OrganizerServicing {
     /** `public.party_check_in_stats(p_eid)`: people checked in / expected at party [eid]. */
     suspend fun checkInStats(eid: Int): WalletResult<CheckInReply> =
         WalletResult.Approved(CheckInReply(ok = false, code = "NOT_ADMIN"))
+
+    /** `public.party_sales(p_eid)`: ticket sales at party [eid] by pass type and by day. */
+    suspend fun partySales(eid: Int): WalletResult<PartySales> =
+        WalletResult.Approved(PartySales(ok = false, code = "NOT_ADMIN"))
 }
 
 class OrganizerService(private val expectedUserID: String? = null) : OrganizerServicing {
@@ -77,6 +83,12 @@ class OrganizerService(private val expectedUserID: String? = null) : OrganizerSe
         val (client, _) = verifiedClient(expectedUserID)
         val body = client.postgrest.rpc("party_check_in_stats", CheckInStatsRequest(eid)).data
         WalletJson.decodeFromString(CheckInReply.serializer(), body)
+    }
+
+    override suspend fun partySales(eid: Int): WalletResult<PartySales> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("party_sales", PartySalesRequest(eid)).data
+        WalletJson.decodeFromString(PartySales.serializer(), body)
     }
 
     private companion object {

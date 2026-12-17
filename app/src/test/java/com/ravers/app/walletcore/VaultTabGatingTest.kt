@@ -7,16 +7,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VaultTabGatingTest {
-    @Test fun walletSegmentOnlyWhenEnabled() {
-        assertEquals(listOf(VaultTab.Holding, VaultTab.Passes, VaultTab.Orders), visibleVaultTabs(false))
-        assertEquals(VaultTab.entries.toList(), visibleVaultTabs(true))
-        // Segment indices of the existing tabs are unchanged with the flag off.
-        visibleVaultTabs(false).forEachIndexed { i, tab -> assertEquals(tab.ordinal, i) }
+    @Test fun segmentOrderPutsPassesFirst() {
+        assertEquals(listOf(VaultTab.Passes, VaultTab.Wallet, VaultTab.Holding, VaultTab.Orders), VaultTab.entries.toList())
+        assertEquals("Tokens", VaultTab.Wallet.title)
     }
 
-    @Test fun savedWalletTabFallsBackWhenDisabled() {
-        assertEquals(VaultTab.Holding, VaultTab.Wallet.orVisible(false))
+    @Test fun walletSegmentOnlyWhenEnabled() {
+        assertEquals(listOf(VaultTab.Passes, VaultTab.Holding, VaultTab.Orders), visibleVaultTabs(false))
+        assertEquals(listOf(VaultTab.Passes, VaultTab.Wallet, VaultTab.Holding, VaultTab.Orders), visibleVaultTabs(true))
+    }
+
+    @Test fun savedWalletTabFallsBackToPassesWhenDisabled() {
+        assertEquals(VaultTab.Passes, VaultTab.Wallet.orVisible(false))
         assertEquals(VaultTab.Wallet, VaultTab.Wallet.orVisible(true))
+        assertEquals(VaultTab.Holding, VaultTab.Holding.orVisible(false))
         assertEquals(VaultTab.Passes, VaultTab.Passes.orVisible(false))
     }
 }

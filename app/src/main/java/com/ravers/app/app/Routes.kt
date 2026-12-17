@@ -4,6 +4,11 @@ import androidx.compose.runtime.Composable
 import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.Product
 import com.ravers.app.core.model.RaverProfile
+import com.ravers.app.core.model.RideKind
+import com.ravers.app.features.community.FriendGroupView
+import com.ravers.app.features.community.GroupChatView
+import com.ravers.app.features.community.RidesView
+import com.ravers.app.features.community.JoinGroupView
 import com.ravers.app.features.home.ProductDetailView
 import com.ravers.app.features.match.ChatView
 import com.ravers.app.features.match.EventChatView
@@ -26,7 +31,7 @@ import com.ravers.app.features.wallet.WalletPayEntry
 /** Every pushed destination (the iOS `navigationDestination`s). */
 sealed interface Route {
     data class ProductDetail(val product: Product, val related: List<Product>) : Route
-    data class Vault(val initialTab: VaultTab = VaultTab.Holding) : Route
+    data class Vault(val initialTab: VaultTab = VaultTab.Passes) : Route
     data class EventDetail(val event: Event) : Route
     data class EventChat(val event: Event) : Route
     data class Chat(val raver: RaverProfile) : Route
@@ -48,8 +53,19 @@ sealed interface Route {
     data class OrganizerTake(val eid: Int) : Route
     /** Check guests in at party [eid]: scan pass QRs (organizers of that party only). */
     data class OrganizerCheckIn(val eid: Int) : Route
+    /** Ticket sales at party [eid]: totals, sales by day, by pass type and the latest orders. */
+    data class OrganizerSales(val eid: Int) : Route
     /** The party editor (super admins only): party [id], or a new party when null. */
     data class PartyEditor(val id: String?) : Route
+
+    /** Carpools or travel rides for party [partyId] (Community tab). */
+    data class CommunityRides(val partyId: String, val kind: RideKind) : Route
+    /** A ride's chat: group [groupId], titled [title]. */
+    data class GroupChat(val groupId: String, val title: String) : Route
+    /** A friends group's page. */
+    data class FriendGroup(val groupId: String) : Route
+    /** Join a friends group by invite [code] (null opens the empty join form). */
+    data class JoinGroup(val code: String?) : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -77,6 +93,11 @@ fun RouteContent(route: Route) {
         is Route.OrganizerParty -> OrganizerPartyView(route.eid)
         is Route.OrganizerTake -> AdminReceiveView(route.eid)
         is Route.OrganizerCheckIn -> com.ravers.app.features.organizer.CheckInView(route.eid)
+        is Route.OrganizerSales -> com.ravers.app.features.organizer.SalesView(route.eid)
         is Route.PartyEditor -> PartyEditorView(route.id)
+        is Route.CommunityRides -> RidesView(route.partyId, route.kind)
+        is Route.GroupChat -> GroupChatView(route.groupId, route.title)
+        is Route.FriendGroup -> FriendGroupView(route.groupId)
+        is Route.JoinGroup -> JoinGroupView(route.code)
     }
 }

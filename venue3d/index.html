@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Venue</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none;
+    -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+  canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; }
+  #hud { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; justify-content: space-between;
+    align-items: center; pointer-events: none; font: 600 13px/1.2 system-ui, sans-serif; color: #F5F2EA; }
+  .pill { background: rgba(0,0,0,.62); border: 1px solid rgba(255,255,255,.12); border-radius: 999px;
+    padding: 7px 12px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  #back { pointer-events: auto; opacity: 0; transform: translateY(-6px); transition: opacity .25s, transform .25s; }
+  #back.on { opacity: 1; transform: none; }
+  #hint { position: absolute; left: 0; right: 0; bottom: 12px; text-align: center; pointer-events: none;
+    font: 500 12px/1.2 system-ui, sans-serif; color: rgba(245,242,234,.7); transition: opacity .4s; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="title" class="pill">Venue</span><span id="back" class="pill">Whole venue</span></div>
+<div id="hint">Tap a zone to stand there</div>
+<script src="venue.js"></script>
+</body>
+</html>

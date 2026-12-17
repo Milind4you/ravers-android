@@ -2,6 +2,7 @@ package com.ravers.app.features.organizer
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -28,12 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvLoader
@@ -132,21 +132,23 @@ fun CheckInView(eid: Int) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         ) {
-            CircleIconButton("xmark", contentDescription = "Close check-in") { nav.pop() }
+            CircleIconButton("rv.close", contentDescription = "Close check-in") { nav.pop() }
             Column(Modifier.weight(1f)) {
-                Text("CHECK IN", style = RvType.titleM, color = Rv.Text)
-                partyName?.let { Text(it, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 1) }
+                Text("Check in", style = RvType.title, color = Rv.Text)
+                partyName?.let { Text(it, style = RvType.labelRegular, color = Rv.TextMuted, maxLines = 1) }
             }
             admitted?.let { a ->
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Text(expected?.let { "$a / $it" } ?: "$a", style = RvType.titleM, color = Rv.Text)
-                    Eyebrow("Inside", color = Rv.TextMuted)
-                }
+                Text(
+                    expected?.let { "$a of $it inside" } ?: "$a inside",
+                    style = RvType.labelStrong.copy(fontFeatureSettings = "tnum"),
+                    color = Rv.Text,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
             }
         }
         if (current != null) {
             Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(RvSpace.gutter)) {
-                RvButton("SCAN NEXT", onClick = { look = null }, leadingSymbol = "qrcode")
+                RvButton("Scan next", onClick = { look = null }, leadingSymbol = "rv.qr")
             }
         }
     }
@@ -155,29 +157,44 @@ fun CheckInView(eid: Int) {
 @Composable
 private fun CheckInResult(look: CheckInLook, modifier: Modifier) {
     val admit = look is CheckInLook.Admit
-    val tint = if (admit) Rv.Success else Rv.Red
+    // Admit: Success green wash + filled check. Refuse: black ground, Signal-text ring + title. Icon and words differ too,
+    // so colour is never the only signal.
     Column(
-        modifier.background(tint.copy(alpha = 0.14f)).padding(horizontal = RvSpace.gutter)
+        modifier
+            .background(if (admit) Rv.Success.copy(alpha = 0.12f) else Rv.Background)
+            .padding(horizontal = RvSpace.gutter)
             .semantics { liveRegion = LiveRegionMode.Assertive },
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(96.dp).background(tint, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(RvIcons.of(if (admit) "checkmark" else "xmark"), null, tint = Rv.Background, modifier = Modifier.size(48.dp))
+        if (admit) {
+            Box(Modifier.size(72.dp).background(Rv.Success, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(RvIcons.Done, null, tint = Rv.Ink, modifier = Modifier.size(36.dp))
+            }
+        } else {
+            Box(Modifier.size(72.dp).border(2.dp, Rv.RedText, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(RvIcons.Close, null, tint = Rv.RedText, modifier = Modifier.size(36.dp))
+            }
         }
         Spacer(Modifier.height(RvSpace.xl))
         when (look) {
             is CheckInLook.Admit -> {
-                Eyebrow("Let in", color = tint)
-                Text(peopleLabel(look.people), style = RvType.displayXL, color = Rv.Text, textAlign = TextAlign.Center)
+                Text("Let in", style = RvType.title, color = Rv.Text)
+                Spacer(Modifier.height(RvSpace.xs))
+                Text(peopleLabel(look.people), style = RvType.displayXL, color = Rv.Success)
                 listOfNotNull(look.holder, look.pass).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
-                    Text(it, style = RvType.titleS, color = Rv.TextMuted, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(RvSpace.s))
+                    Text(it, style = RvType.body, color = Rv.TextMuted)
                 }
             }
             is CheckInLook.Refuse -> {
-                Eyebrow("Don't let in", color = tint)
-                Text(look.title, style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center)
-                look.detail?.let { Text(it, style = RvType.bodyS, color = Rv.TextMuted, textAlign = TextAlign.Center) }
+                Text("Don't let in", style = RvType.title, color = Rv.Text)
+                Spacer(Modifier.height(RvSpace.xs))
+                Text(look.title, style = RvType.displayL, color = Rv.RedText)
+                look.detail?.let {
+                    Spacer(Modifier.height(RvSpace.s))
+                    Text(it, style = RvType.body, color = Rv.TextMuted, modifier = Modifier.widthIn(max = 360.dp))
+                }
             }
         }
         Spacer(Modifier.height(120.dp))

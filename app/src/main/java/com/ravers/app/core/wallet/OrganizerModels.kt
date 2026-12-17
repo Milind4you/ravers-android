@@ -142,3 +142,48 @@ data class CheckInRequest(@SerialName("p_code") val code: String, @SerialName("p
 
 @Serializable
 data class CheckInStatsRequest(@SerialName("p_eid") val eid: Int)
+
+/** `public.party_sales(p_eid)` argument (202612150028). */
+@Serializable
+data class PartySalesRequest(@SerialName("p_eid") val eid: Int)
+
+/**
+ * `public.party_sales(p_eid)`: a party's ticket sales for its admins and super admins (202612150028). Amounts are
+ * whole rupees. Sold = paid and Confirmed or Used; [pendingTickets] are unpaid holds under 30 minutes old.
+ */
+@Serializable
+data class PartySales(
+    val ok: Boolean,
+    val code: String? = null,
+    val orders: Int = 0,
+    val tickets: Int = 0,
+    val revenue: Long = 0,
+    @SerialName("checked_in") val checkedIn: Int = 0,
+    @SerialName("pending_tickets") val pendingTickets: Int = 0,
+    @SerialName("refunded_tickets") val refundedTickets: Int = 0,
+    @SerialName("refunded_amount") val refundedAmount: Long = 0,
+    val tiers: List<SalesTier> = emptyList(),
+    val days: List<SalesDay> = emptyList(),
+    val recent: List<SalesOrder> = emptyList(),
+)
+
+/** One pass type. [capacity] and [price] are null for a pass that was sold and later removed from the page. */
+@Serializable
+data class SalesTier(
+    val id: String,
+    val name: String,
+    val price: Int? = null,
+    val capacity: Int? = null,
+    val sold: Int = 0,
+    val revenue: Long = 0,
+    @SerialName("checked_in") val checkedIn: Int = 0,
+    val held: Int = 0,
+)
+
+/** Sales on one day, India time (`day` is `yyyy-MM-dd`). */
+@Serializable
+data class SalesDay(val day: String, val tickets: Int = 0, val revenue: Long = 0, val orders: Int = 0)
+
+/** A recent paid order. Buyers are never named. */
+@Serializable
+data class SalesOrder(val tier: String? = null, val quantity: Int = 0, val total: Long = 0, val at: String? = null, val used: Boolean = false)

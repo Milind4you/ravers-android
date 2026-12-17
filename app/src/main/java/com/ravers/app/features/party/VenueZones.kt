@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.theme.Rv
+import com.ravers.app.core.theme.RvVenue
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -68,12 +69,12 @@ data class VenueZone(
     /** People per square metre when full, for the 3D crowd. */
     @SerialName("crowd_density") val crowdDensity: Float = 1.5f,
 ) {
-    /** "1–8 M" from the stage lip, with the deck's rise. */
+    /** "1–8 m" from the stage lip, with the deck's rise. */
     val distanceLabel: String
         get() {
             val near = kotlin.math.round(area.z0).toInt().coerceAtLeast(0)
             val far = kotlin.math.round(area.z1).toInt()
-            return "$near–$far M"
+            return "$near–$far m"
         }
 
     /**
@@ -103,8 +104,8 @@ object HexColorSerializer : KSerializer<Color> {
 
 object VenueZoneColors {
     val Pit = Rv.Red
-    val Floor = Color(0xFF5CE1E6)
-    val Deck = Color(0xFFFFC34D)
+    val Floor = RvVenue.Floor
+    val Deck = RvVenue.Deck
 }
 
 /**

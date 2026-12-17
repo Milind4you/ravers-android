@@ -144,9 +144,10 @@ fun PartyRow.toEvent(posterUrl: (String) -> String?, remaining: Map<String, Int>
         },
         startTimeText = startsAt.istText(),
         endTimeText = endsAt.istText(),
+        endsAt = endsAt,
         lineup = lineup.map { LineupSlot(it.time, it.artist, it.isHeadline) },
         about = about?.takeIf { it.isNotBlank() },
-        aboutTitle = aboutTitle?.takeIf { it.isNotBlank() } ?: "THE ROOM",
+        aboutTitle = aboutTitle?.takeIf { it.isNotBlank() } ?: "The room",
     )
 }
 

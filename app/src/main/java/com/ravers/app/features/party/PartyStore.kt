@@ -25,12 +25,12 @@ class PartyViewModel {
     val events: List<Event> get() = PartyRepository.events.value
     val genres = listOf("All", "Techno", "Melodic Techno", "House", "Drum & Bass", "Minimal", "Psytrance")
 
-    /** "// UPCOMING · BENGALURU · MUMBAI · DELHI", from the cities actually listed. */
+    /** "Upcoming · Bengaluru · Mumbai · Delhi", from the cities actually listed (sentence case, no "//" kicker). */
     val locationLabel: String
         get() {
             val cities = events.map { it.city }.distinct()
             val place = if (cities.isEmpty() || cities.size > 3) "India" else cities.joinToString(" · ")
-            return "// Upcoming · $place"
+            return "Upcoming · $place"
         }
 
     fun eventsFor(genre: String): List<Event> =
@@ -44,7 +44,7 @@ class PartyViewModel {
             if (profile == null || !profile.isHostingRave || profile.hostedRaveName.isBlank() || profile.hostedRaveVenue.isBlank()) return null
             return Event(
                 id = HOSTED_RAVE_PREFIX + profile.id,
-                name = profile.hostedRaveName.uppercase(),
+                name = profile.hostedRaveName, // shown as typed (2b Title case, no forced caps)
                 venue = profile.hostedRaveVenue,
                 city = profile.city,
                 distanceKm = null,
@@ -55,7 +55,7 @@ class PartyViewModel {
                 imageName = "",
                 passes = emptyList(),
                 about = profile.hostedRaveDetails.ifBlank { null },
-                aboutTitle = "HOSTED RAVE",
+                aboutTitle = "Hosted rave",
             )
         }
     }

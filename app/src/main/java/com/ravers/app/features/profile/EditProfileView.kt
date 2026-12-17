@@ -1,13 +1,13 @@
 package com.ravers.app.features.profile
 
-import android.os.Build
-import android.graphics.ImageDecoder
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,16 +56,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
-import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalProfile
-import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.app.LocalSession
+import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvErrorState
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.RvTopBar
-import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.SelectChip
 import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.components.TextAction
@@ -76,11 +76,11 @@ import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import kotlin.math.max
 
 /** Longest edge kept for picked photos. ProfileService re-compresses on upload. */
 private const val MAX_PHOTO_EDGE = 1600
@@ -164,6 +164,8 @@ fun EditProfileView() {
     val writeScope = LocalSession.current.scope
     val context = LocalContext.current
     val haptics = rememberHaptics()
+    // Visible confirmation for a save (the haptic alone was easy to miss).
+    val toaster = LocalToaster.current
     // Never start from a blank profile: saving one would wipe the server copy.
     var draft by remember { mutableStateOf(model.profile) }
     var saving by remember { mutableStateOf(false) }
@@ -198,6 +200,7 @@ fun EditProfileView() {
             try {
                 if (model.save(current)) {
                     haptics.confirm()
+                    toaster?.show("Profile saved")
                     nav.pop()
                 } else {
                     haptics.reject()
@@ -212,7 +215,7 @@ fun EditProfileView() {
 
     Column(Modifier.fillMaxSize().background(Rv.Background).imePadding()) {
         RvTopBar(onBack = { nav.pop() }, title = "Edit profile") {
-            TextAction("SAVE", onClick = { save() }, enabled = canSave)
+            TextAction("Save", onClick = { save() }, enabled = canSave)
         }
         val current = draft
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -254,7 +257,7 @@ private fun FormSkeleton() {
         }
         repeat(4) {
             Skeleton(Modifier.fillMaxWidth(0.3f).height(12.dp))
-            Skeleton(Modifier.fillMaxWidth().height(52.dp))
+            Skeleton(Modifier.fillMaxWidth().height(52.dp), RvRadius.shapeControl)
         }
     }
 }
@@ -278,7 +281,7 @@ private fun EditForm(
             .padding(horizontal = RvSpace.gutter)
             .padding(top = RvSpace.s, bottom = RvSpace.xxl)
             .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
+        // No gap here: every section opens with a 2b section head that brings its own 32 above.
     ) {
         // Avatar: the whole avatar and its camera badge open the photo picker.
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.l), verticalAlignment = Alignment.CenterVertically) {
@@ -293,51 +296,51 @@ private fun EditForm(
                         .align(Alignment.BottomEnd)
                         .size(30.dp)
                         .clip(CircleShape)
-                        .background(Rv.Red)
+                        .background(Rv.Bone)
                         .border(2.dp, Rv.Background, CircleShape),
                     contentAlignment = Alignment.Center,
-                ) { Icon(RvIcons.of("camera.fill"), null, tint = Rv.OnRed, modifier = Modifier.size(15.dp)) }
+                ) { Icon(RvIcons.of("camera.fill"), null, tint = Rv.Ink, modifier = Modifier.size(16.dp)) }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                 Text(
-                    draft.displayName.ifBlank { "Your name" }.uppercase(),
-                    style = RvType.displayS,
+                    // Shown as typed: Display text is Title case in 2b, never forced to capitals.
+                    draft.displayName.ifBlank { "Your Name" },
+                    style = RvType.displayM,
                     color = if (draft.displayName.isBlank()) Rv.TextDim else Rv.Text,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val handle = draft.handle.trim().trimStart('@')
                 Text(if (handle.isEmpty()) "@yourhandle" else "@$handle", style = RvType.mono, color = Rv.TextMuted, maxLines = 1)
-                Eyebrow("MEMBER SINCE ${draft.memberSince.uppercase()}", color = Rv.TextDim)
+                Text(if (draft.memberSince == "New member") "New member" else "Member since ${draft.memberSince}", style = RvType.label, color = Rv.TextMuted)
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Details")
-            LabeledField("DISPLAY NAME", draft.displayName, "Your name", { onChange(draft.copy(displayName = it)) },
+        RvSectionHeader("Details")
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+            LabeledField("Display name", draft.displayName, "Your name", { onChange(draft.copy(displayName = it)) },
                 icon = RvIcons.of("person"), capitalization = KeyboardCapitalization.Words, enabled = !saving)
-            LabeledField("HANDLE", draft.handle, "yourhandle", { onChange(draft.copy(handle = it)) },
+            LabeledField("Handle", draft.handle, "yourhandle", { onChange(draft.copy(handle = it)) },
                 icon = Icons.Filled.AlternateEmail, enabled = !saving,
-                hint = "3–24 characters: letters, numbers, dots or underscores.")
-            LabeledField("EMAIL", draft.email, "you@email.com", { onChange(draft.copy(email = it)) },
+                hint = "3 to 24 characters: letters, numbers, dots or underscores.")
+            LabeledField("Email", draft.email, "you@email.com", { onChange(draft.copy(email = it)) },
                 icon = RvIcons.of("envelope"), keyboard = KeyboardType.Email, enabled = !saving,
                 hint = "Pass confirmations and receipts go here.")
-            LabeledField("CITY", draft.city, "Your city", { onChange(draft.copy(city = it)) },
+            LabeledField("City", draft.city, "Your city", { onChange(draft.copy(city = it)) },
                 icon = RvIcons.of("location"), capitalization = KeyboardCapitalization.Words, enabled = !saving)
-            LabeledField("PHONE NUMBER", draft.phone, "+91 00000 00000", { onChange(draft.copy(phone = it)) },
+            LabeledField("Phone number", draft.phone, "+91 00000 00000", { onChange(draft.copy(phone = it)) },
                 icon = RvIcons.of("phone"), keyboard = KeyboardType.Phone, enabled = !saving)
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            SectionHeader("Profile photos")
-            Text("Add two clear photos. Both are required to appear in Partner matching.", style = RvType.bodyS, color = Rv.TextMuted)
+        RvSectionHeader("Profile photos", subtitle = "Add two clear photos. Both are required to appear in Partner matching.")
+        Column {
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                 PhotoSlot("Photo 1", draft.primaryPhoto, Modifier.weight(1f), onPickPrimary)
                 PhotoSlot("Photo 2", draft.secondaryPhoto, Modifier.weight(1f), onPickSecondary)
             }
         }
 
-        ChipSection("Personality", "Pick the one that's most you", model.personalityOptions, { it == draft.personality }) { option ->
+        ChipSection("Personality", "Pick the one that's most you", model.personalityOptions, { it == draft.personality }, single = true) { option ->
             onChange(draft.copy(personality = if (draft.personality == option) "" else option))
         }
         ChipSection("Music taste", "Pick the sounds you love", model.genreOptions, { it in draft.genres }) {
@@ -350,7 +353,7 @@ private fun EditForm(
             onChange(draft.copy(venues = draft.venues.toggled(it)))
         }
 
-        RvButton("SAVE CHANGES", onClick = onSave, loading = saving, modifier = Modifier.padding(top = RvSpace.s))
+        RvButton("Save changes", onClick = onSave, loading = saving, loadingTitle = "Saving…", modifier = Modifier.padding(top = RvSpace.section))
     }
 }
 
@@ -358,14 +361,20 @@ private fun List<String>.toggled(value: String) = if (value in this) this - valu
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChipSection(title: String, subtitle: String, options: List<String>, isSelected: (String) -> Boolean, onToggle: (String) -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            SectionHeader(title)
-            Text(subtitle, style = RvType.bodyS, color = Rv.TextMuted)
-        }
+private fun ChipSection(
+    title: String,
+    subtitle: String,
+    options: List<String>,
+    isSelected: (String) -> Boolean,
+    single: Boolean = false,
+    onToggle: (String) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        RvSectionHeader(title, subtitle = subtitle)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            options.forEach { option -> SelectChip(option, isSelected(option)) { onToggle(option) } }
+            // Single choice reads as a radio group; multi choice as checkboxes. Selected is bone, never red.
+            val role = if (single) androidx.compose.ui.semantics.Role.RadioButton else androidx.compose.ui.semantics.Role.Checkbox
+            options.forEach { option -> SelectChip(option, isSelected(option), role = role) { onToggle(option) } }
         }
     }
 }
@@ -377,11 +386,11 @@ private fun PhotoSlot(title: String, data: ByteArray?, modifier: Modifier, onPic
         modifier
             .height(160.dp)
             .clip(shape)
-            .background(Rv.Surface0)
+            .background(Rv.Surface1)
             .drawBehind {
                 val dashed = data == null
                 drawRoundRect(
-                    color = if (dashed) Rv.Red.copy(alpha = 0.5f) else Rv.Border,
+                    color = if (dashed) Rv.BorderStrong else Rv.Border,
                     cornerRadius = CornerRadius(RvRadius.m.toPx()),
                     style = Stroke(1.5.dp.toPx(), pathEffect = if (dashed) PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx())) else null),
                 )
@@ -402,7 +411,7 @@ private fun PhotoSlot(title: String, data: ByteArray?, modifier: Modifier, onPic
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
                 Icon(RvIcons.of("plus"), null, tint = Rv.Text, modifier = Modifier.size(24.dp))
                 Text(title, style = RvType.label, color = Rv.Text)
-                Eyebrow("REQUIRED", color = Rv.Red)
+                Text("Required", style = RvType.caption, color = Rv.TextMuted)
             }
         }
     }

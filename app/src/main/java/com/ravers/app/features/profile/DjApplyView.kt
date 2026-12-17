@@ -9,15 +9,17 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,9 +29,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -37,13 +39,12 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalProfile
 import com.ravers.app.app.LocalSession
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonVariant
-import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
 import com.ravers.app.core.components.RvErrorState
+import com.ravers.app.core.components.RvEyebrow
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvTopBar
 import com.ravers.app.core.components.SelectChip
@@ -119,8 +120,9 @@ fun DjApplyView() {
                     Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.l),
                     verticalArrangement = Arrangement.spacedBy(RvSpace.l),
                 ) {
-                    Skeleton(Modifier.fillMaxWidth().height(120.dp), RvRadius.shapeM)
-                    repeat(4) { Skeleton(Modifier.fillMaxWidth().height(52.dp)) }
+                    Skeleton(Modifier.fillMaxWidth(0.8f).height(32.dp))
+                    Skeleton(Modifier.fillMaxWidth(0.6f).height(14.dp))
+                    repeat(4) { Skeleton(Modifier.fillMaxWidth().height(52.dp), RvRadius.shapeControl) }
                 }
                 loadError != null -> RvErrorState(loadError ?: "", onRetry = { attempt++ }, title = "Couldn't load")
                 else -> DjApplyForm(existing, onDone = { nav.pop() })
@@ -210,87 +212,98 @@ private fun DjApplyForm(existing: DjApplication?, onDone: () -> Unit) {
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
     ) {
-        RvCard(Modifier.fillMaxWidth()) {
+        // Status eyebrow + Display M heading in Title case. The status (pending, approved, declined) is
+        // a Muted eyebrow with no dot: it is a state, not something live, and red would read as an error.
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
             if (existing != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(if (existing.status == "declined") Rv.TextDim else Rv.Red))
-                    Eyebrow(existing.status.uppercase(), color = Rv.RedText)
-                }
+                RvEyebrow(existing.status.replaceFirstChar { it.uppercase() }, dot = false, color = Rv.TextMuted)
+                Spacer(Modifier.height(RvSpace.xs))
             }
             Text(
-                if (existing == null) "PLAY FOR THE COMMUNITY" else "YOUR DJ APPLICATION",
-                style = RvType.displayS,
+                if (existing == null) "Play for the Community" else "Your DJ Application",
+                style = RvType.displayM,
                 color = Rv.Text,
-                modifier = Modifier.padding(top = if (existing != null) RvSpace.s else 0.dp),
+                modifier = Modifier.semantics { heading() },
             )
             Text(
                 existing?.let { djStatusLine(it.status) }
                     ?: "Get your profile showcased on RAVERS.IN and be considered for sets at our parties. Share your sound and a mix we can listen to.",
-                style = RvType.bodyS,
+                style = RvType.label,
                 color = Rv.TextMuted,
-                modifier = Modifier.padding(top = RvSpace.xs),
             )
-        }
-
-        LabeledField("ARTIST NAME", name, "The name you play under", { name = it },
-            capitalization = KeyboardCapitalization.Words, enabled = editable && !busy)
-        LabeledField("CITY", city, "Where you're based", { city = it },
-            icon = RvIcons.of("mappin"), capitalization = KeyboardCapitalization.Words, enabled = editable && !busy)
-
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            Eyebrow("YOUR SOUND", color = Rv.TextMuted)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                DjGenres.forEach { g ->
-                    SelectChip(g, selected = g in genres) {
-                        if (editable && !busy) genres = if (g in genres) genres - g else genres + g
-                    }
-                }
+            if (!editable) {
+                Text(
+                    "This application has been reviewed, so it can't be edited.",
+                    style = RvType.caption,
+                    color = Rv.TextDim,
+                    modifier = Modifier.padding(top = RvSpace.xs),
+                )
             }
         }
 
-        LabeledField("YEARS PLAYING", years, "e.g. 3", { years = it.filter(Char::isDigit).take(2) },
-            keyboard = KeyboardType.Number, enabled = editable && !busy)
-        LabeledField("MIX OR SET LINK", mix, "https://soundcloud.com/…", { mix = it },
-            keyboard = KeyboardType.Uri, enabled = editable && !busy, hint = "SoundCloud, Mixcloud, YouTube or any link we can play")
-        LabeledField("INSTAGRAM", instagram, "@yourhandle", { instagram = it }, enabled = editable && !busy, hint = "Optional")
-        LabeledField(
-            "ABOUT YOU", bio, "Your sound, residencies, gigs you've played", { bio = it },
-            singleLine = false, enabled = editable && !busy,
-            hint = "${bio.trim().length} / $MAX_BIO",
-            error = if (bio.trim().length > MAX_BIO) "${bio.trim().length} / $MAX_BIO. Trim it down to send." else null,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+            LabeledField("Artist name", name, "The name you play under", { name = it },
+                capitalization = KeyboardCapitalization.Words, enabled = editable && !busy)
+            LabeledField("City", city, "Where you're based", { city = it },
+                capitalization = KeyboardCapitalization.Words, enabled = editable && !busy)
+
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                Text("Your sound", style = RvType.label, color = Rv.TextMuted)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                    DjGenres.forEach { g ->
+                        SelectChip(g, selected = g in genres, enabled = editable && !busy) {
+                            if (editable && !busy) genres = if (g in genres) genres - g else genres + g
+                        }
+                    }
+                }
+            }
+
+            LabeledField("Years playing", years, "e.g. 3", { years = it.filter(Char::isDigit).take(2) },
+                keyboard = KeyboardType.Number, enabled = editable && !busy)
+            LabeledField("Mix or set link", mix, "https://soundcloud.com/…", { mix = it },
+                keyboard = KeyboardType.Uri, enabled = editable && !busy, hint = "SoundCloud, Mixcloud, YouTube or any link we can play")
+            LabeledField("Instagram", instagram, "@yourhandle", { instagram = it }, enabled = editable && !busy, hint = "Optional")
+            LabeledField(
+                "About you", bio, "Your sound, residencies, gigs you've played", { bio = it },
+                singleLine = false, enabled = editable && !busy,
+                hint = "${bio.trim().length} / $MAX_BIO",
+                error = if (bio.trim().length > MAX_BIO) "${bio.trim().length} / $MAX_BIO. Trim it down to send." else null,
+            )
+        }
 
         if (editable) {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                 RvButton(
-                    if (existing == null) "SEND APPLICATION" else "UPDATE APPLICATION",
+                    if (existing == null) "Send application" else "Update application",
                     onClick = { submit() },
                     enabled = problems.isEmpty() && !busy,
                     loading = sending,
-                    leadingSymbol = "paperplane.fill",
+                    loadingTitle = "Sending…",
+                    // Explains a disabled Send instead of leaving it silently greyed out.
+                    disabledReason = if (!busy && problems.isNotEmpty()) problems.first() else null,
                 )
-                // Explains a disabled SEND instead of leaving it silently greyed out.
-                Column(
-                    Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                    verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
-                ) {
-                    if (problems.isNotEmpty()) {
-                        Eyebrow("TO SEND", color = Rv.TextDim)
-                        problems.forEach { problem ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.Top) {
-                                Box(Modifier.padding(top = 7.dp).size(width = 8.dp, height = 2.dp).background(Rv.Red))
-                                Text(problem, style = RvType.bodyS, color = Rv.TextMuted)
+                // Any further reasons, so every missing piece is listed (the first sits under the button). Drawn like the
+                // button's own reason line (Info 14 + Caption Muted, 8 apart) so the list reads as one column. The -4dp
+                // offset turns the column's 12dp gap into 8, so these sit under the first reason like each other.
+                if (problems.size > 1) {
+                    Column(
+                        Modifier.fillMaxWidth().offset(y = -RvSpace.xs).semantics { liveRegion = LiveRegionMode.Polite },
+                        verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+                    ) {
+                        problems.drop(1).forEach { problem ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(RvIcons.Info, null, tint = Rv.TextMuted, modifier = Modifier.size(14.dp))
+                                Text(problem, style = RvType.caption, color = Rv.TextMuted)
                             }
                         }
                     }
                 }
                 if (existing != null) {
                     RvButton(
-                        "WITHDRAW APPLICATION",
+                        "Withdraw application",
                         onClick = { confirmWithdraw = true },
                         variant = RvButtonVariant.Destructive,
                         enabled = !busy,
-                        height = 52.dp,
                         modifier = Modifier.padding(top = RvSpace.s),
                     )
                 }
@@ -302,7 +315,7 @@ private fun DjApplyForm(existing: DjApplication?, onDone: () -> Unit) {
         RvConfirmDialog(
             title = "Withdraw application?",
             message = "Your application will be removed. You can apply again any time.",
-            confirmTitle = "WITHDRAW",
+            confirmTitle = "Withdraw",
             onConfirm = { withdraw() },
             onDismiss = { if (!withdrawing) confirmWithdraw = false },
             loading = withdrawing,

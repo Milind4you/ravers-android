@@ -31,15 +31,15 @@ import com.ravers.app.core.theme.RvType
 
 /**
  * Event tokens are called Rave Tokens (1 token = ₹1). Their symbol is the app's "AV" mark on a coin.
- * Copy rules (docs/redesign/AUDIT-2-wallet-and-app.md §B): say "LOAD" not "top up",
+ * Copy rules (docs/redesign/AUDIT-2-wallet-and-app.md §B): say "load" not "top up",
  * "left" not "balance", never "deposit"/"earn"; never show ₹ next to a token amount.
  */
 object RaveTokens {
     /** The product name, for titles and prose. */
     const val NAME = "Rave Tokens"
-    /** The unit beside a number and in eyebrows. */
-    const val UNIT = "TOKENS"
-    const val WALLET = "RAVE TOKENS"
+    /** The unit beside a number (sentence case in 2a). */
+    const val UNIT = "tokens"
+    const val WALLET = "Rave Tokens"
     const val RATE_NOTE = "1 Rave Token = ₹1"
     const val EXPIRY_NOTE = "Your Rave Tokens stay valid for 1 year after your last load."
     const val LOAD_NOTICE = "Rave Tokens can be used at any RAVERS.IN party and in the store. They stay valid for 1 year after your last load and are not refundable."
@@ -53,16 +53,16 @@ object RaveTokens {
             val head = digits.dropLast(3)
             head.reversed().chunked(2).joinToString(",").reversed() + "," + digits.takeLast(3)
         }
-        return (if (amount < 0) "-" else "") + grouped
+        return (if (amount < 0) "\u2212" else "") + grouped // a true minus sign, not a hyphen
     }
 
-    /** "1,400 TOKENS" (singular "1 TOKEN"). */
+    /** "1,400 tokens" (singular "1 token"). */
     fun label(amount: Long): String = "${number(amount)} ${unit(amount)}"
 
-    fun unit(amount: Long): String = if (kotlin.math.abs(amount) == 1L) "TOKEN" else UNIT
+    fun unit(amount: Long): String = if (kotlin.math.abs(amount) == 1L) "token" else UNIT
 }
 
-/** The Rave Token symbol: the app's red "AV" mark struck on a dark coin with a red rim. */
+/** The Rave Token symbol: the app's "AV" mark struck on a dark coin with a bone hairline rim (no red: red is kept for the one action per screen). */
 @Composable
 fun RaveTokenSymbol(size: Dp = 20.dp, modifier: Modifier = Modifier) {
     Box(
@@ -70,14 +70,15 @@ fun RaveTokenSymbol(size: Dp = 20.dp, modifier: Modifier = Modifier) {
             .size(size)
             .clip(CircleShape)
             .background(Brush.radialGradient(listOf(Rv.Surface2, Rv.Background)))
-            .border((size.value / 14f).coerceAtLeast(1f).dp, Brush.linearGradient(listOf(Rv.Red, Rv.RedDeep)), CircleShape)
+            .border((size.value / 14f).coerceAtLeast(1f).dp, Rv.Hairline14, CircleShape)
             .clearAndSetSemantics {},
         contentAlignment = Alignment.Center,
     ) {
         // The vector's glyph spans about half its 108dp canvas: scale it up to fill the coin face.
         Image(
-            painterResource(R.drawable.ic_brand_mark),
+            painterResource(R.drawable.ic_brand_mark_mono),
             contentDescription = null,
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(Rv.Text),
             modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.45f; scaleY = 1.45f },
         )
     }
@@ -89,7 +90,7 @@ fun RaveTokenAmount(
     amount: Long,
     modifier: Modifier = Modifier,
     numberStyle: TextStyle = RvType.price,
-    unitStyle: TextStyle = RvType.monoS,
+    unitStyle: TextStyle = RvType.caption,
     color: Color = Rv.Text,
     unitColor: Color = Rv.TextMuted,
     signed: Boolean = false,

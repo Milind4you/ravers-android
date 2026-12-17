@@ -16,13 +16,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
@@ -39,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -58,10 +57,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.times
 import androidx.compose.ui.zIndex
-import androidx.compose.ui.text.font.FontWeight
 import com.ravers.app.R
 import com.ravers.app.app.LocalSession
 import com.ravers.app.core.components.FullScreenCover
@@ -83,9 +80,9 @@ private const val INTRO_SEEN_KEY = "wallet.rave_tokens_intro_seen.v1"
 private data class IntroPage(val line1: String, val accent: String, val tail: String, val body: String)
 
 private val IntroPages = listOf(
-    IntroPage("Every party.", "One", " wallet.", "Load Rave Tokens once, then pay at every bar and food stall, and in the store, by showing a code. No cash, no cards, no queue for change."),
-    IntroPage("Works with", "no", " signal.", "No network in the warehouse? Your phone makes the code on its own and the bar checks it."),
-    IntroPage("Spend it", "anywhere", ".", RaveTokens.INTRO_SPEND_COPY),
+    IntroPage("Every Party.", "One", " Wallet.", "Load Rave Tokens once, then pay at every bar and food stall, and in the store, by showing a code. No cash, no cards, no queue for change."),
+    IntroPage("Works With", "No", " Signal.", "No network in the warehouse? Your phone makes the code on its own and the bar checks it."),
+    IntroPage("Spend It", "Anywhere", ".", RaveTokens.INTRO_SPEND_COPY),
 )
 
 /**
@@ -114,12 +111,8 @@ fun RaveTokensIntro(onDone: () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(Rv.Background)
-            .drawBehind {
-                // Red light bleeding in from two corners, like the stage wash in the brand art.
-                drawCircle(Brush.radialGradient(listOf(Rv.Red.copy(alpha = 0.55f), Color.Transparent), center = Offset(0f, 0f), radius = size.width * 0.75f), radius = size.width * 0.75f, center = Offset(0f, 0f))
-                drawCircle(Brush.radialGradient(listOf(Rv.RedDeep.copy(alpha = 0.6f), Color.Transparent), center = Offset(size.width, size.height * 0.72f), radius = size.width * 0.8f), radius = size.width * 0.8f, center = Offset(size.width, size.height * 0.72f))
-            },
+            // Plain black: the red is kept for the one primary button.
+            .background(Rv.Background),
     ) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             // Header: brand mark + wordmark, page dots.
@@ -128,7 +121,7 @@ fun RaveTokensIntro(onDone: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Image(painterResource(R.drawable.ic_brand_mark), null, Modifier.size(44.dp).graphicsLayer { scaleX = 1.6f; scaleY = 1.6f })
-                Text("RAVERS.IN", style = RvType.titleM, color = Rv.Text)
+                Text("RAVERS.IN", style = RvType.title, color = Rv.Text)
                 Spacer(Modifier.weight(1f))
                 PageDots(pager.currentPage, IntroPages.size)
             }
@@ -144,18 +137,20 @@ fun RaveTokensIntro(onDone: () -> Unit) {
                 ) {
                     Text(
                         buildAnnotatedString {
-                            append(page.line1.uppercase())
+                            // Display M in Title case (2b drops display uppercase). Accent by tone, not red:
+                            // muted line one, bone accent.
+                            withStyle(SpanStyle(color = Rv.TextMuted)) { append(page.line1) }
                             append("\n")
-                            withStyle(SpanStyle(color = Rv.Red)) { append(page.accent.uppercase()) }
-                            append(page.tail.uppercase())
+                            withStyle(SpanStyle(color = Rv.Text)) { append(page.accent) }
+                            append(page.tail)
                         },
-                        style = RvType.displayM.copy(fontSize = 28.sp, lineHeight = 32.sp),
+                        style = RvType.displayM,
                         color = Rv.Text,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         modifier = Modifier.semantics { heading() },
                     )
-                    Text(page.body, style = RvType.body, color = Rv.TextMuted, textAlign = TextAlign.Center, minLines = 3)
+                    Text(page.body, style = RvType.body, color = Rv.TextMuted, textAlign = TextAlign.Center, minLines = 3, modifier = Modifier.widthIn(max = 340.dp))
                 }
             }
 
@@ -165,12 +160,11 @@ fun RaveTokensIntro(onDone: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
             ) {
                 RvButton(
-                    if (last) "GET STARTED  →" else "NEXT  →",
+                    if (last) "Get started" else "Next",
                     onClick = {
                         haptics.tick()
                         if (last) onDone() else scope.launch { pager.animateScrollToPage(pager.currentPage + 1) }
                     },
-                    modifier = Modifier.clip(RoundedCornerShape(percent = 50)),
                 )
                 Box(
                     Modifier
@@ -191,18 +185,19 @@ private fun PageDots(current: Int, count: Int) {
     Row(
         Modifier
             .clip(RoundedCornerShape(percent = 50))
-            .background(Rv.Surface2)
+            .background(Rv.Surface)
             .padding(horizontal = RvSpace.m, vertical = RvSpace.s)
             .semantics { contentDescription = "Page ${current + 1} of $count" },
         horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
     ) {
         repeat(count) { i ->
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (i == current) Rv.Red else Rv.TextDim.copy(alpha = 0.5f)))
+            // Current page: wider bone pill, so it never relies on colour alone. Never red.
+            Box(Modifier.width(if (i == current) 16.dp else 8.dp).height(8.dp).clip(CircleShape).background(if (i == current) Rv.Bone else Rv.TextDim))
         }
     }
 }
 
-/** Three Rave Token coins floating in a red orbit, with sparkles. Holds still under reduced motion. */
+/** Three Rave Token coins floating in a bone orbit, with sparkles. Holds still under reduced motion. */
 @Composable
 private fun CoinStack(modifier: Modifier) {
     val reduced = LocalReducedMotion.current
@@ -218,13 +213,13 @@ private fun CoinStack(modifier: Modifier) {
             val c = center
             rotate(-24f, c) {
                 drawOval(
-                    Rv.Red.copy(alpha = 0.75f),
+                    Rv.Bone.copy(alpha = 0.35f),
                     topLeft = Offset(c.x - size.width * 0.46f, c.y - size.minDimension * 0.17f),
                     size = Size(size.width * 0.92f, size.minDimension * 0.34f),
                     style = Stroke(width = 2.dp.toPx()),
                 )
                 drawOval(
-                    Rv.Red.copy(alpha = 0.18f),
+                    Rv.Hairline7,
                     topLeft = Offset(c.x - size.width * 0.46f, c.y - size.minDimension * 0.17f),
                     size = Size(size.width * 0.92f, size.minDimension * 0.34f),
                     style = Stroke(width = 10.dp.toPx()),
@@ -234,7 +229,7 @@ private fun CoinStack(modifier: Modifier) {
             sparkle(Offset(size.width * 0.86f, size.height * 0.1f), 18.dp.toPx(), twinkle)
             sparkle(Offset(size.width * 0.14f, size.height * 0.86f), 14.dp.toPx(), 1.5f - twinkle)
             listOf(0.18f to 0.18f, 0.78f to 0.36f, 0.08f to 0.52f, 0.9f to 0.74f, 0.7f to 0.94f, 0.36f to 0.04f).forEach { (x, y) ->
-                drawCircle(Rv.Red, radius = 3.dp.toPx(), center = Offset(size.width * x, size.height * y))
+                drawCircle(Rv.TextDim, radius = 3.dp.toPx(), center = Offset(size.width * x, size.height * y))
             }
         }
         val bob = { phase: Float -> (sin(2 * PI * (t + phase)).toFloat() * 6f).dp }
@@ -255,7 +250,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.sparkle(at: Offset,
     drawPath(p, Color.White.copy(alpha = a))
 }
 
-/** One coin: a red-rimmed dark disc with the brand mark, tipped back in 3D with a ridged edge and a red glow. */
+/** One coin: a bone-rimmed dark disc with the brand mark, tipped back in 3D with a ridged edge. No glow. */
 @Composable
 private fun Coin(diameter: Dp, modifier: Modifier, tilt: Float, spin: Float) {
     Box(
@@ -268,25 +263,20 @@ private fun Coin(diameter: Dp, modifier: Modifier, tilt: Float, spin: Float) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Glow.
-        Box(
-            Modifier.fillMaxSize().graphicsLayer { scaleX = 1.35f; scaleY = 1.35f }
-                .background(Brush.radialGradient(listOf(Rv.Red.copy(alpha = 0.55f), Color.Transparent)), CircleShape),
-        )
         // Edge: stacked discs below the face give the coin its thickness.
         val edge = diameter * 0.075f
         repeat(6) { i ->
             Box(
                 Modifier.fillMaxSize().offset(y = edge * (6 - i) / 6f).clip(CircleShape)
-                    .background(if (i % 2 == 0) Color(0xFF1C0A0D) else Color(0xFF2A0E12))
-                    .border(1.dp, Rv.Red.copy(alpha = 0.35f), CircleShape),
+                    .background(if (i % 2 == 0) Rv.Surface else Rv.Surface3)
+                    .border(1.dp, Rv.Hairline10, CircleShape),
             )
         }
         // Face.
         Box(
             Modifier.fillMaxSize().clip(CircleShape)
-                .background(Brush.radialGradient(listOf(Color(0xFF26262C), Color(0xFF09090B))))
-                .border(diameter * 0.03f, Brush.linearGradient(listOf(Rv.Red, Color.White.copy(alpha = 0.7f), Rv.RedDeep)), CircleShape)
+                .background(Rv.Surface3)
+                .border(diameter * 0.03f, Rv.Bone.copy(alpha = 0.6f), CircleShape)
                 .padding(diameter * 0.07f)
                 .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape),
             contentAlignment = Alignment.Center,

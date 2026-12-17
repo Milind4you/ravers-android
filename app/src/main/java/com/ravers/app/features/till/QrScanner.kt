@@ -123,7 +123,8 @@ fun QrScanner(active: Boolean, onCode: (String) -> Unit, modifier: Modifier = Mo
 
     Box(modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.Center) {
         AndroidView({ previewView }, Modifier.fillMaxSize().semantics { contentDescription = "Camera viewfinder for payment codes" })
-        Box(Modifier.size(260.dp).border(3.dp, if (active) Rv.Red else Rv.Border, RvRadius.shapeM))
+        // Viewfinder frame: bone while scanning, a dim hairline while paused (never red: red is kept for actions).
+        Box(Modifier.size(260.dp).border(if (active) 2.dp else 1.dp, if (active) Rv.Text else Rv.Border, RvRadius.shapeControl))
     }
 }
 

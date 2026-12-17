@@ -205,7 +205,7 @@ fun DlBadge(count: Int, modifier: Modifier = Modifier) {
     Box(
         modifier.sizeIn(minWidth = 17.dp, minHeight = 17.dp).clip(CircleShape).background(Dl.Uv).padding(horizontal = 4.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(count.coerceAtMost(99).toString(), style = DlType.micro.copy(fontSize = DlType.micro.fontSize * 0.92f), color = Dl.OnPearl) }
+    ) { Text(count.coerceAtMost(99).toString(), style = DlType.micro, color = Dl.OnPearl) }
 }
 
 // ───────────────────────── buttons ─────────────────────────
@@ -244,13 +244,13 @@ fun DlButton(
             .clip(Dl.Pill)
             .background(fill)
             .then(if (!enabled && !loading) Modifier.border(1.dp, Dl.Seam2, Dl.Pill) else Modifier)
+            .clickable(interaction, indication = null, enabled = active, onClick = onClick)
             .clearAndSetSemantics {
                 contentDescription = label
                 role = Role.Button
                 if (loading) stateDescription = busyText ?: "Working"
                 if (!active) disabled()
             }
-            .clickable(interaction, indication = null, enabled = active, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -629,9 +629,9 @@ fun DlStamp(top: String, middle: String, bottom: String, modifier: Modifier = Mo
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(top, style = DlType.micro.copy(fontFamily = DlType.s.fontFamily, fontSize = DlType.label.fontSize), color = Dl.UvInk)
-            Text(middle, style = DlType.s.copy(fontSize = DlType.s.fontSize * 0.74f), color = Dl.UvInk)
-            Text(bottom, style = DlType.micro.copy(fontFamily = DlType.s.fontFamily, fontSize = DlType.label.fontSize), color = Dl.UvInk)
+            Text(top, style = DlType.label.copy(fontFamily = DlType.s.fontFamily, fontWeight = DlType.s.fontWeight), color = Dl.UvInk)
+            Text(middle, style = DlType.title.copy(fontFamily = DlType.s.fontFamily, fontWeight = DlType.s.fontWeight), color = Dl.UvInk)
+            Text(bottom, style = DlType.label.copy(fontFamily = DlType.s.fontFamily, fontWeight = DlType.s.fontWeight), color = Dl.UvInk)
         }
     }
 }

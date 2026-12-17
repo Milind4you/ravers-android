@@ -56,7 +56,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalMatches
@@ -64,14 +63,14 @@ import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
-import com.ravers.app.core.components.Eyebrow
+import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvConfirmDialog
+import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvFrostedBar
 import com.ravers.app.core.components.RvIcons
-import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.RvTopBar
 import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.components.pressable
@@ -80,7 +79,6 @@ import com.ravers.app.core.components.rvHazeSource
 import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.RaverProfile
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvGradient
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
@@ -124,17 +122,18 @@ fun rememberIsUnlocked(date: Instant?): Boolean {
     return state.value
 }
 
-/** Mono readout: "CHAT OPENS IN 2:59:41" (ticking in isolation) or "CHAT OPEN". */
+/** Tabular readout: "Chat opens in 2:59:41" (ticking in isolation) or "Chat open". */
 @Composable
-fun ChatUnlockLabel(date: Instant, modifier: Modifier = Modifier, color: Color = Rv.RedText) {
+fun ChatUnlockLabel(date: Instant, modifier: Modifier = Modifier, color: Color = Rv.TextMuted) {
     val open = rememberIsUnlocked(date)
     Row(
         modifier.semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.xs + RvSpace.xxs),
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(RvIcons.of(if (open) "bubble.left.and.bubble.right" else "lock.fill"), null, tint = color, modifier = Modifier.size(13.dp))
-        if (open) Text("CHAT OPEN", style = RvType.monoS, color = color) else CountdownText(date, color)
+        Icon(RvIcons.of(if (open) "bubble.left.and.bubble.right" else "lock.fill"), null, tint = color, modifier = Modifier.size(14.dp))
+        // Mono is for the ticking countdown only; the settled state is plain Caption.
+        if (open) Text("Chat open", style = RvType.caption, color = color) else CountdownText(date, color)
     }
 }
 
@@ -144,8 +143,8 @@ private fun CountdownText(date: Instant, color: Color) {
     val now = rememberNow()
     val total = (date - now).inWholeSeconds.coerceAtLeast(0)
     Text(
-        "CHAT OPENS IN %d:%02d:%02d".format(total / 3600, (total % 3600) / 60, total % 60),
-        style = RvType.monoS,
+        "Chat opens in %d:%02d:%02d".format(total / 3600, (total % 3600) / 60, total % 60),
+        style = RvType.codeS,
         color = color,
         maxLines = 1,
     )
@@ -163,17 +162,10 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
     } else {
         RoundedCornerShape(topStart = RvRadius.m, topEnd = RvRadius.m, bottomStart = RvRadius.xs, bottomEnd = RvRadius.m)
     }
-    val fill = when {
-        failed -> Rv.Surface2
-        mine -> Rv.Red
-        else -> Rv.Surface2
-    }
-    val textColor = if (mine && !failed) Rv.OnRed else Rv.Text
-    val metaColor = when {
-        failed -> Rv.RedText
-        mine -> Rv.OnRed.copy(alpha = 0.78f)
-        else -> Rv.TextDim
-    }
+    // 2a: theirs on Surface 2, mine on Surface 3. Never red; a failed send gets a red ring plus words.
+    val fill = if (mine) Rv.Surface2 else Rv.Surface
+    val textColor = Rv.Text
+    val metaColor = if (failed) Rv.RedText else Rv.TextDim
     Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
         Column(
             Modifier
@@ -182,7 +174,7 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
                 .graphicsLayer { alpha = if (sending) 0.72f else 1f }
                 .clip(shape)
                 .background(fill)
-                .then(if (failed) Modifier.border(1.dp, Rv.Red, shape) else Modifier)
+                .then(if (failed) Modifier.border(1.dp, Rv.RedText, shape) else Modifier)
                 .then(
                     if (failed && onRetry != null) Modifier.pressable(onClickLabel = "Retry sending", pressedScale = 0.98f, onClick = onRetry)
                     else Modifier,
@@ -190,7 +182,7 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
                 .padding(horizontal = RvSpace.m, vertical = RvSpace.s + RvSpace.xxs),
             verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
         ) {
-            if (showSender && !mine) Text(line.sender.uppercase(), style = RvType.monoS, color = Rv.RedText, maxLines = 1)
+            if (showSender && !mine) Text(line.sender, style = RvType.captionStrong, color = Rv.TextMuted, maxLines = 1)
             if (failed) {
                 Text(line.text, style = RvType.body, color = textColor)
             } else {
@@ -198,9 +190,9 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
             }
             Text(
                 when (line.state) {
-                    SendState.Sending -> "SENDING…"
-                    SendState.Failed -> "FAILED — TAP TO RETRY"
-                    null -> Fmt.time(line.sentAt).uppercase()
+                    SendState.Sending -> "Sending…"
+                    SendState.Failed -> "Not sent · tap to retry"
+                    null -> Fmt.time(line.sentAt)
                 },
                 style = RvType.monoS,
                 color = metaColor,
@@ -225,20 +217,20 @@ fun SocialChatComposer(
     val canSend = enabled && draft.isNotBlank() && !tooLong
     RvFrostedBar(hazeState, modifier) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter - RvSpace.xs, vertical = RvSpace.s),
+            Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.s),
             verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
         ) {
             if (tooLong) {
-                Text("${draft.length} / 2,000 · Messages can contain up to 2,000 characters.", style = RvType.bodyS, color = Rv.RedText)
+                Text("${draft.length} / 2,000 · Messages can contain up to 2,000 characters.", style = RvType.caption, color = Rv.RedText)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.Bottom) {
                 Box(
                     Modifier
                         .weight(1f)
                         .heightIn(min = RvSpace.touch)
-                        .clip(RvRadius.shapeM)
-                        .background(Rv.Surface0)
-                        .border(1.dp, Rv.Border, RvRadius.shapeM)
+                        .clip(RvRadius.shapeControl)
+                        .background(Rv.Surface1)
+                        .border(1.dp, Rv.Border, RvRadius.shapeControl)
                         .padding(horizontal = RvSpace.m, vertical = RvSpace.m),
                     contentAlignment = Alignment.CenterStart,
                 ) {
@@ -250,18 +242,19 @@ fun SocialChatComposer(
                         enabled = enabled,
                         maxLines = 5,
                         textStyle = RvType.body.copy(color = Rv.Text),
-                        cursorBrush = SolidColor(Rv.Red),
+                        cursorBrush = SolidColor(Rv.Text),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message" },
                     )
                 }
+                // Send is the chat screen's one red element, only while there is something to send.
                 Box(
                     Modifier
                         .size(RvSpace.touch)
                         .clip(CircleShape)
-                        .then(if (canSend) Modifier.background(RvGradient.redCTA) else Modifier.background(Rv.Surface2))
+                        .background(if (canSend) Rv.ButtonRed else Rv.Surface2)
                         .semantics { contentDescription = "Send message" }
-                        .pressable(enabled = canSend, pressedScale = 0.9f, onClick = onSend),
+                        .pressable(enabled = canSend, pressedScale = 0.94f, focusShape = CircleShape, onClick = onSend),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(RvIcons.of("paperplane.fill"), null, tint = if (canSend) Rv.OnRed else Rv.TextDim, modifier = Modifier.size(20.dp))
@@ -276,7 +269,7 @@ fun SocialChatComposer(
  * messages when the reader is already at the bottom, or when the new message is their own.
  */
 @Composable
-private fun ChatThread(
+internal fun ChatThread(
     lines: List<ChatLine>,
     modifier: Modifier = Modifier,
     showSenders: Boolean,
@@ -314,6 +307,25 @@ private fun ChatThread(
     }
 }
 
+/** Loading state for a thread: a few bubble-shaped skeletons, alternating sides. */
+@Composable
+internal fun ChatThreadSkeleton(modifier: Modifier = Modifier) {
+    Column(
+        modifier.fillMaxWidth().padding(vertical = RvSpace.l).semantics { contentDescription = "Loading messages" },
+        verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+    ) {
+        listOf(false to 0.62f, true to 0.48f, false to 0.7f, true to 0.4f).forEach { (mine, fraction) ->
+            Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+                Skeleton(
+                    Modifier.fillMaxWidth(fraction).height(44.dp),
+                    RvRadius.shapeControl,
+                    if (mine) Rv.Surface2 else Rv.Surface,
+                )
+            }
+        }
+    }
+}
+
 // ───────────────────────── Direct chat ─────────────────────────
 
 @Composable
@@ -348,10 +360,10 @@ fun ChatView(raver: RaverProfile) {
             RvTopBar(onBack = { nav.pop() }, title = raver.name) {
                 Box {
                     CircleIconButton("ellipsis", contentDescription = "Options for ${raver.name}", background = Color.Transparent) { menuOpen = true }
-                    DropdownMenu(menuOpen, { menuOpen = false }, Modifier.background(Rv.Surface2)) {
+                    DropdownMenu(menuOpen, { menuOpen = false }, Modifier.background(Rv.Surface)) {
                         DropdownMenuItem(
                             text = { Text("Unmatch", style = RvType.label, color = Rv.RedText) },
-                            leadingIcon = { Icon(Icons.Filled.PersonRemove, null, tint = Rv.Red) },
+                            leadingIcon = { Icon(Icons.Filled.PersonRemove, null, tint = Rv.RedText) },
                             enabled = store.isMatched(raver),
                             onClick = {
                                 menuOpen = false
@@ -360,7 +372,7 @@ fun ChatView(raver: RaverProfile) {
                         )
                         DropdownMenuItem(
                             text = { Text("Report & block", style = RvType.label, color = Rv.RedText) },
-                            leadingIcon = { Icon(RvIcons.of("hand.raised"), null, tint = Rv.Red) },
+                            leadingIcon = { Icon(RvIcons.of("hand.raised"), null, tint = Rv.RedText) },
                             enabled = store.isMatched(raver),
                             onClick = {
                                 menuOpen = false
@@ -378,11 +390,11 @@ fun ChatView(raver: RaverProfile) {
             ) {
                 RaverPortrait(raver, Modifier.size(40.dp).clip(CircleShape))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                    if (unlock != null) ChatUnlockLabel(unlock) else Text("This match is no longer available.", style = RvType.bodyS, color = Rv.TextMuted)
+                    if (unlock != null) ChatUnlockLabel(unlock) else Text("This match is no longer available.", style = RvType.labelRegular, color = Rv.TextMuted)
                     if (raver.isDemo) {
                         Text(
                             if (store.samplesSavedToAccount) "Sample connection · saved to your account" else "Sample connection · stays on this device",
-                            style = RvType.bodyS, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = RvType.caption, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -395,7 +407,7 @@ fun ChatView(raver: RaverProfile) {
                 showSenders = false,
                 emptyContent = {
                     if (!threadLoaded) {
-                        Box(Modifier.fillMaxWidth().padding(vertical = RvSpace.xxl), contentAlignment = Alignment.Center) { RvLoader() }
+                        ChatThreadSkeleton()
                     } else RvEmptyState(
                         if (unlocked) "bubble.left.and.bubble.right" else "hourglass",
                         if (unlocked) "Say hi" else "A new connection",
@@ -487,18 +499,17 @@ fun MatchesInboxView() {
                         isRefreshing = refreshing,
                         modifier = Modifier.align(Alignment.TopCenter),
                         containerColor = Rv.Surface2,
-                        color = Rv.Red,
+                        color = Rv.Text,
                     )
                 },
             ) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.m),
-                    verticalArrangement = Arrangement.spacedBy(RvSpace.s),
+                    contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.s),
                 ) {
                     store.errorMessage?.let { error ->
                         item(key = "error") {
-                            RvBanner(error, actionTitle = "Retry", onAction = {
+                            RvBanner(error, Modifier.padding(bottom = RvSpace.m), actionTitle = "Retry", onAction = {
                                 refreshing = true
                                 scope.launch {
                                     store.refresh()
@@ -521,10 +532,13 @@ fun MatchesInboxView() {
                         }
                         else -> {
                             item(key = "header") {
-                                Eyebrow("${store.records.size} ${if (store.records.size == 1) "connection" else "connections"}", Modifier.padding(vertical = RvSpace.xs))
+                                RvSectionHeader("${store.records.size} ${if (store.records.size == 1) "match" else "matches"}")
                             }
                             items(store.records, key = { it.id }) { pair ->
-                                InboxRow(pair.raver, store.lastLine(pair.raver), pair.chatUnlocksAt) { nav.push(Route.Chat(pair.raver)) }
+                                InboxRow(
+                                    pair.raver, store.lastLine(pair.raver), pair.chatUnlocksAt,
+                                    showDivider = pair.id != store.records.lastOrNull()?.id,
+                                ) { nav.push(Route.Chat(pair.raver)) }
                             }
                         }
                     }
@@ -535,54 +549,60 @@ fun MatchesInboxView() {
 }
 
 @Composable
-private fun InboxRow(raver: RaverProfile, last: ChatLine?, unlocksAt: Instant, onOpen: () -> Unit) {
+private fun InboxRow(raver: RaverProfile, last: ChatLine?, unlocksAt: Instant, showDivider: Boolean = true, onOpen: () -> Unit) {
+    // A list row (2a): no card, 72dp+ tall, hairline divider inset past the portrait.
+    val open = rememberIsUnlocked(unlocksAt)
+    Column(Modifier.fillMaxWidth()) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RvRadius.shapeM)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline, RvRadius.shapeM)
-            .pressable(onClickLabel = "Open chat with ${raver.name}", pressedScale = 0.985f, onClick = onOpen)
-            .padding(RvSpace.m),
+            .heightIn(min = 72.dp)
+            .clip(RvRadius.shapeControl)
+            .pressable(onClickLabel = "Open chat with ${raver.name}", pressedScale = 1f, onClick = onOpen)
+            .padding(vertical = RvSpace.m),
         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RaverPortrait(raver, Modifier.size(56.dp).clip(CircleShape).border(1.dp, Rv.Border, CircleShape))
+        RaverPortrait(raver, Modifier.size(48.dp).clip(CircleShape).border(1.dp, Rv.Hairline9, CircleShape))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
-                Text(raver.name, style = RvType.titleM, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                if (raver.isDemo) Text("SAMPLE", style = RvType.monoS, color = Rv.TextDim)
+                Text(raver.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (raver.isDemo) Text("Sample", style = RvType.caption, color = Rv.TextDim)
             }
             Text(
                 when {
-                    last == null -> "New match. Say hi when chat opens."
+                    last == null && open -> "You matched. Say hi."
+                    last == null -> "You matched." // the countdown under it says when chat opens
                     last.state == SendState.Failed -> "Not sent: ${last.text}"
                     last.isMine -> "You: ${last.text}"
                     else -> last.text
                 },
-                style = RvType.bodyS,
+                style = RvType.labelRegular,
                 color = if (last?.state == SendState.Failed) Rv.RedText else Rv.TextMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            ChatUnlockLabel(unlocksAt, color = Rv.TextDim)
+            // Once chat is open the line above already says so ("Say hi", the last message); only the wait is news.
+            if (!open) ChatUnlockLabel(unlocksAt, color = Rv.TextDim)
         }
-        Icon(RvIcons.of("chevron.right"), null, tint = Rv.TextDim, modifier = Modifier.size(16.dp))
+        Icon(RvIcons.ChevronRight, null, tint = Rv.TextDim, modifier = Modifier.size(20.dp))
+    }
+    if (showDivider) RvDivider(Modifier.padding(start = 48.dp + RvSpace.m))
     }
 }
 
 @Composable
 private fun InboxRowSkeleton() {
     Row(
-        Modifier.fillMaxWidth().clip(RvRadius.shapeM).background(Rv.Surface).padding(RvSpace.m),
+        Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(vertical = RvSpace.m).semantics { contentDescription = "Loading matches" },
         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Skeleton(Modifier.size(56.dp), CircleShape)
+        Skeleton(Modifier.size(48.dp), CircleShape)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
             Skeleton(Modifier.width(120.dp).height(16.dp))
             Skeleton(Modifier.fillMaxWidth().height(12.dp))
-            Skeleton(Modifier.width(140.dp).height(10.dp))
+            Skeleton(Modifier.width(140.dp).height(12.dp))
         }
     }
 }
@@ -623,12 +643,12 @@ fun EventChatView(event: Event) {
                 horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(RvIcons.of("ticket.fill"), null, tint = Rv.Red, modifier = Modifier.size(14.dp))
+                Icon(RvIcons.of("ticket.fill"), null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
                 val room = store.room
                 Text(
-                    if (room != null) "EVENT GROUP · ${room.memberCount} TICKET HOLDERS" else "EVENT GROUP · TICKET HOLDERS ONLY",
-                    style = RvType.monoS,
-                    color = if (room != null) Rv.RedText else Rv.TextDim,
+                    if (room != null) "Event group · ${room.memberCount} ticket holders" else "Event group · ticket holders only",
+                    style = RvType.caption,
+                    color = if (room != null) Rv.TextMuted else Rv.TextDim,
                 )
             }
             store.connectionBlip?.let {
@@ -637,7 +657,7 @@ fun EventChatView(event: Event) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     store.room == null && !store.hasCompletedFirstLoad -> {
-                        RvLoader(Modifier.align(Alignment.Center))
+                        ChatThreadSkeleton(Modifier.align(Alignment.BottomCenter).padding(horizontal = RvSpace.gutter))
                     }
                     store.room == null -> {
                         RvEmptyState(
@@ -660,7 +680,7 @@ fun EventChatView(event: Event) {
                                 isRefreshing = refreshing,
                                 modifier = Modifier.align(Alignment.TopCenter),
                                 containerColor = Rv.Surface2,
-                                color = Rv.Red,
+                                color = Rv.Text,
                             )
                         },
                     ) {

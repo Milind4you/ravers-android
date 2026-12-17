@@ -16,14 +16,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalWishlist
 import com.ravers.app.app.NavigationStack
 import com.ravers.app.app.Route
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.LocalSharedTransitionScope
 import com.ravers.app.core.components.ProductCard
 import com.ravers.app.core.components.RvEmptyState
@@ -34,7 +31,9 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 
 /**
- * Saved pieces, presented full-screen with their own navigation stack. The stack gets
+ * Saved pieces (2b): pushed top bar "Wishlist" with a plain "3 saved" count, a grid of product
+ * cards (4:5, radius 24 frame with a hairline ring) and a start-aligned empty state. Presented
+ * full-screen with its own navigation stack. The stack gets
  * its own shared-transition layout, because the cover is a separate window and can't
  * morph into the tab host's overlay.
  */
@@ -59,20 +58,24 @@ private fun WishlistContent(onDismiss: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
         RvTopBar(onBack = onDismiss, title = "Wishlist") {
-            Text(
-                "${products.size.toString().padStart(2, '0')} SAVED",
-                style = RvType.monoS,
-                color = Rv.Red,
-                modifier = Modifier.semantics { contentDescription = "${products.size} saved" },
-            )
+            // Plain count, no zero padding; nothing when the list is empty.
+            if (products.isNotEmpty()) {
+                Text(
+                    "${products.size} saved",
+                    style = RvType.label.copy(fontFeatureSettings = "tnum"),
+                    color = Rv.TextMuted,
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = RvSpace.s),
+                )
+            }
         }
         if (products.isEmpty()) {
             RvEmptyState(
-                "heart",
+                "rv.save",
                 "Nothing saved yet",
                 "Tap the heart on any piece to keep it here for later.",
-                Modifier.padding(top = RvSpace.xxxl),
-                actionTitle = "BROWSE THE STORE",
+                Modifier.padding(top = RvSpace.xl),
+                actionTitle = "Browse the shop",
                 onAction = onDismiss,
             )
         } else {
@@ -81,10 +84,10 @@ private fun WishlistContent(onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxl),
                 horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-                verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+                verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
             ) {
-                item(key = "eyebrow", span = { GridItemSpan(maxLineSpan) }) {
-                    Eyebrow("// Kept for later · newest first", color = Rv.TextDim)
+                item(key = "order", span = { GridItemSpan(maxLineSpan) }) {
+                    Text("Newest first", style = RvType.label, color = Rv.TextDim)
                 }
                 items(products, key = { it.id }) { product ->
                     ProductCard(

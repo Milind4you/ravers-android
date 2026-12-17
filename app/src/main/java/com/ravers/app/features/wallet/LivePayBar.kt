@@ -15,12 +15,14 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -56,10 +58,10 @@ import com.ravers.app.core.model.PaymentMode
 import com.ravers.app.app.LocalVault
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
+import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvGradient
 import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
@@ -185,30 +187,36 @@ private fun LivePayBarContent(live: LiveEvent, onPay: () -> Unit) {
     val description = "Pay with ${RaveTokens.NAME} at ${event.name}, ${RaveTokens.label(left)} left"
 
     Box(Modifier.fillMaxWidth().padding(start = RvSpace.gutter, end = RvSpace.gutter, bottom = RvSpace.xs)) {
+        // Surface 3 bar (a filled surface floating over content, like the tab bar), radius 24 (2b): red
+        // is spent only on the live signal (dot + "Live"), never the whole bar.
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(56.dp)
-                .clip(RvRadius.shapeM)
-                .background(RvGradient.redCTA)
-                .pressable(onClickLabel = "Pay", onClick = onPay)
+                .heightIn(min = 56.dp)
+                .clip(RvRadius.shapeCard)
+                .background(Rv.Surface3)
+                .border(1.dp, Rv.Hairline10, RvRadius.shapeCard)
+                .pressable(onClickLabel = "Pay", focusShape = RvRadius.shapeCard, onClick = onPay)
                 .clearAndSetSemantics {
                     role = Role.Button
                     contentDescription = description
                 }
-                .padding(horizontal = RvSpace.l),
+                .padding(horizontal = RvSpace.cardInner),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).padding(vertical = RvSpace.s)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                     LiveDot()
-                    Text("LIVE", style = RvType.eyebrow, color = Rv.OnRed, maxLines = 1)
+                    Text("Live", style = RvType.captionStrong, color = Rv.RedText, maxLines = 1)
                 }
-                Text(event.name, style = RvType.titleS, color = Rv.OnRed, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(event.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            RaveTokenAmount(left, color = Rv.OnRed, unitColor = Rv.OnRed)
-            Text("PAY ›", style = RvType.button, color = Rv.OnRed, maxLines = 1)
+            RaveTokenAmount(left, color = Rv.Text, unitColor = Rv.TextMuted)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                Text("Pay", style = RvType.labelStrong, color = Rv.Text, maxLines = 1)
+                Icon(RvIcons.ChevronRight, null, tint = Rv.Text, modifier = Modifier.size(20.dp))
+            }
         }
     }
 }
@@ -222,11 +230,11 @@ private fun LiveDot() {
         t.animateFloat(
             initialValue = 1f,
             targetValue = 0.35f,
-            animationSpec = infiniteRepeatable(tween(RvMotion.SLOW * 2, easing = RvMotion.Emphasized), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(RvMotion.SLOW * 2, easing = RvMotion.EaseOut), RepeatMode.Reverse),
             label = "liveDotAlpha",
         ).value
     }
-    Box(Modifier.size(RvSpace.s).alpha(alpha).clip(CircleShape).background(Rv.OnRed))
+    Box(Modifier.size(RvSpace.s).alpha(alpha).clip(CircleShape).background(Rv.Red))
 }
 
 /**

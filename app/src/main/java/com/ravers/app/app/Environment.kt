@@ -1,5 +1,10 @@
 package com.ravers.app.app
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import com.ravers.app.core.components.LocalTabBarInset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
@@ -22,6 +27,7 @@ import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.features.auth.AuthViewModel
 import com.ravers.app.features.checkout.PaymentMethodStore
+import com.ravers.app.features.community.CommunityStore
 import com.ravers.app.features.match.MatchStore
 import com.ravers.app.features.party.BookmarkStore
 import com.ravers.app.features.profile.ProfileViewModel
@@ -35,6 +41,7 @@ val LocalVault = staticCompositionLocalOf<VaultStore> { error("VaultStore not pr
 val LocalWishlist = staticCompositionLocalOf<WishlistStore> { error("WishlistStore not provided") }
 val LocalBookmarks = staticCompositionLocalOf<BookmarkStore> { error("BookmarkStore not provided") }
 val LocalMatches = staticCompositionLocalOf<MatchStore> { error("MatchStore not provided") }
+val LocalCommunity = staticCompositionLocalOf<CommunityStore> { error("CommunityStore not provided") }
 val LocalProfile = staticCompositionLocalOf<ProfileViewModel> { error("ProfileViewModel not provided") }
 val LocalPayments = staticCompositionLocalOf<PaymentMethodStore> { error("PaymentMethodStore not provided") }
 val LocalSession = staticCompositionLocalOf<AppSession> { error("AppSession not provided") }
@@ -110,7 +117,9 @@ fun NavigationStack(navigator: Navigator = remember { Navigator() }, root: @Comp
         ) { entry ->
             CompositionLocalProvider(LocalNavAnimatedScope provides this) {
                 holder.SaveableStateProvider(entry?.id ?: ROOT_KEY) {
-                    if (entry == null) root() else RouteContent(entry.route)
+                    // Roots scroll under the floating tab bar (they pad their own content); pushed
+                    // screens, with their sticky bottom actions, are laid out above it.
+                    if (entry == null) root() else Box(Modifier.fillMaxSize().padding(bottom = LocalTabBarInset.current)) { RouteContent(entry.route) }
                 }
             }
         }

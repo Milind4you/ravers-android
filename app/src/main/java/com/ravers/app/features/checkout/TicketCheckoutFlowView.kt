@@ -1,5 +1,6 @@
 package com.ravers.app.features.checkout
 
+import com.ravers.app.core.model.place
 import com.ravers.app.services.MAX_TICKET_QUANTITY
 import androidx.compose.ui.platform.LocalContext
 import com.ravers.app.core.components.RaveTokens
@@ -51,14 +52,12 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalPayments
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
-import com.ravers.app.core.components.Eyebrow
 import com.ravers.app.core.components.Price
-import com.ravers.app.core.components.RvBanner
+import com.ravers.app.core.components.RvInlineError
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvIcons
-import com.ravers.app.core.components.SectionHeader
 import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.Pass
@@ -289,55 +288,98 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         (payingWithTokens || cardPayReady(gatewayMode, payments.methods, selectedMethodID, paymentDraft))
     Box(Modifier.fillMaxSize()) {
     CheckoutScaffold(
-        header = { CheckoutHeader("Book pass", "Pass · Payment", { if (canLeave) onFinish() }, closeEnabled = canLeave) },
+        header = { CheckoutHeader("Checkout", "Pass payment", { if (canLeave) onFinish() }, closeEnabled = canLeave) },
         bottom = {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Eyebrow("Total · ${if (qty == 1) "1 entry" else "$qty entries"}", modifier = Modifier.weight(1f))
-                Price(total, style = RvType.price.copy(fontSize = RvType.titleL.fontSize))
+            // Failures stay inline next to the pay button, announced politely.
+            errorMessage?.let { RvInlineError(it, warning = it == PAYMENT_PROCESSING) }
+            Row(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Total · ${if (qty == 1) "1 entry" else "$qty entries"}",
+                    style = RvType.label,
+                    color = Rv.TextMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                Price(total, style = RvType.title.copy(fontFeatureSettings = "tnum"))
+            }
+            // Why the pay button is off, in the order a raver would fix it. Null while loading.
+            val disabledReason = when {
+                enabled || busy -> null
+                hasEnded -> "This party has started, so passes can't be booked"
+                tiers.none { it.isSelectable } -> "Every pass is sold out"
+                selectedTier == null -> "Choose a pass first"
+                vault.isBusy || (legacyPreferences && payments.isBusy) -> null
+                !payingWithTokens -> "Finish your payment details above first"
+                else -> null
             }
             RvButton(
-                if (payingWithTokens) "PAY ${RaveTokens.number(total.toLong())} TOKENS" else "PROCEED TO PAY · ${Fmt.rupees(total)}",
+                if (payingWithTokens) "Pay ${RaveTokens.number(total.toLong())} tokens" else "Pay ${Fmt.rupees(total)}",
                 onClick = ::proceed,
                 enabled = enabled,
                 loading = busy,
-                leadingSymbol = "lock.fill",
+                leadingSymbol = "lock",
+                disabledReason = disabledReason,
+                loadingTitle = "Paying…",
             )
-            if (gatewayStep == GatewayStep.Confirming) Text(CONFIRMING_PAYMENT, style = RvType.bodyS, color = Rv.TextMuted)
+            if (gatewayStep == GatewayStep.Confirming) Text(CONFIRMING_PAYMENT, style = RvType.label, color = Rv.TextMuted)
         },
     ) {
         RvCard(Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Eyebrow(Fmt.dateBadge(event.date) + " · " + Fmt.time(event.date), color = Rv.Red)
-                Text(event.name.uppercase(), style = RvType.displayM, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text("${event.venue}, ${event.city}", style = RvType.bodyS, color = Rv.TextMuted)
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
+                Text(
+                    event.name,
+                    style = RvType.displayM,
+                    color = Rv.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
+                )
+                Text(
+                    Fmt.partyDate(event.date),
+                    style = RvType.label.copy(fontFeatureSettings = "tnum"),
+                    color = Rv.TextMuted,
+                )
+                Text(event.place(), style = RvType.label, color = Rv.TextMuted)
             }
         }
-        if (hasEnded) RvBanner("This event has already started, so passes can't be booked.")
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            SectionHeader("Tier")
+        CheckoutSection("Choose a pass", spacing = RvSpace.s) {
             tiers.forEach { tier ->
                 ChoiceRow(selected = tier.id == selectedTierID && tier.isSelectable, enabled = !busy && tier.isSelectable, onClick = { selectedTierID = tier.id }) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                        Text(tier.name, style = RvType.titleS, color = Rv.Text)
-                        val meta = listOfNotNull(tier.detail, if (tier.isSoldOut) "Sold out" else tier.remaining?.let { "$it left" }).joinToString(" · ")
-                        if (meta.isNotEmpty()) Text(meta, style = RvType.bodyS, color = Rv.TextMuted, maxLines = 2)
+                        Text(tier.name, style = RvType.bodyStrong, color = Rv.Text)
+                        tier.detail?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, style = RvType.label, color = Rv.TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                    Price(tier.price)
+                    // Price over availability, so "40 left" never wraps onto the description.
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                        Price(tier.price)
+                        val availability = if (tier.isSoldOut) "Sold out" else tier.remaining?.let { "$it\u00A0left" }
+                        availability?.let {
+                            Text(
+                                it,
+                                style = RvType.caption.copy(fontFeatureSettings = "tnum"),
+                                color = if (tier.isSoldOut) Rv.TextMuted else Rv.TextDim,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }
         selectedTier?.let { tier ->
-            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                SectionHeader("How many")
+            CheckoutSection("How many", spacing = RvSpace.s) {
                 RvCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                            Text("${tier.name} passes", style = RvType.titleS, color = Rv.Text)
+                            Text("${tier.name} passes", style = RvType.bodyStrong, color = Rv.Text)
                             Text(
-                                if (maxQuantity < MAX_TICKET_QUANTITY) "Up to $maxQuantity in one booking (only $maxQuantity left)"
-                                else "Up to $MAX_TICKET_QUANTITY in one booking · one QR lets everyone in",
-                                style = RvType.bodyS,
-                                color = Rv.TextMuted,
+                                if (maxQuantity < MAX_TICKET_QUANTITY) "Only $maxQuantity left, so up to $maxQuantity in one booking. One QR admits everyone."
+                                else "Up to $MAX_TICKET_QUANTITY in one booking. One QR admits everyone.",
+                                style = RvType.caption,
+                                color = Rv.TextDim,
                             )
                         }
                         QuantityStepper(
@@ -356,10 +398,9 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         )
         if (!payingWithTokens && showsTestModeCopy(gatewayMode)) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
-            style = RvType.bodyS,
+            style = RvType.caption,
             color = Rv.TextDim,
         )
-        errorMessage?.let { RvBanner(it) }
     }
     gateway?.let { phase ->
         TestPaymentGateway(selectedTier?.price ?: 0, phase, onPay = ::pay, onCancel = { if (!isBooking) gateway = null })
@@ -385,25 +426,25 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
         ) {
             Spacer(Modifier.weight(1f))
             Box(
-                Modifier.size(88.dp).clip(RvRadius.pill).background(Rv.RedTint).border(1.dp, Rv.Red.copy(alpha = 0.4f), RvRadius.pill),
+                Modifier.size(56.dp).clip(RvRadius.pill).background(Rv.Surface).border(1.5.dp, Rv.Success, RvRadius.pill),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(RvIcons.of("ticket.fill"), null, tint = Rv.Red, modifier = Modifier.size(38.dp))
+                Icon(RvIcons.of("rv.done"), null, tint = Rv.Success, modifier = Modifier.size(24.dp))
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             ) {
-                Eyebrow("// Booking confirmed", color = Rv.Red)
-                Text("YOU'RE ON THE LIST", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                Text("Booking confirmed", style = RvType.label, color = Rv.Success)
+                Text("You\u2019re on the List", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
                     when {
                         saved.paidWithTokens -> "Paid with Rave Tokens. Your pass is saved in Vault → Passes."
                         saved.paymentStatus == "paid" -> "Payment received. Your pass is saved in Vault → Passes."
                         else -> "Test payment approved. No money was charged. Your booking is saved in Vault → Passes."
                     },
-                    style = RvType.body,
+                    style = RvType.label,
                     color = Rv.TextMuted,
                     textAlign = TextAlign.Center,
                 )
@@ -411,19 +452,24 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
             RvCard(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Eyebrow("Booking", modifier = Modifier.weight(1f))
-                        SelectionContainer { Text(saved.id.takeLast(8).uppercase(), style = RvType.mono, color = Rv.Text) }
+                        Text("Booking", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
+                        SelectionContainer { Text(saved.id.takeLast(8).uppercase(), style = RvType.code, color = Rv.Text) }
                     }
                     RvDivider()
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Eyebrow("Tier", modifier = Modifier.weight(1f))
-                        Text(saved.tier.name, style = RvType.titleS, color = Rv.Text)
+                        Text("Pass", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
+                        Text(saved.tier.name, style = RvType.bodyStrong, color = Rv.Text)
                     }
                     saved.paymentMethod?.let { method ->
                         RvDivider()
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Eyebrow(if (method == "tokens" || saved.paymentStatus == "paid") "Payment" else "Preference", modifier = Modifier.weight(1f))
-                            Text(when (method) { "card" -> "CARD"; "tokens" -> "RAVE TOKENS"; else -> "UPI" }, style = RvType.monoS, color = Rv.Text)
+                            Text(
+                                if (method == "tokens" || saved.paymentStatus == "paid") "Payment" else "Preference",
+                                style = RvType.label,
+                                color = Rv.TextMuted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(when (method) { "card" -> "Card"; "tokens" -> "Rave Tokens"; else -> "UPI" }, style = RvType.bodyStrong, color = Rv.Text)
                         }
                     }
                 }
@@ -432,10 +478,10 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
             WalletFreshness()
             val kicks = rememberEventKicks(saved.event.id)
             if (kicks != null) {
-                LoadTokensPromptCard(onLoad = { showLoadKicks = true }, message = "Load Rave Tokens now — skip the bar queue")
+                LoadTokensPromptCard(onLoad = { showLoadKicks = true }, message = "Load Rave Tokens now and skip the bar queue.")
             }
             Spacer(Modifier.weight(1f))
-            RvButton("VIEW MY PASS", onCompleted)
+            RvButton("View my pass", onCompleted)
         }
     }
     if (rememberEventKicks(saved.event.id) != null) {
