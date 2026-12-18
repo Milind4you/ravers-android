@@ -269,15 +269,6 @@ fun PartyView() {
                     }
                 }
 
-                // The list head names the date filter when one is on, so the cards below read as its answer.
-                if (!loading && (hosted != null || events.isNotEmpty())) {
-                    item(key = "list-head", contentType = "list-head") {
-                        RvSectionHeader(
-                            whenSel?.label ?: "Coming up",
-                            Modifier.padding(horizontal = RvSpace.gutter),
-                        )
-                    }
-                }
 
                 if (hosted != null) {
                     item(key = hosted.id, contentType = "event") {
@@ -287,7 +278,7 @@ fun PartyView() {
                             onSave = { toggleSaved(hosted) },
                             onClick = { open(hosted) },
                             showCity = city == null,
-                            // First under the list head, which already leaves 16 below its title.
+                            // First card under the filters.
                             modifier = Modifier.padding(horizontal = RvSpace.gutter),
                         )
                     }

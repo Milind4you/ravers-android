@@ -3,7 +3,6 @@ package com.ravers.app.features.partner
 import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.model.Ticket
-import com.ravers.app.features.community.RideTabs
 import com.ravers.app.features.community.ridesBody
 import kotlinx.datetime.Instant
 import org.junit.Assert.assertEquals
@@ -57,5 +56,4 @@ class PartnerSectionTest {
         assertEquals("Share a car or plan a trip. 3 open.", ridesBody(3))
     }
 
-    @Test fun ridesScreenOffersBothTabs() = assertEquals(listOf("Carpools", "Travel"), RideTabs)
 }

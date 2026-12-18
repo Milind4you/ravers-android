@@ -117,7 +117,7 @@ private fun PreviewCommunityEnd() {
 
 /**
  * Top of Community (direction 3): the promise card holding the party picker (with the Your pass tag on
- * its own line), the Rides and travel row, the friends row and the board head. Static: play
+ * its own line), the Rides row, the friends row and the board head. Static: play
  * is off so the preview shows the final state.
  */
 @Preview(name = "Community top", widthDp = 360, heightDp = 900, showBackground = true, backgroundColor = BLACK)
@@ -170,7 +170,7 @@ private fun PreviewCommunityTravelAndEmpty() {
     }
 }
 
-/** Community pieces at 200% font: the promise card, Rides and travel row, friends row and a post must wrap, not clip. */
+/** Community pieces at 200% font: the promise card, Rides row, friends row and a post must wrap, not clip. */
 @Preview(name = "Community, 200% font", widthDp = 360, heightDp = 1200, fontScale = 2f, showBackground = true, backgroundColor = BLACK)
 @Composable
 private fun PreviewCommunityLargeFont() {

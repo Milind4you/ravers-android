@@ -58,7 +58,7 @@ sealed interface Route {
     /** The party editor (super admins only): party [id], or a new party when null. */
     data class PartyEditor(val id: String?) : Route
 
-    /** Carpools or travel rides for party [partyId] (Community tab). */
+    /** All rides (carpools and trips) for party [partyId]; [kind] is the mode the offer form starts on. */
     data class CommunityRides(val partyId: String, val kind: RideKind) : Route
     /** A ride's chat: group [groupId], titled [title]. */
     data class GroupChat(val groupId: String, val title: String) : Route

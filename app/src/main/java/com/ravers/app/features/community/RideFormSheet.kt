@@ -72,7 +72,8 @@ private val RideMode.label: String
 internal val RideMode.displayName: String get() = label
 
 /**
- * Offer a ride (carpool) or post a trip (travel) for one party. The departure starts two hours before the
+ * Offer a ride for one party: a carpool (car, bike, cab) or a trip from another city (train, bus,
+ * flight). The labels follow the picked mode. The departure starts two hours before the
  * party and has to fall between one hour ago and the end of the party. [onSubmit] starts the request and calls
  * `done(ok)` once the server has answered; the sheet keeps what was typed when it did not work.
  */
@@ -89,12 +90,12 @@ fun RideFormSheet(
         done: (Boolean) -> Unit,
     ) -> Unit,
 ) {
-    val carpool = kind == RideKind.Carpool
-    val modes = remember(kind) { RideMode.entries.filter { it.kind == kind } }
+    val modes = RideMode.entries
     val opened = remember { Clock.System.now() }
 
-    var modeWire by rememberSaveable { mutableStateOf(modes.first().wire) }
+    var modeWire by rememberSaveable { mutableStateOf(modes.first { it.kind == kind }.wire) }
     val mode = modes.firstOrNull { it.wire == modeWire } ?: modes.first()
+    val carpool = mode.kind == RideKind.Carpool
     var from by rememberSaveable { mutableStateOf("") }
     var departMillis by rememberSaveable { mutableStateOf(defaultDeparture(partyStart, partyEnd, opened).toEpochMilliseconds()) }
     var seats by rememberSaveable { mutableStateOf(if (carpool) 3 else 2) }
@@ -114,7 +115,7 @@ fun RideFormSheet(
     val inRange = departureAllowed(depart, partyEnd, opened)
     val canSubmit = fromLength in 1..PLACE_MAX && noteLength <= RIDE_NOTE_MAX && !costOver && inRange
 
-    RvBottomSheet(onDismiss, title = if (carpool) "Offer a ride" else "Post a trip") {
+    RvBottomSheet(onDismiss, title = "Offer a ride") {
         Column(
             Modifier.imePadding().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(RvSpace.m),
@@ -218,7 +219,7 @@ fun RideFormSheet(
             )
             error?.let { RvInlineError(it) }
             RvButton(
-                if (carpool) "Offer ride" else "Post trip",
+                "Offer ride",
                 onClick = {
                     if (!departureAllowed(depart, partyEnd, Clock.System.now())) {
                         timeError = "That time has passed. Pick a later one."

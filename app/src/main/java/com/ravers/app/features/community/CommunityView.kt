@@ -106,7 +106,7 @@ private const val GATE_POST = "Add your name and photo to post."
 private const val GATE_GROUP = "Add your name and photo to create a group."
 
 /**
- * The Community tab of Partner: a promise card holding the party picker, then Rides and travel, the
+ * The Community tab of Partner: a promise card holding the party picker, then Rides, the
  * friends group and the board. The store holds the state for one party at a time; this
  * screen only picks the party and draws what the store has.
  */
@@ -520,14 +520,14 @@ internal fun FriendsRow(title: String, body: String, modifier: Modifier, onClick
 }
 
 /**
- * Rides and travel, the first thing under the promise card: a full-width feature row that opens this
- * party's carpools. Travel is the other tab on that screen. The body counts open carpools and trips together.
+ * Rides, the first thing under the promise card: a full-width feature row that opens this party's
+ * rides (carpools and trips in one list). The body counts open rides.
  */
 @Composable
 internal fun RidesRow(open: Int, modifier: Modifier, onClick: () -> Unit) {
     RvFeatureRow(
         icon = Icons.Outlined.DirectionsCar,
-        title = "Rides and travel",
+        title = "Rides",
         body = ridesBody(open),
         onClick = onClick,
         modifier = modifier,

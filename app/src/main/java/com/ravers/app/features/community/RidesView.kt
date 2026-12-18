@@ -75,10 +75,7 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 
 private const val GATE_RIDE = "Add your name and photo to offer a ride."
-private const val GATE_TRIP = "Add your name and photo to post a trip."
 
-/** The two tabs of the rides screen, in [RideKind] order. */
-internal val RideTabs = listOf("Carpools", "Travel")
 
 private fun RideMode.icon(): ImageVector = when (this) {
     RideMode.Car -> Icons.Outlined.DirectionsCar
@@ -92,8 +89,8 @@ private fun RideMode.icon(): ImageVector = when (this) {
 private fun Ride.chatTitle(): String = "${rideMode.displayName} from $fromArea"
 
 /**
- * Rides and travel for one party, as two tabs: Carpools (car, bike, cab) and Travel (train, bus, flight).
- * [initialKind] picks the tab it opens on. Each row has one main action that follows [rideJoinState]; your
+ * Rides for one party in one list: carpools (car, bike, cab) and trips from other cities (train, bus,
+ * flight), each marked by its mode. [initialKind] picks the mode the offer form starts on. Each row has one main action that follows [rideJoinState]; your
  * own rides also list the people asking to join.
  */
 @Composable
@@ -104,8 +101,6 @@ fun RidesView(partyId: String, initialKind: RideKind) {
     val auth = LocalAuth.current
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
-    var kind by rememberSaveable { mutableStateOf(initialKind) }
-    val carpool = kind == RideKind.Carpool
 
     val feed by PartyRepository.events.collectAsState()
     val party = remember(feed, partyId) { feed.firstOrNull { it.id == partyId } }
@@ -125,7 +120,7 @@ fun RidesView(partyId: String, initialKind: RideKind) {
     var openRequests by rememberSaveable { mutableStateOf<String?>(null) }
 
     val now = remember(store.rides) { Clock.System.now() }
-    val rides = remember(store.rides, kind) { store.rides.filter { it.rideMode.kind == kind } }
+    val rides = store.rides
     val gutter = Modifier.padding(horizontal = RvSpace.gutter)
 
     // A failed ride action shows as a toast, so it appears where the user tapped.
@@ -138,21 +133,7 @@ fun RidesView(partyId: String, initialKind: RideKind) {
     }
 
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
-        RvTopBar(onBack = { nav.pop() }, title = "Rides and travel")
-        RvSegmented(
-            RideTabs,
-            selectedIndex = if (carpool) 0 else 1,
-            onSelect = { index ->
-                val next = if (index == 0) RideKind.Carpool else RideKind.Travel
-                if (next != kind) {
-                    kind = next
-                    gate = false
-                    openRequests = null
-                }
-            },
-            modifier = Modifier.widthIn(max = 560.dp).align(Alignment.CenterHorizontally)
-                .padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.s),
-        )
+        RvTopBar(onBack = { nav.pop() }, title = "Rides")
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 Modifier.widthIn(max = 560.dp).fillMaxSize(),
@@ -167,13 +148,13 @@ fun RidesView(partyId: String, initialKind: RideKind) {
                 item(key = "intro", contentType = "intro") {
                     Row(gutter, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                         Text(
-                            if (carpool) "Share the way to ${party?.name ?: "the party"}." else "Find people travelling to ${party?.name ?: "the party"}.",
+                            "Share a car or a trip to ${party?.name?.let(Fmt::displayName) ?: "the party"}.",
                             style = RvType.labelRegular,
                             color = Rv.TextMuted,
                             modifier = Modifier.weight(1f),
                         )
                         RvButton(
-                            if (carpool) "Offer a ride" else "Post a trip",
+                            "Offer a ride",
                             onClick = { if (!ready) gate = true else offering = true },
                             size = RvButtonSize.Small,
                             fillWidth = false,
@@ -184,7 +165,7 @@ fun RidesView(partyId: String, initialKind: RideKind) {
                 if (gate) {
                     item(key = "gate", contentType = "banner") {
                         RvBanner(
-                            if (carpool) GATE_RIDE else GATE_TRIP,
+                            GATE_RIDE,
                             gutter,
                             symbol = "person",
                             actionTitle = "Open profile",
@@ -200,8 +181,7 @@ fun RidesView(partyId: String, initialKind: RideKind) {
                     }
                     rides.isEmpty() && store.error == null -> item(key = "empty", contentType = "text") {
                         Text(
-                            if (carpool) "No carpools yet. Offer a ride and fill your seats."
-                            else "No trips yet. Post one to find people leaving from your city.",
+                            "No rides yet. Offer one and fill your seats.",
                             style = RvType.labelRegular,
                             color = Rv.TextMuted,
                             modifier = gutter.widthIn(max = 320.dp),
@@ -231,7 +211,7 @@ fun RidesView(partyId: String, initialKind: RideKind) {
 
     if (offering) {
         RideFormSheet(
-            kind = kind,
+            kind = initialKind,
             partyName = party?.name ?: "this party",
             partyStart = party?.date ?: Clock.System.now(),
             partyEnd = party?.let { partyEnd(it) } ?: Clock.System.now(),
@@ -243,7 +223,7 @@ fun RidesView(partyId: String, initialKind: RideKind) {
                     val r = store.offerRide(mode, from, departAt, seats, cost, note)
                     if (r is CommunityResult.Ok) {
                         offering = false
-                        toaster?.show(if (carpool) "Your ride is up." else "Your trip is up.")
+                        toaster?.show("Your ride is up.")
                     } else if (r is CommunityResult.Failed) formError = r.message
                     done(r is CommunityResult.Ok)
                 }

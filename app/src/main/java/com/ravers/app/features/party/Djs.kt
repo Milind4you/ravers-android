@@ -109,29 +109,17 @@ fun djsFrom(events: List<Event>): List<Dj> {
 // ───────────────────────── DJ rail ─────────────────────────
 
 /**
- * Section head and a rail of 60dp monogram circles under the genre chips. Tapping a circle opens
- * the DJ's profile; "See more" pages the rail forward while there is more to show.
+ * A rail of 60dp monogram circles under the genre chips. Tapping a circle opens
+ * the DJ's profile.
  */
 @Composable
 fun DjRow(djs: List<Dj>, onOpen: (Dj) -> Unit, modifier: Modifier = Modifier) {
     if (djs.isEmpty()) return
     val state = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val reduced = LocalReducedMotion.current
     Column(modifier.fillMaxWidth()) {
-        RvSectionHeader(
-            "On the lineups",
-            Modifier.padding(horizontal = RvSpace.gutter),
-            actionLabel = if (state.canScrollForward) "See more" else null,
-            onAction = {
-                val target = (state.firstVisibleItemIndex + 3).coerceAtMost(djs.lastIndex)
-                scope.launch { if (reduced) state.scrollToItem(target) else state.animateScrollToItem(target) }
-            },
-        )
         LazyRow(
             Modifier.fillMaxWidth().trailingFade(),
             state = state,
-            // The section head already leaves about 16 under its title.
             contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
         ) {
