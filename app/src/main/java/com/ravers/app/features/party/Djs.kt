@@ -243,7 +243,7 @@ private fun PartyRow(sets: List<DjSet>, onClick: () -> Unit) {
         RvImage(event.imageName, Modifier.size(64.dp).clip(RvRadius.shapeThumb))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Text(event.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(Fmt.displayName(event.name), style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 if (headline) Chip("Headliner")
             }
             Text(setLine, style = RvType.label, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)

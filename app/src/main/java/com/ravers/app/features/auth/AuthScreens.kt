@@ -1,5 +1,9 @@
 package com.ravers.app.features.auth
 
+import com.ravers.app.core.components.rememberHaptics
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Animatable
 import com.ravers.app.core.components.pressable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -277,6 +281,17 @@ fun OTPTextField(
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // A rejected code shakes the boxes once, with the reject haptic. Reduced motion keeps the
+    // haptic and the red rings, without the movement.
+    val haptics = rememberHaptics()
+    val reduced = LocalReducedMotion.current
+    val shake = remember { Animatable(0f) }
+    LaunchedEffect(isError) {
+        if (isError) {
+            haptics.reject()
+            if (!reduced) for (x in listOf(12f, -10f, 7f, -4f, 2f, 0f)) shake.animateTo(x, tween(45))
+        }
+    }
     BasicTextField(
         value = TextFieldValue(otp, selection = TextRange(otp.length)),
         onValueChange = { v ->
@@ -291,6 +306,7 @@ fun OTPTextField(
         keyboardActions = KeyboardActions(onDone = { onSubmit() }),
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { translationX = shake.value.dp.toPx() }
             .focusRequester(focus)
             .onFocusChanged { focused = it.isFocused }
             .semantics {

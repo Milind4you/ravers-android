@@ -446,7 +446,7 @@ fun ProductCard(
     stockLabel: String? = null,
 ) {
     RvProductCard(
-        name = product.name,
+        name = Fmt.displayName(product.name),
         price = product.price,
         imageName = product.imageName,
         modifier = modifier,
@@ -478,7 +478,7 @@ fun EventCard(
     onClick: (() -> Unit)? = null,
 ) {
     RvPartyCard(
-        title = event.name,
+        title = Fmt.displayName(event.name),
         venue = event.distanceKm?.let { "${event.venue} · ${"%.1f".format(it)} km" } ?: "${event.venue}, ${event.city}",
         dateLabel = Fmt.partyDate(event.date),
         imageName = event.imageName,

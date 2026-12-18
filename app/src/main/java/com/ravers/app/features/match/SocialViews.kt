@@ -637,7 +637,7 @@ fun EventChatView(event: Event) {
 
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize().imePadding()) {
-            RvTopBar(onBack = { nav.pop() }, title = event.name)
+            RvTopBar(onBack = { nav.pop() }, title = Fmt.displayName(event.name))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.s),
                 horizontalArrangement = Arrangement.spacedBy(RvSpace.s),

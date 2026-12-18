@@ -365,7 +365,7 @@ fun EventDetailView(event: Event) {
             RvTopBar(
                 onBack = { nav.pop() },
                 overImage = true,
-                title = if (collapsed) event.name else null,
+                title = if (collapsed) Fmt.displayName(event.name) else null,
                 modifier = Modifier.onGloballyPositioned { barBottom = it.size.height.toFloat() }.drawBehind {
                     val f = (scroll.value / collapseRange).coerceIn(0f, 1f)
                     drawRect(Rv.Background.copy(alpha = f)) // fully opaque once collapsed, so text never ghosts through
@@ -567,9 +567,9 @@ private fun metaLine(event: Event): String {
 @Composable
 private fun TitleBlock(event: Event, modifier: Modifier) {
     Column(modifier.padding(horizontal = RvSpace.gutter), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-        // Display XL in Title case: the name is shown as the organizer wrote it.
+        // Display XL; names saved in all capitals show in title case (Fmt.displayName).
         Text(
-            event.name,
+            Fmt.displayName(event.name),
             style = RvType.displayXL.copy(hyphens = Hyphens.Auto),
             color = Rv.Text,
             maxLines = 3,
@@ -723,7 +723,7 @@ private fun PassQrSheet(event: Event, ticket: Ticket, onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(RvSpace.m),
         ) {
             Text(
-                event.name,
+                Fmt.displayName(event.name),
                 style = RvType.title,
                 color = Rv.Text,
                 textAlign = TextAlign.Center,

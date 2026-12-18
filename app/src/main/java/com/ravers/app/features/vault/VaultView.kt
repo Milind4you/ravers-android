@@ -1,5 +1,10 @@
 package com.ravers.app.features.vault
 
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.AnimatedVisibility
 import com.ravers.app.core.components.LocalTabBarInset
 import com.ravers.app.features.checkout.QuantityStepper
 import androidx.compose.foundation.background
@@ -273,10 +278,11 @@ fun VaultView(
                 ) { RvLoader(barWidth = 3.dp, height = 16.dp) }
             },
         ) {
+            val cartBarShown = shownTab == VaultTab.Holding && vault.items.isNotEmpty() && vault.hasLoaded
             LazyColumn(
                 state = rememberLazyListState(),
                 modifier = Modifier.widthIn(max = 480.dp).fillMaxSize(),
-                contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxl + LocalTabBarInset.current),
+                contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxl + LocalTabBarInset.current + if (cartBarShown) CART_BAR_SPACE else 0.dp),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.l),
             ) {
                 item(key = "segments", contentType = "segments") {
@@ -355,6 +361,22 @@ fun VaultView(
                         WalletVaultSection(Modifier.rvEntrance(1, play = playEntrance))
                     }
                 }
+            }
+            // Cart total pinned above the tab bar, so Checkout is always one tap away however
+            // long the cart is. It slides up when the cart has items and hides on other tabs.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = cartBarShown,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 480.dp),
+            ) {
+                CartTotalBar(
+                    total = vault.goodsTotal,
+                    count = vault.count,
+                    enabled = !vault.isBusy,
+                    onCheckout = { checkoutIDs = ArrayList(vault.items.map { it.id }) },
+                    modifier = Modifier.padding(bottom = LocalTabBarInset.current),
+                )
             }
         }
     }
@@ -461,34 +483,55 @@ private fun LazyListScope.holdingSection(
                     modifier = Modifier.animateItem().rvEntrance(1 + i, play = playEntrance),
                 )
             }
-            item(key = "holding-summary", contentType = "summary") {
-                SummaryCard(total, count, enabled = !busy, onCheckout = onCheckout, modifier = Modifier.animateItem())
+            item(key = "holding-note", contentType = "note") {
+                Text(
+                    "Delivery details are confirmed at checkout.",
+                    style = RvType.labelRegular,
+                    color = Rv.TextDim,
+                    modifier = Modifier.animateItem().padding(horizontal = RvSpace.xs),
+                )
             }
         }
     }
 }
 
+private val CART_BAR_SPACE = 96.dp
+
+/** Pinned cart total: item count and total on the left, Checkout on the right (stacked at large font). */
 @Composable
-private fun SummaryCard(total: Int, count: Int, enabled: Boolean, onCheckout: () -> Unit, modifier: Modifier = Modifier) {
-    RvCard(modifier.fillMaxWidth()) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-                Text("Items", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
-                Text(count.toString(), style = RvType.label, color = Rv.Text)
+private fun CartTotalBar(total: Int, count: Int, enabled: Boolean, onCheckout: () -> Unit, modifier: Modifier = Modifier) {
+    val large = LocalDensity.current.fontScale > 1.3f
+    val totalBlock: @Composable () -> Unit = {
+        Column(Modifier.semantics(mergeDescendants = true) {}) {
+            Text(if (count == 1) "Total, 1 item" else "Total, $count items", style = RvType.label, color = Rv.TextMuted)
+            Price(total)
+        }
+    }
+    val button: @Composable (Modifier) -> Unit = { m ->
+        RvButton(
+            "Checkout",
+            onCheckout,
+            m,
+            enabled = enabled,
+            disabledReason = if (enabled) null else "Wait a moment, your cart is updating",
+        )
+    }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = RvSpace.gutter, vertical = RvSpace.s)
+            .clip(RvRadius.shapeCard)
+            .background(Rv.Surface1)
+            .border(1.dp, Rv.Border, RvRadius.shapeCard)
+            .padding(RvSpace.m),
+    ) {
+        if (large) {
+            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) { totalBlock(); button(Modifier.fillMaxWidth()) }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+                Box(Modifier.weight(1f)) { totalBlock() }
+                button(Modifier.weight(1.2f))
             }
-            RvDivider()
-            Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-                Text("Total", style = RvType.bodyStrong, color = Rv.Text, modifier = Modifier.weight(1f))
-                Price(total)
-            }
-            Text("Delivery details are confirmed at checkout.", style = RvType.labelRegular, color = Rv.TextDim)
-            RvButton(
-                "Checkout",
-                onCheckout,
-                Modifier.padding(top = RvSpace.xs),
-                enabled = enabled,
-                disabledReason = if (enabled) null else "Wait a moment, your cart is updating",
-            )
         }
     }
 }
@@ -503,7 +546,7 @@ internal fun VaultItemCard(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val name = item.product.name
+    val name = Fmt.displayName(item.product.name)
     // Outlined 2b card (Base, Hairline 12 ring, radius 24, 20 padding).
     RvCard(modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.7f)) {
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
@@ -838,7 +881,7 @@ private fun PassStub(
         RvPassTicketCard(
             // "Sat 28 Nov · 9 PM · Warehouse 7, Peenya": the city only when the venue doesn't already name it.
             dateLabel = "${Fmt.partyDate(event.date)} · ${event.place()}",
-            title = event.name,
+            title = Fmt.displayName(event.name),
             detail = "${ticket.tier.name} · admits ${ticket.quantity}",
             // The QR column only appears on passes that are valid at the door.
             qrContent = if (ticket.isActive) ticket.passID else null,
@@ -937,7 +980,7 @@ private fun DoorPassPage(ticket: Ticket) {
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
         RvDoorTicket(
-            title = event.name,
+            title = Fmt.displayName(event.name),
             meta = "${shortDate(ticket)} · Doors ${doorsTime(ticket)} · ${event.venue}",
             qrContent = ticket.passID,
             cells = listOf(
@@ -1075,5 +1118,25 @@ private fun OrderCard(order: Order, modifier: Modifier = Modifier) {
             style = RvType.caption,
             color = Rv.TextDim,
         )
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(name = "Cart total bar", widthDp = 360, heightDp = 640, showBackground = true, backgroundColor = 0xFF000000)
+@Composable
+private fun PreviewCartTotalBar() {
+    com.ravers.app.core.theme.RaversTheme {
+        Column(Modifier.fillMaxSize().background(Rv.Background), verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+            com.ravers.app.core.components.RvPartyCard(
+                title = Fmt.displayName("VOID FREQUENCY"),
+                venue = "Warehouse 7, Bengaluru",
+                dateLabel = "Sat 28 Nov",
+                imageName = null,
+                modifier = Modifier.padding(horizontal = RvSpace.gutter),
+                fromPrice = 799,
+            )
+            Box(Modifier.weight(1f))
+            CartTotalBar(total = 7497, count = 3, enabled = true, onCheckout = {})
+            CartTotalBar(total = 1999, count = 1, enabled = false, onCheckout = {})
+        }
     }
 }

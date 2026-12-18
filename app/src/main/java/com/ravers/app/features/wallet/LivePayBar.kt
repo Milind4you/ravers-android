@@ -1,5 +1,6 @@
 package com.ravers.app.features.wallet
 
+import com.ravers.app.core.util.Fmt
 import android.content.Context
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
@@ -210,7 +211,7 @@ private fun LivePayBarContent(live: LiveEvent, onPay: () -> Unit) {
                     LiveDot()
                     Text("Live", style = RvType.captionStrong, color = Rv.RedText, maxLines = 1)
                 }
-                Text(event.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Fmt.displayName(event.name), style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             RaveTokenAmount(left, color = Rv.Text, unitColor = Rv.TextMuted)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {

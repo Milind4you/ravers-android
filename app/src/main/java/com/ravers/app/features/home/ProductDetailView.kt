@@ -1,5 +1,6 @@
 package com.ravers.app.features.home
 
+import com.ravers.app.core.util.Fmt
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -378,7 +379,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
 private fun TitleBlock(product: Product) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
         Text(
-            product.name,
+            Fmt.displayName(product.name),
             style = RvType.displayM,
             color = Rv.Text,
             modifier = Modifier.semantics { heading() },

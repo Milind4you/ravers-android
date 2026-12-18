@@ -302,7 +302,7 @@ internal fun CatalogHeader(count: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DropHero(product: Product, onOpen: () -> Unit, modifier: Modifier = Modifier) {
-    val name = product.name
+    val name = Fmt.displayName(product.name)
     val shape = RvRadius.shapeCard
     Column(
         modifier

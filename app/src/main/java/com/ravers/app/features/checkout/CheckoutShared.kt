@@ -258,7 +258,7 @@ private fun CheckoutSummaryLine(product: Product, size: String?, quantity: Int) 
             Modifier.size(width = 56.dp, height = 70.dp).clip(RvRadius.shapeThumb).background(Rv.Surface),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
-            Text(product.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(Fmt.displayName(product.name), style = RvType.bodyStrong, color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(
                 listOfNotNull(size?.let { "Size $it" }, "Qty $quantity").joinToString(" · "),
                 style = RvType.label,

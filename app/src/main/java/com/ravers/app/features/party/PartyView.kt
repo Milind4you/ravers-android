@@ -217,7 +217,7 @@ fun PartyView() {
                             TonightCard(
                                 date = Fmt.partyDate(nextPass.event.scheduledDate),
                                 soon = Fmt.relativeDay(nextPass.event.scheduledDate),
-                                title = nextPass.event.name,
+                                title = Fmt.displayName(nextPass.event.name),
                                 admits = nextPass.quantity,
                                 tokensLeft = cardTokens,
                                 onOpen = { open(nextPass.event) },

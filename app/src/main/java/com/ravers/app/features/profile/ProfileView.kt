@@ -490,7 +490,7 @@ private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) 
             Text(Fmt.pattern(date, "MMM"), style = RvType.caption, color = Rv.TextMuted)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(ticket.event.name, style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Fmt.displayName(ticket.event.name), style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "${Fmt.partyDate(date)} · ${ticket.tier.name}" + if (ticket.quantity > 1) " · admits ${ticket.quantity}" else "",
                 style = RvType.label,

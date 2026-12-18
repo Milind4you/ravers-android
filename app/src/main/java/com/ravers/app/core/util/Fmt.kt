@@ -7,6 +7,19 @@ import java.util.Locale
 
 /** Date formatting helpers mirroring the iOS DateFormatter patterns. */
 object Fmt {
+    /**
+     * Names saved in all capitals ("VOID FREQUENCY") read as shouting next to Title Case UI, so they
+     * show in title case ("Void Frequency"). Mixed-case names stay as written. Short words (DJ, B2B)
+     * and words with digits (004, SIN-1) keep their capitals.
+     */
+    fun displayName(name: String): String {
+        val letters = name.filter { it.isLetter() }
+        if (letters.length < 4 || letters.any { it.isLowerCase() }) return name
+        return name.split(" ").joinToString(" ") { w ->
+            val n = w.count { it.isLetter() }
+            if (n <= 2 || w.any { it.isDigit() }) w else w.lowercase().replaceFirstChar { it.uppercase() }
+        }
+    }
     private fun format(instant: Instant, pattern: String): String =
         DateTimeFormatter.ofPattern(pattern, Locale.getDefault())
             .withZone(ZoneId.systemDefault())

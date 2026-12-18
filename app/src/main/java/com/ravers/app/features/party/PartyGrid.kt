@@ -98,7 +98,7 @@ fun PartyRowCard(
         .ifBlank { null }
     val hasPrice = event.fromPrice > 0
     RvPartyCard(
-        title = event.name,
+        title = Fmt.displayName(event.name),
         venue = if (showCity) event.place(" · ") else event.venue,
         dateLabel = Fmt.partyDate(event.scheduledDate),
         imageName = event.imageName,
