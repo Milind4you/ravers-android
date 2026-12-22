@@ -14,13 +14,18 @@ import com.ravers.app.core.components.RvRootTopBar
 import com.ravers.app.core.components.RvSegmented
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvSpace
+import com.ravers.app.core.model.RaverProfile
+import com.ravers.app.features.partner.nearby.NearbyAccess
+import com.ravers.app.features.partner.nearby.NearbyAction
+import com.ravers.app.features.partner.nearby.NearbyPartnerCard
+import com.ravers.app.features.partner.nearby.NearbyRaver
 
 // Partner previews (direction 3 on 2b). Black, 360dp wide.
 
 private const val BLACK = 0xFF000000
 
-/** Partner top: the bar, the Swipe / Community switch under it, and the quiet Nearby Soon line that sits under the deck. */
-@Preview(name = "Partner switch and Nearby line", widthDp = 360, heightDp = 400, showBackground = true, backgroundColor = BLACK)
+/** Partner top: the bar, the Swipe / Community switch under it, and the Nearby card that sits under the deck. */
+@Preview(name = "Partner switch and Nearby line", widthDp = 360, heightDp = 560, showBackground = true, backgroundColor = BLACK)
 @Composable
 private fun PreviewPartnerSwitch() {
     Column(Modifier.fillMaxWidth().background(Rv.Background).statusBarsPadding()) {
@@ -34,7 +39,14 @@ private fun PreviewPartnerSwitch() {
             onSelect = {},
             modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.s),
         )
-        NearbySoonRow(Modifier.padding(horizontal = RvSpace.gutter, vertical = RvSpace.m))
+        val raver = RaverProfile("1", "Asha", 0, 0.0, "", listOf("Techno", "House"), emptyList(), "", "")
+        NearbyPartnerCard(
+            visible = true, online = false, access = NearbyAccess.Ready, problem = null,
+            ravers = listOf(NearbyRaver(raver, true, 0, true), NearbyRaver(raver.copy(id = "2", name = "Bo"), false, 0, false)),
+            action = { if (it.verified) NearbyAction.Chat else NearbyAction.Like },
+            onVisible = {}, accessButton = "Allow", onAccess = {}, onLike = {}, onChat = {},
+            modifier = Modifier.padding(horizontal = RvSpace.gutter, vertical = RvSpace.m),
+        )
     }
 }
 

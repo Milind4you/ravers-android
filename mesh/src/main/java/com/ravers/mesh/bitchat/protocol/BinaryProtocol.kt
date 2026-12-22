@@ -23,7 +23,8 @@ enum class MessageType(val value: UByte) {
     MEDIA_CHUNK(0x26u), // RAVERS: one sealed piece of a photo or voice note
     MEDIA_WANT(0x27u), // RAVERS: asks one phone for missing pieces
     NOSTR_CARRIER(0x28u), // Signed Nostr event ferried across mesh for gateway/bridge
-    VOICE_FRAME(0x29u); // Ephemeral live push-to-talk frame; never added to gossip sync
+    VOICE_FRAME(0x29u), // Ephemeral live push-to-talk frame; never added to gossip sync
+    NEARBY(0x2Au); // RAVERS: Nearby Partner, encrypted between two phones, never relayed
 
     companion object {
         fun fromValue(value: UByte): MessageType? = when (value) {
@@ -40,6 +41,7 @@ enum class MessageType(val value: UByte) {
             0x27u.toUByte() -> MEDIA_WANT
             0x28u.toUByte() -> NOSTR_CARRIER
             0x29u.toUByte() -> VOICE_FRAME
+            0x2Au.toUByte() -> NEARBY
             else -> null
         }
     }

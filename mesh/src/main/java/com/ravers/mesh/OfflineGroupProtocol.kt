@@ -40,6 +40,8 @@ object OfflineGroupProtocol {
     const val CHUNK_TYPE: Int = 0x26
     /** "Send me these pieces". */
     const val WANT_TYPE: Int = 0x27
+    /** Nearby Partner, between two phones only ([NearbyChannel]). */
+    const val NEARBY_TYPE: Int = 0x2A
     const val CHUNK_BYTES = 4096
     const val MAX_CHUNKS = 64
     /** Largest photo or voice note that goes over Bluetooth. */

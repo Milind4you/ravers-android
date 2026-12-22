@@ -101,6 +101,7 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.wallet.WalletRole
+import com.ravers.app.features.organizer.hostPendingLine
 import com.ravers.app.features.organizer.organizerMenuVisible
 import androidx.compose.runtime.collectAsState
 import com.ravers.app.features.party.PartyRepository
@@ -131,6 +132,10 @@ fun ProfileView() {
     val walletStore = if (walletShown) LocalSession.current.wallet else null
     LaunchedEffect(walletStore) { walletStore?.refreshRole() }
     val showOrganizer = organizerMenuVisible(walletStore?.role ?: WalletRole.User, walletVisible = walletShown)
+
+    val superAdmin = showOrganizer && walletStore?.role == WalletRole.SuperAdmin
+    val hostAdmin = LocalSession.current.hostAdmin
+    LaunchedEffect(superAdmin) { if (superAdmin) hostAdmin.loadPending() }
 
     // Silent refresh: the current profile stays on screen until the new one arrives.
     LaunchedEffect(Unit) { model.load(forceRefresh = true) }
@@ -220,7 +225,6 @@ fun ProfileView() {
                         bottom = RvSpace.xs,
                     )
                     HostRaveRow(
-                        isHosting = profile?.isHostingRave == true,
                         enabled = profile != null,
                         modifier = Modifier.rvEntrance(3, play = play),
                     ) { nav.push(Route.HostRave) }
@@ -250,7 +254,18 @@ fun ProfileView() {
                         Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.xl).rvEntrance(6, play = play),
                         verticalArrangement = Arrangement.spacedBy(RvSpace.m),
                     ) {
-                        RvFeatureRow(Icons.Outlined.Badge, "Organizer tools", "Take payments and see your team's totals", onClick = { nav.push(Route.Organizer) })
+                        RvFeatureRow(
+                            Icons.Outlined.Badge, "Organizer tools",
+                            if (superAdmin) "Parties, payments and earnings" else "Take payments and see your team's totals",
+                            onClick = { nav.push(Route.Organizer) },
+                        )
+                        if (superAdmin) {
+                            RvFeatureRow(
+                                RvIcons.of("doc.text"), "Party requests", hostPendingLine(hostAdmin.pending),
+                                onClick = { nav.push(Route.HostRequests) }, tag = if ((hostAdmin.pending ?: 0) > 0) "New" else null,
+                            )
+                            RvFeatureRow(RvIcons.of("person.2"), "Organizers", "Everyone who asked to host, and what their parties took", onClick = { nav.push(Route.HostOrganizers) })
+                        }
                     }
                 }
             }
@@ -546,23 +561,15 @@ private fun TicketQRSheet(ticket: Ticket) {
     }
 }
 
-/**
- * "Host a rave" feature row (Make the night). Tagged Saved while the rave shows in the host's own Party tab;
- * static until the profile loads.
- */
+/** "Host a rave" feature row (Make the night): opens Host a Party. Static until the profile loads. */
 @Composable
-internal fun HostRaveRow(isHosting: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun HostRaveRow(enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     RvFeatureRow(
         icon = Icons.Outlined.MicExternalOn,
         title = "Host a rave",
-        body = when {
-            !enabled -> "Available once your profile has loaded"
-            isHosting -> "Only you can see it for now. Edit or remove your rave."
-            else -> "Plan your own night. Only you can see it for now."
-        },
+        body = if (enabled) "Send your party for review. RAVERS.IN sets it up, then you run it." else "Available once your profile has loaded",
         onClick = if (enabled) onClick else null,
         modifier = modifier.loadingDim(enabled),
-        tag = if (enabled && isHosting) "Saved" else null,
     )
 }
 

@@ -20,8 +20,8 @@ format, fragmentation, compression and BLE GATT roles are BitChat's unchanged, s
 can be reused. RAVERS differences:
 
 - its own BLE service and characteristic UUIDs, so RAVERS phones never talk to public BitChat phones;
-- only packet types `0x25` (GROUP_MESSAGE), `0x26` (file piece), `0x27` (file request) and `0x20` (FRAGMENT, carrying
-  one of those) are sent. No ANNOUNCE, nicknames, public channels, Nostr or sync requests. Any other type is dropped
+- only packet types `0x25` (GROUP_MESSAGE), `0x26` (file piece), `0x27` (file request), `0x2A` (Nearby Partner, section
+  11) and `0x20` (FRAGMENT, carrying one of those) are sent. No ANNOUNCE, nicknames, public channels, Nostr or sync requests. Any other type is dropped
   unread;
 - group messages are kept and re-sent for 12 hours (BitChat uses 6).
 
@@ -46,7 +46,7 @@ receivers may use it to avoid duplicate links, but must not trust it for anythin
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | version = `0x01` (accept `0x02` too, see below) |
-| 1 | 1 | type: `0x25` GROUP_MESSAGE, `0x26` file piece, `0x27` file request or `0x20` FRAGMENT |
+| 1 | 1 | type: `0x25` GROUP_MESSAGE, `0x26` file piece, `0x27` file request, `0x2A` Nearby Partner or `0x20` FRAGMENT |
 | 2 | 1 | TTL, hops left (sender sets 7) |
 | 3 | 8 | timestamp, milliseconds since 1970 UTC, unsigned |
 | 11 | 1 | flags: bit0 hasRecipient, bit1 hasSignature, bit2 isCompressed, bit3 hasRoute (v2 only) |
@@ -76,7 +76,7 @@ recipient, timestamp and TTL as the original, whose payload is:
 | 8 | fragment set id, random |
 | 2 | index, from 0 |
 | 2 | total number of fragments |
-| 1 | original type (`0x25`, `0x26` or `0x27`) |
+| 1 | original type (`0x25`, `0x26`, `0x27` or `0x2A`) |
 | n | slice of the original encoded packet, at most 469 bytes, fewer when the link takes smaller writes |
 
 Receivers collect fragments by set id in any order, give up after 30 seconds without a new fragment (5 minutes at
@@ -272,3 +272,63 @@ and 11 of 38:
 - With no internet, the mesh runs while a group chat is open on Android, or the app is on screen on iPhone. With "Keep
   offline chat on" it also runs in the background for up to 12 hours: on Android in a foreground service with a visible
   notification and a Stop button, on iPhone in the Bluetooth background modes, which are slower and which iOS can pause.
+
+## 11. Nearby Partner (type `0x2A`)
+
+Finds, likes and messages ravers close by. It uses the same radio as group chat; either can be on without the other.
+Android: `NearbyChannel.kt` (`:mesh`) and `features/partner/nearby`. iPhone: `NearbyChannel.swift` and
+`NearbyPartnerService.swift`. iPhones also reach each other over Apple's MultipeerConnectivity, which this does not
+cover.
+
+A Nearby packet is for the phone at the other end of the link. TTL is 1; a packet that arrives with more is dropped. It
+is never relayed or stored. It waits behind group messages, in the same queue as file pieces, so its own order is kept.
+Phones without Nearby on, and builds from before it, drop the type unread.
+
+### 11a. The link
+
+Each Bluetooth connection gets its own keys. Two phones may have two connections; each is a link of its own.
+
+| Frame | Bytes |
+|---|---|
+| KEY | `01`, flags (bit0: "I don't have your key, send it"), 65-byte P-256 public key (`04`, x, y), made fresh for this link |
+| DATA | `02`, counter (8 bytes, from 1), AES-256-GCM ciphertext and 16-byte tag. At most 40,000 bytes of plaintext |
+
+`low` and `high` are the two public keys in byte order.
+
+- `bind` = SHA-256(ASCII `RVNEARBLE1` || low || high)
+- key = HKDF-SHA256(secret = ECDH x coordinate, salt = bind, info = ASCII `rvnear lo` or `rvnear hi`, 32 bytes). The phone
+  with the low key sends with `rvnear lo`, the other with `rvnear hi`
+- nonce = 4 zero bytes || counter; additional data = bind
+- the counter must be higher than the last one accepted
+
+A phone sends KEY with bit0 set when a link opens, then every 4 seconds, 5 times more at most, until it has the other key.
+KEY with bit0 set is answered with KEY without it. A new key from the other side on an open link means it started
+again: make a new own key, answer, and start a new session. The same key again with bit0 set: answer, and send the
+hello again. Ignore your own key and points that are not on the curve. An empty DATA message means the other phone turned
+Nearby off; the link can stay for group chat.
+
+### 11b. What it carries
+
+Each DATA message is one JSON object: `kind` is `hello`, `like` or `message`. Fields without a value are left out.
+`photo` is base64 JPEG, at most 12 KB here. `at` is seconds since 1970, whole.
+
+Each is signed with the account's Nearby key (P-256, registered with `nearby_key_register`): `sig` is base64 of the raw
+64-byte r || s, `pk` base64 of the 65-byte key. The signed text is `RVNEAR2`, then for each field `|`, its UTF-8
+byte count, `:`, and the field:
+
+- hello: `hello`, uid, pk, proof, name, city, bio, genres (a signed text of its own), artists (the same), base64 SHA-256 of
+  the photo or nothing. `proof` is base64 of `bind`, so a hello cannot be used on another link
+- like: `like`, uid, to
+- message: `message`, uid, to, id in lower case, at, text
+
+A hello whose key is not one the server has for that account is refused. For an account the server has not been asked
+about yet, the first key seen is kept, and the card says "Not verified yet".
+
+### 11c. Test vector
+
+Private keys: A = bytes `01` to `20` (hex), B = bytes `21` to `40`.
+
+- A public `04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354` (the high key)
+- B public `041f140146bfb1b251f84f4ddbe0d4cdcfd77afd984a9520e35794021f8312bb9eec995a08b1fa7704df3dcc0b50a9665263fb7711f95f9f8a449c5096e47c892b`
+- proof `hvDpvLPA56WsGFLPmX5FdOlqtY4ByH7pzn0sM5xjZOU=`
+- first DATA frame from A, `meet at the bar`: `020000000000000001bdf950f4e919378207d9ecca71613e2b98f0a351de7049a4043bd2094850de`

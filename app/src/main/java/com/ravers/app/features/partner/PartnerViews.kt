@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalMatches
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalProfile
 import com.ravers.app.app.LocalVault
@@ -108,6 +109,7 @@ import com.ravers.app.features.community.CommunityView
 import com.ravers.app.features.community.partyEnd
 import com.ravers.app.features.match.ChatUnlockLabel
 import com.ravers.app.features.match.MatchStore
+import com.ravers.app.features.partner.nearby.NearbyPartnerSection
 import com.ravers.app.features.match.MonogramPortrait
 import com.ravers.app.features.match.RaverPortrait
 import com.ravers.app.features.match.rememberIsUnlocked
@@ -123,30 +125,8 @@ import kotlin.math.max
 // ───────────────────────── Discovery ─────────────────────────
 
 /**
- * Nearby: ravers around you at the party, even with no signal. Stage 3 fills it in. Until then it is
- * one quiet line under the swipe deck with a Soon tag (no tap, no chevron), not a segment of its own.
- */
-@Composable
-internal fun NearbySoonRow(modifier: Modifier = Modifier) {
-    Row(
-        modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(RvIcons.Offline, null, tint = Rv.TextDim, modifier = Modifier.size(16.dp))
-        Text(
-            "Nearby: see ravers around you at the party, even with no signal.",
-            style = RvType.caption,
-            color = Rv.TextMuted,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        RvTag("Soon")
-    }
-}
-
-/**
  * The Partner switch, in order: the swipe deck, then Community. Indexes are what [RvSegmented] and the
- * saved state use. Nearby is not a segment; it is a Soon line under the deck ([NearbySoonRow]).
+ * saved state use. Nearby is not a segment; it is a card under the deck ([NearbyPartnerSection]).
  */
 internal object PartnerSection {
     const val Swipe = 0
@@ -265,7 +245,12 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
                     color = Rv.TextMuted,
                 )
             }
-            NearbySoonRow(Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.xl))
+            LocalSession.current.nearby?.let { nearby ->
+                NearbyPartnerSection(
+                    nearby, store, onChat = { nav.push(Route.Chat(it)) },
+                    modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.xl),
+                )
+            }
             }
             else -> CommunityView(Modifier.weight(1f).fillMaxWidth())
           }

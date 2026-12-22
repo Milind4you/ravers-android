@@ -22,6 +22,8 @@ import io.github.jan.supabase.storage.storage
 import kotlinx.datetime.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -29,6 +31,10 @@ interface SocialServicing {
     suspend fun candidates(): List<RaverProfile>
     suspend fun matches(): List<PartnerMatch>
     suspend fun swipe(raverID: String, action: String)
+    /** This phone's Nearby key, so other phones can check it is really me. */
+    suspend fun registerNearbyKey(publicKey: String)
+    /** The Nearby keys of up to 100 people, by lower-case id. Someone with none is left out. */
+    suspend fun nearbyKeys(users: List<String>): Map<String, List<String>>
     suspend fun unmatch(matchID: String)
     /** Reports and blocks someone on the server (`report_partner`); also ends any open match. */
     suspend fun report(raverID: String, reason: String, details: String?)
@@ -114,6 +120,22 @@ class SocialService(private val expectedUserID: String? = null) : SocialServicin
         checkOwner(userID, client)
     }
 
+    override suspend fun registerNearbyKey(publicKey: String) {
+        val (client, userID) = client()
+        client.postgrest.rpc("nearby_key_register", buildJsonObject { put("p_public_key", publicKey) })
+        checkOwner(userID, client)
+    }
+
+    override suspend fun nearbyKeys(users: List<String>): Map<String, List<String>> {
+        if (users.isEmpty()) return emptyMap()
+        val (client, userID) = client()
+        val rows = client.postgrest.rpc("nearby_keys", buildJsonObject {
+            put("p_users", JsonArray(users.take(100).map(::JsonPrimitive)))
+        }).decodeList<NearbyKeyRow>()
+        checkOwner(userID, client)
+        return rows.groupBy({ it.userID.lowercase() }, { it.publicKey })
+    }
+
     override suspend fun unmatch(matchID: String) {
         val (client, userID) = client()
         client.postgrest.rpc("end_partner_match", buildJsonObject { put("p_match", matchID) })
@@ -191,6 +213,12 @@ class SocialService(private val expectedUserID: String? = null) : SocialServicin
  * showing stale data for those.
  */
 fun Throwable.isTransientNetworkError(): Boolean = this !is RestException && this !is SocialException
+
+@Serializable
+private data class NearbyKeyRow(
+    @SerialName("user_id") val userID: String,
+    @SerialName("public_key") val publicKey: String,
+)
 
 @Serializable
 private data class SampleHistoryWrite(

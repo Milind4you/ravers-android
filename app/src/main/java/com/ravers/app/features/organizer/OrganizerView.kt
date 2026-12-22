@@ -61,6 +61,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
+import com.ravers.app.core.components.RvFeatureRow
+import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.CircleIconButton
 import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RaveTokenAmount
@@ -222,6 +224,7 @@ fun OrganizerView() {
                 if (role == WalletRole.SuperAdmin) {
                     store.refreshPasses()
                     store.refreshAlerts()
+                    session.hostAdmin.loadPending()
                 }
             }
         }
@@ -248,6 +251,9 @@ fun OrganizerView() {
         val create = canCreateParty(role, overview)
         if (superAdmin) {
             item(key = "alerts") { PaymentAlertsCard(store.alerts, store.alertsError, onClick = { nav.push(Route.OrganizerAlerts) }) }
+            item(key = "hosts") {
+                HostAdminEntries(session.hostAdmin.pending, onRequests = { nav.push(Route.HostRequests) }, onEarnings = { nav.push(Route.HostEarnings) })
+            }
             item(key = "grand") { GrandTotal(overview.parties) }
         }
         if (create) item(key = "create") {
@@ -265,11 +271,12 @@ fun OrganizerView() {
                         message = if (overview.hasPartyPass) {
                             "Use Create party to add yours. You can create one party with your pass."
                         } else {
-                            "Your parties show here once RAVERS.IN makes you an admin of one."
+                            "Your parties show here once RAVERS.IN makes you an admin of one, or publishes a party you hosted."
                         },
                     )
                 }
             }
+            item(key = "host") { HostPartyRow { nav.push(Route.HostRave) } }
             return@OrganizerScaffold
         }
         // Tonight first, so the door is one tap away; then Upcoming, Drafts and Past.
@@ -294,8 +301,14 @@ fun OrganizerView() {
                 )
             }
         }
+        item(key = "host") { HostPartyRow { nav.push(Route.HostRave) } }
     }
 }
+
+/** Everyone in Organizer can send another party for review. */
+@Composable
+private fun HostPartyRow(onClick: () -> Unit) =
+    RvFeatureRow(RvIcons.of("party.popper"), "Host a Party", "Send a new party for review", onClick = onClick, modifier = Modifier.padding(top = RvSpace.s))
 
 /**
  * Super admin: everyone who can run parties (party admins and party pass holders) in one list, and the form that

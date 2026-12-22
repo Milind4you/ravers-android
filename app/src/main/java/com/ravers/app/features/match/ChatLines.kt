@@ -3,8 +3,8 @@ package com.ravers.app.features.match
 import androidx.compose.runtime.Immutable
 import kotlinx.datetime.Instant
 
-/** Delivery state of a message the server hasn't confirmed yet. */
-enum class SendState { Sending, Failed }
+/** Delivery state of a message the server hasn't confirmed yet. Waiting: no internet, it sends by itself later. */
+enum class SendState { Sending, Failed, Waiting }
 
 /**
  * A message the user wrote that is still on its way (or failed). It keeps the exact text,

@@ -23,6 +23,8 @@ class MeshCore(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Pieces of files and requests for them: type, payload, hops left, link. They go to one phone, never to all. */
     private val onMedia: (type: Int, payload: ByteArray, ttl: Int, link: String) -> Unit = { _, _, _, _ -> },
+    /** Nearby Partner: from the phone at the other end of this link, never passed on. */
+    private val onNearby: (payload: ByteArray, link: String) -> Unit = { _, _ -> },
     private val onIncoming: (payload: ByteArray, timestampMs: Long, ttl: Int) -> Unit,
 ) {
     private val fragments = FragmentManager()
@@ -42,8 +44,14 @@ class MeshCore(
         store.forwardable(clock()).forEach { links.send(packet(it), link) }
     }
 
-    fun received(raw: BitchatPacket, link: String?) {
+    /** [groups] is false while only Nearby Partner uses the radio: group packets are then left alone. */
+    fun received(raw: BitchatPacket, link: String?, nearbyLink: String? = null, groups: Boolean = true) {
         val packet = if (raw.type == MessageType.FRAGMENT.value) fragments.handleFragment(raw) ?: return else raw
+        if (packet.type == MessageType.NEARBY.value) {
+            if (nearbyLink != null && packet.ttl.toInt() <= 1) onNearby(packet.payload, nearbyLink)
+            return
+        }
+        if (!groups) return
         val media = packet.type == MessageType.MEDIA_CHUNK.value || packet.type == MessageType.MEDIA_WANT.value
         if (packet.type != MessageType.GROUP_MESSAGE.value && !media) return // RAVERS carries nothing else.
         val now = clock()
@@ -64,12 +72,11 @@ class MeshCore(
     }
 
     /** One packet for one phone. It isn't kept or passed on. */
-    fun sendTo(link: String, type: Int, ttl: Int, payload: ByteArray): Boolean = links.send(
-        BitchatPacket(
-            version = 1u, type = type.toUByte(), senderID = sender, recipientID = SpecialRecipients.BROADCAST,
-            timestamp = clock().toULong(), payload = payload, signature = null, ttl = ttl.toUByte(),
-        ),
-        link,
+    fun sendTo(link: String, type: Int, ttl: Int, payload: ByteArray): Boolean = links.send(packet(type, ttl, payload), link)
+
+    internal fun packet(type: Int, ttl: Int, payload: ByteArray) = BitchatPacket(
+        version = 1u, type = type.toUByte(), senderID = sender, recipientID = SpecialRecipients.BROADCAST,
+        timestamp = clock().toULong(), payload = payload, signature = null, ttl = ttl.toUByte(),
     )
 
     private fun broadcast(s: MeshPacketStore.Stored, except: String?): Boolean {

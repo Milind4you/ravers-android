@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalMatches
+import com.ravers.app.features.partner.nearby.ChatLinkBadge
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
@@ -156,7 +157,7 @@ private fun CountdownText(date: Instant, color: Color) {
 fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: (() -> Unit)? = null) {
     val mine = line.isMine
     val failed = line.state == SendState.Failed
-    val sending = line.state == SendState.Sending
+    val sending = line.state == SendState.Sending || line.state == SendState.Waiting
     val shape = if (mine) {
         RoundedCornerShape(topStart = RvRadius.m, topEnd = RvRadius.m, bottomStart = RvRadius.m, bottomEnd = RvRadius.xs)
     } else {
@@ -202,6 +203,7 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
 internal fun lineStatus(line: ChatLine): String = when (line.state) {
     SendState.Sending -> "Sending…"
     SendState.Failed -> "Not sent · tap to retry"
+    SendState.Waiting -> "Waiting for internet…"
     null -> listOfNotNull(Fmt.time(line.sentAt), line.transfer?.label(line.isMine) ?: line.delivery?.label(line.isMine)).joinToString(" · ")
 }
 
@@ -401,6 +403,7 @@ fun ChatView(raver: RaverProfile) {
                 RaverPortrait(raver, Modifier.size(40.dp).clip(CircleShape))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
                     if (unlock != null) ChatUnlockLabel(unlock) else Text("This match is no longer available.", style = RvType.labelRegular, color = Rv.TextMuted)
+                    if (!raver.isDemo) ChatLinkBadge(store.link(raver))
                     if (raver.isDemo) {
                         Text(
                             if (store.samplesSavedToAccount) "Sample connection · saved to your account" else "Sample connection · stays on this device",

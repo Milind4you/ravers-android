@@ -12,6 +12,8 @@ import com.ravers.app.core.model.RaverProfile
 import com.ravers.app.core.model.SampleSocialHistory
 import com.ravers.app.core.model.isUuid
 import com.ravers.app.core.supabase.SupabaseProvider
+import com.ravers.app.features.partner.nearby.ChatLink
+import com.ravers.app.features.partner.nearby.NearbyPartnerService
 import com.ravers.app.services.SocialException
 import com.ravers.app.services.SocialService
 import com.ravers.app.services.SocialServicing
@@ -19,14 +21,17 @@ import com.ravers.app.services.isTransientNetworkError
 import io.github.jan.supabase.exceptions.HttpRequestException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import java.io.IOException
 import java.util.UUID
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 
 /** One part of a refresh that failed: what the raver reads about it, and why it failed. */
 internal class RefreshFailure(val message: String, val error: Throwable)
@@ -218,9 +223,11 @@ class MatchStore(
     private fun apply(live: List<PartnerMatch>) {
         val visible = live.filter { it.id !in endedMatchIDs && it.raver.id !in blockedIDs }
         if (hasLoaded) {
-            visible.firstOrNull { pair -> records.none { it.id == pair.id } }?.let { lastMatch = it.raver }
+            // A match made nearby was announced when it happened.
+            visible.firstOrNull { pair -> records.none { it.id == pair.id || it.id == NEARBY + pair.raver.id } }?.let { lastMatch = it.raver }
         }
-        records = visible + records.filter { it.raver.isDemo }
+        val liveRavers = visible.mapTo(HashSet()) { it.raver.id }
+        records = visible + records.filter { it.raver.isDemo || (it.isNearby && it.raver.id !in liveRavers) }
         val validIDs = records.mapTo(HashSet()) { it.raver.id }
         messages = messages.filterKeys { it in validIDs }
         outbox = outbox.filterKeys { it in validIDs }
@@ -326,8 +333,14 @@ class MatchStore(
                         ),
                     )
                 }
+            } else if (pair.isNearby) {
+                // Matched with no internet and never reached the server: forget it here and stop syncing the like.
+                nearby?.block(raver.id)
+                records = records.filterNot { it.raver.id == raver.id }
+                messages = messages - raver.id
             } else {
                 service.unmatch(pair.id)
+                nearby?.forget(raver.id)
                 endedMatchIDs += pair.id
                 records = records.filterNot { it.raver.id == raver.id }
                 messages = messages - raver.id
@@ -354,6 +367,9 @@ class MatchStore(
         blockedKey?.let { defaults?.edit()?.putStringSet(it, blockedIDs)?.apply() }
         candidates = candidates.filterNot { it.id == raver.id }
         if (raver.isDemo) return unmatch(raver)
+        // Also without internet: they can't reach this phone nearby from now on.
+        nearby?.block(raver.id)
+        records = records.filterNot { it.isNearby && it.raver.id == raver.id }
         try {
             service.report(raver.id, reason, details?.trim()?.take(1000)?.ifEmpty { null })
         } catch (e: CancellationException) {
@@ -372,11 +388,21 @@ class MatchStore(
 
     // ───────────────────────── Direct chat ─────────────────────────
 
-    fun thread(raver: RaverProfile): List<ChatMessage> = messages[raver.id] ?: emptyList()
+    /** The server's messages and those carried phone to phone, each once. */
+    fun thread(raver: RaverProfile): List<ChatMessage> {
+        val server = messages[raver.id].orEmpty()
+        val carried = nearby?.ledger?.messages?.get(raver.id).orEmpty()
+        if (carried.isEmpty()) return server
+        val known = server.mapTo(HashSet()) { it.id.lowercase() }
+        return (server + carried.filter { it.id.lowercase() !in known }).sortedBy { it.sentAt }
+    }
 
     /** Confirmed messages plus pending/failed outgoing ones, oldest first. */
     fun lines(raver: RaverProfile): List<ChatLine> = mergeLines(
-        thread(raver).map { ChatLine(it.id, it.text, it.isMine, if (it.isMine) "You" else raver.name, it.sentAt) },
+        thread(raver).map {
+            val onlyNearby = it.isMine && it.id.lowercase() in nearby?.ledger?.unsyncedMine.orEmpty()
+            ChatLine(it.id, it.text, it.isMine, if (it.isMine) "You" else raver.name, it.sentAt, delivery = if (onlyNearby) Delivery.Nearby else null)
+        },
         outbox[raver.id].orEmpty(),
     )
 
@@ -385,16 +411,16 @@ class MatchStore(
 
     suspend fun loadMessages(raver: RaverProfile) {
         val pair = match(raver)
-        if (pair == null || raver.isDemo) return
-        val knownIDs = thread(raver).mapTo(HashSet()) { it.id }
+        if (pair == null || raver.isDemo || pair.isNearby) return
+        val knownIDs = messages[raver.id].orEmpty().mapTo(HashSet()) { it.id }
         try {
             val received = service.messages(pair)
             if (match(raver)?.id != pair.id) return
             val receivedIDs = received.mapTo(HashSet()) { it.id }
             // Keep messages confirmed by a send that finished while this request was in flight.
-            val justSent = thread(raver).filter { it.isMine && it.id !in knownIDs && it.id !in receivedIDs }
+            val justSent = messages[raver.id].orEmpty().filter { it.isMine && it.id !in knownIDs && it.id !in receivedIDs }
             val merged = (received + justSent).sortedBy { it.sentAt }
-            if (merged != thread(raver)) messages = messages + (raver.id to merged)
+            if (merged != messages[raver.id]) messages = messages + (raver.id to merged)
             pruneOutbox(raver.id, receivedIDs)
             threadError = null
         } catch (e: CancellationException) {
@@ -413,6 +439,11 @@ class MatchStore(
         val clean = text.trim()
         if (clean.isEmpty() || clean.length > 2000 || !canChat(raver) || match(raver) == null) return false
         val item = OutgoingMessage(UUID.randomUUID().toString(), clean, now(), SendState.Sending)
+        // Close by: hand it straight to their phone, then copy it to the server when there is internet.
+        if (!raver.isDemo && nearby?.send(clean, item.id, raver.id, item.sentAt) == true) {
+            scope.launch { syncNearby() }
+            return true
+        }
         outbox = outbox + (raver.id to outbox[raver.id].orEmpty() + item)
         scope.launch { deliver(raver, item) }
         return true
@@ -431,6 +462,11 @@ class MatchStore(
             setOutboxState(raver.id, item.id, SendState.Failed)
             return
         }
+        // No internet, or a match the server doesn't have yet: it sends by itself later.
+        if (!raver.isDemo && (pair.isNearby || nearby?.isOnline == false)) {
+            setOutboxState(raver.id, item.id, SendState.Waiting)
+            return
+        }
         try {
             if (raver.isDemo) {
                 historyMutex.withLock {
@@ -446,8 +482,8 @@ class MatchStore(
                 }
             } else {
                 val message = service.send(item.text, item.id, pair)
-                if (match(raver)?.id == pair.id && thread(raver).none { it.id == message.id }) {
-                    messages = messages + (raver.id to thread(raver) + message)
+                if (match(raver)?.id == pair.id && messages[raver.id].orEmpty().none { it.id == message.id }) {
+                    messages = messages + (raver.id to messages[raver.id].orEmpty() + message)
                 }
             }
             outbox = outbox + (raver.id to outbox[raver.id].orEmpty().filterNot { it.id == item.id })
@@ -455,7 +491,7 @@ class MatchStore(
             setOutboxState(raver.id, item.id, SendState.Failed)
             throw e
         } catch (e: Exception) {
-            setOutboxState(raver.id, item.id, SendState.Failed)
+            setOutboxState(raver.id, item.id, if (nearby?.isOnline == false) SendState.Waiting else SendState.Failed)
         }
     }
 
@@ -468,6 +504,95 @@ class MatchStore(
         val list = outbox[raverID] ?: return
         val left = list.filterNot { it.id in confirmedIDs }
         if (left.size != list.size) outbox = outbox + (raverID to left)
+    }
+
+    // ───────────────────────── Nearby Partner ─────────────────────────
+
+    private var nearby: NearbyPartnerService? by mutableStateOf(null)
+    private var nearbyKeyRegistered = false
+    private var lastKeyRefresh = Instant.DISTANT_PAST
+    private val syncMutex = Mutex()
+    private val PartnerMatch.isNearby get() = id.startsWith(NEARBY)
+
+    /** Likes, matches and messages made phone to phone join the ones from the server. */
+    fun attach(service: NearbyPartnerService) {
+        nearby = service
+        service.canChat = { uid, verified ->
+            val pair = records.firstOrNull { it.raver.id == uid }
+            // A match made online only chats nearby with a phone whose key the server confirms.
+            pair != null && (pair.isNearby || verified) && canChat(pair.raver)
+        }
+        service.onImpostor = { uid ->
+            records = records.filterNot { it.id == NEARBY + uid }
+            messages = messages - uid
+            if (lastMatch?.id == uid) lastMatch = null
+            notice = "A nearby match couldn't prove who they are, so it was removed."
+        }
+        service.onNeedKeys = { scope.launch { refreshNearbyKeys() } }
+        service.onMatch = { addNearbyMatch(it, announce = true) }
+        service.onOnline = { scope.launch { syncNearby() } }
+        // Matches made with no internet in an earlier session.
+        for (uid in service.ledger.matchedAt.keys) service.ledger.profiles[uid]?.let { addNearbyMatch(it, announce = false) }
+    }
+
+    /** Like someone found nearby. Goes to their phone at once and to the server when online. */
+    suspend fun likeNearby(raver: RaverProfile) {
+        val nearby = nearby ?: return
+        nearby.like(raver.id)
+        candidates = candidates.filterNot { it.id == raver.id }
+        if (nearby.isOnline) syncNearby()
+        if (!isMatched(raver)) notice = "Like sent to ${raver.name}. You'll match when they like you back."
+    }
+
+    private fun addNearbyMatch(raver: RaverProfile, announce: Boolean) {
+        val nearby = nearby ?: return
+        if (isMatched(raver) || raver.id in blockedIDs || raver.id in nearby.ledger.blocked) return
+        val date = nearby.ledger.matchedAt[raver.id]?.let(Instant::fromEpochMilliseconds) ?: now()
+        records = listOf(PartnerMatch(NEARBY + raver.id, date, date + 3.hours, raver)) + records
+        if (announce) { lastMatch = raver; notice = null }
+    }
+
+    /** How this chat reaches the other person right now. */
+    fun link(raver: RaverProfile): ChatLink {
+        val close = nearby?.isConnected(raver.id) == true
+        return if (nearby?.isOnline != false) { if (close) ChatLink.Both else ChatLink.Online } else if (close) ChatLink.Nearby else ChatLink.Offline
+    }
+
+    /** Sends offline likes and nearby messages to the server, and messages that waited for internet. */
+    suspend fun syncNearby() = syncMutex.withLock {
+        val nearby = nearby?.takeIf { it.isOnline } ?: return@withLock
+        var liked = false
+        for (uid in nearby.ledger.unsyncedLikes) quietly { service.swipe(uid, "like"); nearby.markLikeSynced(uid); liked = true }
+        if (liked || records.any { it.isNearby }) quietly { apply(service.matches()) }
+        for ((uid, thread) in nearby.ledger.messages) {
+            val pair = records.firstOrNull { it.raver.id == uid && !it.isNearby } ?: continue
+            for (m in thread) if (m.isMine && m.id in nearby.ledger.unsyncedMine) quietly { service.send(m.text, m.id, pair); nearby.markSynced(m.id) }
+        }
+        refreshNearbyKeys()
+        for ((raverID, items) in outbox) {
+            val raver = records.firstOrNull { it.raver.id == raverID }?.raver?.takeIf { !it.isDemo } ?: continue
+            for (item in items) if (item.state != SendState.Sending) {
+                setOutboxState(raverID, item.id, SendState.Sending)
+                deliver(raver, item)
+            }
+        }
+    }
+
+    /**
+     * Registers this phone's Nearby key once per launch and downloads the keys of everyone met nearby or matched,
+     * so phones can prove who they are without internet later.
+     */
+    private suspend fun refreshNearbyKeys() {
+        val nearby = nearby?.takeIf { it.isOnline && now() - lastKeyRefresh > 5.seconds } ?: return
+        lastKeyRefresh = now()
+        if (!nearbyKeyRegistered) quietly { service.registerNearbyKey(withContext(Dispatchers.IO) { nearby.publicKey }); nearbyKeyRegistered = true }
+        val ids = nearby.keyLookupIDs(records.filter { !it.raver.isDemo }.map { it.raver.id })
+        if (ids.isNotEmpty()) quietly { nearby.updateKnownKeys(service.nearbyKeys(ids), ids) }
+    }
+
+    /** Tried again at the next sync. */
+    private suspend fun quietly(work: suspend () -> Unit) {
+        try { work() } catch (e: CancellationException) { throw e } catch (e: Exception) { logFailure("nearby", e) }
     }
 
     // ───────────────────────── Samples ─────────────────────────
@@ -539,10 +664,15 @@ class MatchStore(
     }
 
     private fun logFailure(what: String, e: Exception) {
-        if (com.ravers.app.BuildConfig.DEBUG) android.util.Log.w("MatchStore", "$what failed: ${e::class.simpleName}: ${e.message?.lineSequence()?.firstOrNull()}")
+        if (!com.ravers.app.BuildConfig.DEBUG) return
+        // Unit tests have no Android log.
+        runCatching { android.util.Log.w("MatchStore", "$what failed: ${e::class.simpleName}: ${e.message?.lineSequence()?.firstOrNull()}") }
     }
 
     companion object {
+        /** Before the raver's id: a match made phone to phone that the server doesn't have yet. */
+        private const val NEARBY = "nearby-"
+
         /**
          * Made-up people that fill the deck while there are few real users. Debug builds only:
          * Play treats invented people in a matching feature as deceptive, so release builds

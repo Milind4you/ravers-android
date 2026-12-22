@@ -81,7 +81,7 @@ fun RvImage(
     val model: Any? = when {
         bytes != null -> bytes
         res != null -> res
-        key != null && AppImages.isRemote(key) -> key
+        key != null && (AppImages.isRemote(key) || key.startsWith("file:")) -> key
         else -> null
     }
     if (model == null) {

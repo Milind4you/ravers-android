@@ -21,7 +21,7 @@ internal class LinkOutbox(
     private val retryMs: Long = 10L,
     private val limitWaitMs: Long = 5_000L,
 ) {
-    /** Messages go before pieces of photos and voice notes. */
+    /** Group messages go before pieces of photos and voice notes, and before Nearby Partner (which needs its own order kept). */
     private val waiting = ArrayDeque<BitchatPacket>()
     private val waitingMedia = ArrayDeque<BitchatPacket>()
     private var waitingBytes = 0
@@ -31,7 +31,7 @@ internal class LinkOutbox(
     fun add(packet: BitchatPacket): Boolean {
         synchronized(this) {
             if (waitingBytes + packet.payload.size > MAX_WAITING_BYTES) return false
-            (if (packet.type == MessageType.MEDIA_CHUNK.value) waitingMedia else waiting).addLast(packet)
+            (if (packet.type == MessageType.MEDIA_CHUNK.value || packet.type == MessageType.NEARBY.value) waitingMedia else waiting).addLast(packet)
             waitingBytes += packet.payload.size
             if (working) return true
             working = true

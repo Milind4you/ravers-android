@@ -115,7 +115,7 @@ private fun ProfilePreviewScreen(firstItem: Int = 0) {
                         verticalArrangement = Arrangement.spacedBy(RvSpace.m),
                     ) {
                         RvSectionHeader("Make the night", subtitle = "Throw your own party or play at ours.", bottom = RvSpace.xs)
-                        HostRaveRow(isHosting = true, enabled = true, onClick = {})
+                        HostRaveRow(enabled = true, onClick = {})
                         DjApplyFeatureRow(status = "pending", enabled = true, onClick = {})
                     }
                 }

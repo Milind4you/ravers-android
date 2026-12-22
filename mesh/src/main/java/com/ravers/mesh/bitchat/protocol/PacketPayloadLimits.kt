@@ -87,7 +87,7 @@ object PacketPayloadLimits {
             MessageType.FILE_TRANSFER, MessageType.NOISE_ENCRYPTED ->
                 return com.ravers.mesh.bitchat.util.AppConstants.Protocol.MAX_PAYLOAD_LENGTH
             MessageType.MESSAGE, MessageType.GROUP_MESSAGE -> return TWICE_V1_FRAME_BYTES
-            MessageType.NOSTR_CARRIER -> return ENVELOPE_BYTES
+            MessageType.NOSTR_CARRIER, MessageType.NEARBY -> return ENVELOPE_BYTES
             MessageType.REQUEST_SYNC -> return REQUEST_SYNC_BYTES
             MessageType.FRAGMENT -> return FRAGMENT_BYTES
             MessageType.MEDIA_CHUNK -> return MEDIA_CHUNK_BYTES

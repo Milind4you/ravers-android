@@ -1,5 +1,14 @@
 package com.ravers.app.app
 
+import com.ravers.app.features.community.offline.BluetoothAccess
+import com.ravers.app.features.community.offline.rememberBluetoothOn
+import com.ravers.app.features.partner.nearby.NearbyAccess
+import com.ravers.app.features.partner.nearby.nearbyCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.runtime.collectAsState
+import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
 import com.ravers.app.features.community.offline.rememberOnline
@@ -67,6 +76,7 @@ import com.ravers.app.features.auth.AuthViewModel
 import com.ravers.app.features.auth.EmailLoginView
 import com.ravers.app.features.auth.LoadingScreen
 import com.ravers.app.features.home.HomeView
+import com.ravers.app.features.onboarding.WelcomeView
 import com.ravers.app.features.partner.PartnerLockedView
 import com.ravers.app.features.partner.PartnerView
 import com.ravers.app.features.party.PartyView
@@ -93,22 +103,25 @@ import kotlinx.coroutines.launch
 fun RootView(vm: AppViewModel) {
     val auth = vm.auth
     LaunchedEffect(Unit) { auth.start() }
+    val context = LocalContext.current
+    val phonePrefs = remember { context.getSharedPreferences("raverse", Context.MODE_PRIVATE) }
+    var welcomeSeen by remember { mutableStateOf(phonePrefs.getBoolean(WELCOME_SEEN_KEY, false)) }
 
     CompositionLocalProvider(LocalAuth provides auth) {
       OverlayHost {
         val fade = RvMotion.tween<Float>(RvMotion.SLOW)
         AnimatedContent(
-            targetState = when (auth.step) {
-                AuthViewModel.Step.Launching -> "launch"
-                AuthViewModel.Step.Email, AuthViewModel.Step.Code -> "app:$GUEST_ID"
-                AuthViewModel.Step.SignedIn -> "app:${auth.userID}"
-            },
+            targetState = rootState(auth.step, auth.userID, welcomeSeen),
             transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
             modifier = Modifier.fillMaxSize().background(Rv.Background),
             label = "root",
         ) { state ->
             when {
                 state == "launch" -> LoadingScreen()
+                state == WELCOME -> WelcomeView(onDone = {
+                    phonePrefs.edit().putBoolean(WELCOME_SEEN_KEY, true).apply()
+                    welcomeSeen = true
+                })
                 // Read the user from the transition state, not live auth, so the outgoing
                 // app keeps rendering through the crossfade on sign-out.
                 else -> state.removePrefix("app:").takeIf { it != "null" }?.let { id ->
@@ -122,6 +135,19 @@ fun RootView(vm: AppViewModel) {
         }
       }
     }
+}
+
+internal const val WELCOME = "welcome"
+
+/** Per phone, not per account: the welcome pages come before anybody has signed in. */
+private const val WELCOME_SEEN_KEY = "onboarding.seen"
+
+/** Which screen the app shows: the loader, the welcome pages (once, signed out only), or the tabs of a user. */
+internal fun rootState(step: AuthViewModel.Step, userID: String?, welcomeSeen: Boolean): String = when (step) {
+    AuthViewModel.Step.Launching -> "launch"
+    AuthViewModel.Step.Email -> if (welcomeSeen) "app:$GUEST_ID" else WELCOME
+    AuthViewModel.Step.Code -> "app:$GUEST_ID"
+    AuthViewModel.Step.SignedIn -> "app:$userID"
 }
 
 /** The tabs while signed out, and the sign-in screen over them when something needs an account. */
@@ -190,7 +216,47 @@ private fun AuthenticatedAppView(session: AppSession) {
         return
     }
 
+    NearbyPartner(session, online)
     SessionLocals(session) { MainTabView(session) }
+}
+
+/** Runs Nearby Partner while the app is on screen: Bluetooth, my card, and catching up with the server. */
+@Composable
+private fun NearbyPartner(session: AppSession, online: Boolean) {
+    if (session.guest != null) return
+    LaunchedEffect(session) { session.openNearby() }
+    val nearby = session.nearby ?: return
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by lifecycle.currentStateFlow.collectAsState()
+    val bluetoothOn by rememberBluetoothOn()
+    LaunchedEffect(nearby, online) { nearby.online(online) }
+    // An observer, because Compose is already paused when the app leaves the screen. It also asks about the
+    // permission again whenever the app comes back to the front.
+    DisposableEffect(nearby, lifecycle, bluetoothOn) {
+        val observer = LifecycleEventObserver { _, _ ->
+            nearby.update(
+                active = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                access = when {
+                    !BluetoothAccess.granted(context) -> NearbyAccess.NotAllowed
+                    !bluetoothOn -> NearbyAccess.Off
+                    else -> NearbyAccess.Ready
+                },
+            )
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            nearby.update(active = false, access = nearby.access)
+        }
+    }
+    LaunchedEffect(nearby, online, state == Lifecycle.State.RESUMED) {
+        if (online && state == Lifecycle.State.RESUMED) session.matches.syncNearby()
+    }
+    val profile = session.profile.profile
+    LaunchedEffect(nearby, profile) {
+        if (profile != null) nearby.setCard(withContext(Dispatchers.Default) { nearbyCard(profile, session.nearbyFiles) })
+    }
 }
 
 /** Hands [session]'s stores to every screen inside. */

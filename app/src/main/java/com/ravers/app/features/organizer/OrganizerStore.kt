@@ -169,6 +169,7 @@ object OrganizerMessages {
     fun forSetCode(code: String, message: String? = null): String = when (code) {
         "NOT_ADMIN" -> "Only this party's admins can change its team."
         "BAD_REQUEST" -> "Check the email and try again."
+        "TOO_MANY_RECEIVERS" -> "A party can have up to 4 people taking payments. Remove one first."
         else -> forCode(code, message)
     }
 

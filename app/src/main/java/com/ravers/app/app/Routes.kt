@@ -20,7 +20,6 @@ import com.ravers.app.features.party.EventDetailView
 import com.ravers.app.features.profile.AccountSettingsView
 import com.ravers.app.features.profile.EditProfileView
 import com.ravers.app.features.profile.HelpSupportView
-import com.ravers.app.features.profile.HostRaveView
 import com.ravers.app.features.profile.DjApplyView
 import com.ravers.app.features.till.TillEntry
 import com.ravers.app.features.vault.VaultTab
@@ -42,7 +41,17 @@ sealed interface Route {
     data class Chat(val raver: RaverProfile) : Route
     data object MatchesInbox : Route
     data object EditProfile : Route
+    /** Host a Party: send a party for review, and your own requests. */
     data object HostRave : Route
+    /** Super admins: the parties people want to host, to approve or turn down. */
+    data object HostRequests : Route
+    /** Super admins: what every organizer's parties took. */
+    data object HostEarnings : Route
+    /** Super admins: everyone who asked to host. */
+    data object HostOrganizers : Route
+    data class HostOrganizer(val userId: String) : Route
+    /** One party of an organizer: by its request, or by the party when the request is gone. */
+    data class HostPartyReport(val userId: String, val requestId: String?, val partyId: String?) : Route
     data object DjApply : Route
     data object HelpSupport : Route
     data object AccountSettings : Route
@@ -99,7 +108,12 @@ fun RouteContent(route: Route) {
         is Route.Chat -> ChatView(route.raver)
         Route.MatchesInbox -> MatchesInboxView()
         Route.EditProfile -> EditProfileView()
-        Route.HostRave -> HostRaveView()
+        Route.HostRave -> com.ravers.app.features.organizer.HostPartyView()
+        Route.HostRequests -> com.ravers.app.features.organizer.HostRequestsView()
+        Route.HostEarnings -> com.ravers.app.features.organizer.HostEarningsView()
+        Route.HostOrganizers -> com.ravers.app.features.organizer.HostOrganizersView()
+        is Route.HostOrganizer -> com.ravers.app.features.organizer.HostOrganizerView(route.userId)
+        is Route.HostPartyReport -> com.ravers.app.features.organizer.HostPartyReportView(route.userId, route.requestId, route.partyId)
         Route.DjApply -> DjApplyView()
         Route.HelpSupport -> HelpSupportView()
         Route.AccountSettings -> AccountSettingsView()

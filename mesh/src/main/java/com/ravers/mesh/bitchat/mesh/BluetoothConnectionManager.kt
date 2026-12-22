@@ -413,6 +413,9 @@ class BluetoothConnectionManager(
     fun readyLinks(): List<Pair<String, String>> =
         connectionTracker.readyLinks().map { it.device.address to it.linkID }
 
+    fun allReadyLinks(): List<Pair<String, String>> =
+        connectionTracker.allReadyLinks().map { it.device.address to it.linkID }
+
     /** RAVERS: queues a packet for one phone, in pieces that fit its link. */
     fun queueForLink(deviceAddress: String, linkID: String, packet: BitchatPacket): Boolean {
         if (!isActive || !isBleTransportEnabled()) return false

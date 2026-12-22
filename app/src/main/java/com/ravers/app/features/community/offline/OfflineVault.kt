@@ -13,10 +13,10 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Small encrypted files for offline groups: this phone's signing key, each group's keys and members, and the
  * offline messages. Encrypted with an AES key that lives in the Android Keystore, so the files are useless if
- * copied off the phone. The keys never leave the phone.
+ * copied off the phone. The keys never leave the phone. Nearby Partner keeps its own [folder].
  */
-internal class OfflineVault(context: Context) : OfflineFiles {
-    private val dir = File(context.filesDir, "offline_groups").apply { mkdirs() }
+internal class OfflineVault(context: Context, folder: String = "offline_groups") : OfflineFiles {
+    private val dir = File(context.filesDir, folder).apply { mkdirs() }
 
     override fun read(name: String): ByteArray? = runCatching {
         val f = File(dir, name)

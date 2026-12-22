@@ -114,6 +114,11 @@ class BluetoothConnectionTracker(
         linksByAddress.values.mapNotNull { l -> l.all().firstOrNull { it.isReady } }
     }
 
+    /** Every usable link, also two to the same phone (one each way). */
+    fun allReadyLinks(): List<DeviceConnection> = synchronized(connectionStateLock) {
+        linksByAddress.values.flatMap { l -> l.all().filter { it.isReady } }
+    }
+
     // RSSI tracking from scan results (for devices we discover before connecting or as servers).
     private val scanRSSI = ConcurrentHashMap<String, Int>()
 

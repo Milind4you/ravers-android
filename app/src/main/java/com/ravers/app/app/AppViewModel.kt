@@ -42,8 +42,14 @@ import com.ravers.app.features.community.offline.OfflineChatControl
 import com.ravers.app.features.community.offline.OfflineMeshService
 import com.ravers.app.features.community.offline.OfflineNotifier
 import com.ravers.app.features.wishlist.WishlistStore
+import com.ravers.app.features.partner.nearby.NearbyBluetooth
+import com.ravers.app.features.partner.nearby.NearbyDeviceKey
+import com.ravers.app.features.partner.nearby.NearbyPartnerService
+import com.ravers.app.features.partner.nearby.NearbyVault
 import com.ravers.app.services.FilePurchaseHistoryCache
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
@@ -145,6 +151,7 @@ enum class AppTab(val label: String, val symbol: String, val selectedSymbol: Str
 
 private const val WALLET_FLAGS_KEY = "wallet.flags.v1"
 private const val ADULT_KEY = "age.adult.v1"
+private const val NEARBY_KEY = "nearby.visible.v1"
 
 /** Per-user file for pending gateway order ids and the last known gateway mode. */
 private fun paymentsFileName(userID: String) = "ravers_payments_${userID.lowercase()}"
@@ -167,6 +174,26 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     val wishlist = WishlistStore(prefs)
     val bookmarks = BookmarkStore(prefs)
     val matches = MatchStore(userID, scope, defaults = context.getSharedPreferences("raverse", Context.MODE_PRIVATE))
+    /** Nearby Partner, ready once [openNearby] has read what was kept. Never for a guest. */
+    var nearby by mutableStateOf<NearbyPartnerService?>(null)
+        private set
+
+    val nearbyFiles by lazy { NearbyVault(appContext, userID) }
+
+    suspend fun openNearby() {
+        if (guest != null || nearby != null) return
+        val files = nearbyFiles
+        val saved = withContext(Dispatchers.IO) { files.load() }
+        if (nearby != null) return
+        nearby = NearbyPartnerService(
+            userID, { NearbyDeviceKey(userID) }, NearbyBluetooth(appContext), files, scope,
+            rememberVisible = { prefs.putJson(NEARBY_KEY, Boolean.serializer(), it) },
+        ).also {
+            it.open(saved)
+            matches.attach(it)
+            it.showMe(prefs.json(NEARBY_KEY, Boolean.serializer()) == true)
+        }
+    }
     val community = CommunityStore(CommunityService(), scope)
     val payments = PaymentMethodStore(userID)
     /** The AI party planner's chat. */
@@ -213,6 +240,11 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     private val organizerLazy = lazy { OrganizerStore.create(userID) }
     /** Organizer screens (admins / super admins); created only when an Organizer screen opens. */
     val organizer: OrganizerStore by organizerLazy
+    private val hostPartyService by lazy { com.ravers.app.services.HostPartyService(userID) }
+    /** Host a Party: the form and my requests. Kept here so turning the phone never loses what was typed. */
+    val hostParty by lazy { com.ravers.app.features.organizer.HostPartyStore(hostPartyService) }
+    /** Super admins: party requests, organizers and their earnings. */
+    val hostAdmin by lazy { com.ravers.app.features.organizer.HostAdminStore(hostPartyService) }
     /** The party editor's server calls (super admins; the server refuses everyone else). */
     val partyEditing: PartyEditing by lazy { PartyEditorService(userID) }
     private val partyListLazy = lazy { PartyAdminListStore(partyEditing) }
@@ -287,6 +319,7 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
         if (organizerLazy.isInitialized()) organizer.signedOut()
         if (partyListLazy.isInitialized()) partyList.signedOut()
         partyEditors.clear()
+        nearby?.close()
         scope.cancel()
     }
 }
