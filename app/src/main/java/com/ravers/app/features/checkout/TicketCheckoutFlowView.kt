@@ -1,5 +1,20 @@
 package com.ravers.app.features.checkout
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.LaunchedEffect
+import com.ravers.app.features.profile.emailSupport
+import com.ravers.app.features.profile.NO_EMAIL_APP
+import com.ravers.app.features.profile.REFUND_HELP
+import com.ravers.app.core.components.TextAction
+import com.ravers.app.core.components.RvTextField
+import com.ravers.app.core.components.RvAlert
+import com.ravers.app.core.components.RvConfirmDialog
+import com.ravers.app.core.components.RvAutofill
+import com.ravers.app.app.LocalProfile
 import com.ravers.app.core.model.place
 import com.ravers.app.services.MAX_TICKET_QUANTITY
 import androidx.compose.ui.platform.LocalContext
@@ -134,7 +149,9 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     val selectedTier = tiers.firstOrNull { it.id == selectedTierID && it.isSelectable }
     val maxQuantity = maxTicketQuantity(selectedTier)
     val qty = quantity.coerceIn(1, maxQuantity)
-    val total = (selectedTier?.price ?: 0) * qty
+    val price = (selectedTier?.price ?: 0) * qty
+    val gst = passGst(price)
+    val total = price + gst
     // Survives process death so a retry reuses the same request (the server dedupes on it). A new pass or
     // quantity is a new request: the server then updates the unpaid booking to it.
     val requestID = rememberSaveable(selectedTierID, qty) { UUID.randomUUID().toString().uppercase() }
@@ -147,6 +164,14 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
     val gatewayMode = session.gatewayConfig.mode
     // Card / UPI through Cashfree: whether the server asked for a mobile number.
     var askPhone by remember { mutableStateOf(false) }
+    // The payment partner needs a mobile number, so it is asked for here, filled in from the profile.
+    val profilePhone = LocalProfile.current.profile?.phone?.let(::normalizePhone).orEmpty()
+    var phoneText by rememberSaveable { mutableStateOf(profilePhone) }
+    LaunchedEffect(profilePhone) { if (phoneText.isBlank()) phoneText = profilePhone }
+    var phoneMissing by rememberSaveable { mutableStateOf(false) }
+    val phoneFocus = remember { FocusRequester() }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    var helpError by rememberSaveable { mutableStateOf<String?>(null) }
     // Separate from isBooking: Close / Back stay usable while Cashfree's checkout is open.
     var gatewayStep by remember { mutableStateOf(GatewayStep.Idle) }
     val busy = isBooking || gatewayStep != GatewayStep.Idle
@@ -161,7 +186,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         errorMessage = null
         writeScope.launch {
             try {
-                val auth = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label((tier.price * qty).toLong())}")
+                val auth = activity?.confirmDeviceCredential("Pay with Rave Tokens", "Confirm it's you to pay ${RaveTokens.label(total.toLong())}")
                     ?: CredentialResult.Error("This phone can't confirm it's you right now.")
                 if (auth != CredentialResult.Confirmed) {
                     credentialMessage(auth)?.let { haptics.reject(); errorMessage = it }
@@ -176,6 +201,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                     errorMessage = tokenSaveError(e, "We couldn't save your booking. Please try again.")
                     return@launch
                 }
+                priceChange(booked, total)?.let { haptics.reject(); errorMessage = it; return@launch }
                 val failure = tokenSpendError(wallet.payTicketWithTokens(booked.id))
                 if (failure != null) {
                     haptics.reject()
@@ -183,13 +209,15 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 } else {
                     haptics.confirm()
                     // The booking was saved before the charge; show it as the server now holds it.
-                    onBooked(booked.copy(paymentMethod = "tokens", paymentStatus = "paid", status = "Confirmed"))
+                    val paid = booked.copy(paymentMethod = "tokens", paymentStatus = "paid", status = "Confirmed")
+                    vault.ticketPaid(paid)
+                    onBooked(paid)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 haptics.reject()
-                errorMessage = e.message ?: "We couldn't save your booking. Please try again."
+                errorMessage = plainError(e, "We couldn't save your booking. Please try again.")
             } finally {
                 isBooking = false
             }
@@ -221,7 +249,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
             } catch (e: Exception) {
                 gateway = null
                 haptics.reject()
-                errorMessage = e.message ?: "We couldn't save your booking. Please try again."
+                errorMessage = plainError(e, "We couldn't save your booking. Please try again.")
             } finally {
                 isBooking = false
             }
@@ -240,6 +268,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 // Cashfree picks the method: no legacy preference is resolved or saved. The server's
                 // user/event key makes a retry return the same booking.
                 val booked = vault.bookTicket(requestID, event, tier, qty)
+                priceChange(booked, total)?.let { haptics.reject(); errorMessage = it; return@launch }
                 val r = session.payWithGateway(act, phone, onStep = { gatewayStep = it }) { p ->
                     session.gatewayPayments.payTicket(booked.id, p)
                 }
@@ -247,7 +276,9 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 when (r) {
                     is GatewayPayResult.Paid -> {
                         haptics.confirm()
-                        onBooked(booked.copy(paymentStatus = "paid", status = "Confirmed"))
+                        val paid = booked.copy(paymentStatus = "paid", status = "Confirmed")
+                        vault.ticketPaid(paid)
+                        onBooked(paid)
                         session.scope.launch { vault.load() }
                     }
                     GatewayPayResult.Processing -> errorMessage = PAYMENT_PROCESSING
@@ -261,7 +292,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 throw e
             } catch (e: Exception) {
                 haptics.reject()
-                errorMessage = e.message ?: "We couldn't save your booking. Please try again."
+                errorMessage = plainError(e, "We couldn't save your booking. Please try again.")
             } finally {
                 gatewayStep = GatewayStep.Idle
             }
@@ -275,7 +306,19 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         scope.launch {
             when (payActionFor(session.gatewayConfig.current())) {
                 PayAction.Simulated -> gateway = TestPaymentPhase.Review
-                PayAction.Gateway -> payWithGateway()
+                PayAction.Gateway -> {
+                    val phone = normalizePhone(phoneText)
+                    when {
+                        phone != null -> payWithGateway(phone)
+                        // The field isn't on screen yet (the payment mode only just loaded): the prompt asks instead.
+                        usesLegacyPreferences(gatewayMode) -> payWithGateway()
+                        else -> {
+                            phoneMissing = true
+                            haptics.reject()
+                            runCatching { phoneFocus.requestFocus() }
+                        }
+                    }
+                }
                 PayAction.Unreachable -> errorMessage = PAYMENTS_UNREACHABLE
             }
         }
@@ -292,6 +335,12 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         bottom = {
             // Failures stay inline next to the pay button, announced politely.
             errorMessage?.let { RvInlineError(it, warning = it == PAYMENT_PROCESSING) }
+            if (gst > 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                    AmountLine(if (qty == 1) "Pass before GST" else "$qty passes before GST", price)
+                    AmountLine("GST ($PASS_GST_PERCENT%)", gst)
+                }
+            }
             Row(
                 Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically,
@@ -304,6 +353,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                 )
                 Price(total, style = RvType.title.copy(fontFeatureSettings = "tnum"))
             }
+            TextAction("Refunds and help", onClick = { showHelp = true }, color = Rv.TextMuted)
             // Why the pay button is off, in the order a raver would fix it. Null while loading.
             val disabledReason = when {
                 enabled || busy -> null
@@ -355,7 +405,7 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
                     }
                     // Price over availability, so "40 left" never wraps onto the description.
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                        Price(tier.price)
+                        Price(withPassGst(tier.price))
                         val availability = if (tier.isSoldOut) "Sold out" else tier.remaining?.let { "$it\u00A0left" }
                         availability?.let {
                             Text(
@@ -396,6 +446,18 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
             tokens = tokenOption, tokensSelected = payingWithTokens, onSelectTokens = { tokensSelected = true },
             gatewayCheckout = !legacyPreferences,
         )
+        if (!payingWithTokens && !legacyPreferences) RvTextField(
+            value = phoneText,
+            onValueChange = { phoneText = it; phoneMissing = false },
+            modifier = Modifier.focusRequester(phoneFocus),
+            label = "Mobile number",
+            placeholder = "98765 43210",
+            helper = "For payments. Saved to your profile.",
+            error = if (phoneMissing) "Enter a 10-digit mobile number" else null,
+            enabled = !busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
+            autofill = RvAutofill.Phone,
+        )
         if (!payingWithTokens && showsTestModeCopy(gatewayMode)) Text(
             "Test mode: payments are simulated until a payment gateway is connected. No money is charged.",
             style = RvType.caption,
@@ -403,10 +465,35 @@ private fun BookingForm(event: Event, tiers: List<Pass>, initialTierId: String?,
         )
     }
     gateway?.let { phase ->
-        TestPaymentGateway(selectedTier?.price ?: 0, phase, onPay = ::pay, onCancel = { if (!isBooking) gateway = null })
+        TestPaymentGateway(total, phase, onPay = ::pay, onCancel = { if (!isBooking) gateway = null })
     }
     }
+    if (showHelp) {
+        val context = LocalContext.current
+        RvConfirmDialog(
+            title = "Refunds and help",
+            message = REFUND_HELP,
+            confirmTitle = "Email support",
+            destructive = false,
+            dismissTitle = "Close",
+            onConfirm = {
+                showHelp = false
+                if (!emailSupport(context, "Help with a pass: ${event.name}")) helpError = NO_EMAIL_APP
+            },
+            onDismiss = { showHelp = false },
+        )
+    }
+    RvAlert("No email app", helpError) { helpError = null }
     if (askPhone) PhonePrompt(onSubmit = { askPhone = false; payWithGateway(it) }, onDismiss = { askPhone = false })
+}
+
+/** One quiet line above the total: what it is, and how much. */
+@Composable
+private fun AmountLine(label: String, amount: Int) {
+    Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f))
+        Text(Fmt.rupees(amount), style = RvType.label.copy(fontFeatureSettings = "tnum"), color = Rv.TextMuted)
+    }
 }
 
 @Composable
@@ -436,13 +523,13 @@ private fun BookingSavedView(saved: Ticket, onCompleted: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(RvSpace.s),
                 modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             ) {
-                Text("Booking confirmed", style = RvType.label, color = Rv.Success)
-                Text("You\u2019re on the List", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+                Text(if (saved.isPaid) "Booking confirmed" else "Test checkout finished", style = RvType.label, color = Rv.Success)
+                Text(if (saved.isPaid) "You\u2019re on the List" else "No Pass Issued", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
                 Text(
                     when {
                         saved.paidWithTokens -> "Paid with Rave Tokens. Your pass is saved in Vault → Passes."
                         saved.paymentStatus == "paid" -> "Payment received. Your pass is saved in Vault → Passes."
-                        else -> "Test payment approved. No money was charged. Your booking is saved in Vault → Passes."
+                        else -> "This was a test payment. A pass and its QR are made only after a real payment."
                     },
                     style = RvType.label,
                     color = Rv.TextMuted,

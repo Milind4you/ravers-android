@@ -95,7 +95,7 @@ fun partySaveBody(draft: PartyDraft, isNew: Boolean): JsonObject = buildJsonObje
     put("poster_path", draft.posterPath)
     put("lineup", PartyJson.encodeToJsonElement(ListSerializer(PartyLineup.serializer()), draft.lineup))
     put("passes", PartyJson.encodeToJsonElement(ListSerializer(PartyPass.serializer()), draft.passes))
-    // null = the app's built-in warehouse room.
+    // null = no map.
     put("venue_plan", draft.venuePlan?.let { PartyJson.encodeToJsonElement(VenuePlan.serializer(), it) } ?: JsonNull)
     if (isNew) put("is_new", true)
 }
@@ -457,8 +457,8 @@ class PartyEditorStore(
     }
 
     /**
-     * Gives the party its own plan, a copy of the built-in warehouse room. Passes with no zone keep the zone the
-     * built-in room gave them (their `zone_id` is set), so nobody's spot moves.
+     * Gives the party its own plan, a copy of the sample warehouse room. Passes with no zone get the one the
+     * sample room has for their id, if any.
      */
     fun startCustomPlan() {
         if (readOnly || draft.venuePlan != null) return
@@ -472,8 +472,8 @@ class PartyEditorStore(
     }
 
     /**
-     * Drops the party's own plan for the built-in room. Refused (the reason is returned) while a pass stands in a
-     * zone the built-in room wouldn't put it in; a pass the built-in room places the same way loses its `zone_id`.
+     * Drops the party's own plan, so its page shows no map. Refused (the reason is returned) while a pass stands in
+     * a zone the sample room wouldn't put it in; a pass the sample room places the same way loses its `zone_id`.
      */
     fun useBuiltInRoom(): String? {
         if (readOnly || draft.venuePlan == null) return null

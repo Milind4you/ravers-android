@@ -107,6 +107,11 @@ export const RPC_SIGNATURES: Readonly<Record<string, ReadonlyArray<readonly [str
     ["p_currency", "text"],
   ],
   payment_config: [],
+  // 202612200033_payment_recheck.sql
+  claim_gateway_checks: [["p_key", "text"], ["p_limit", "int"]],
+  gateway_check_done: [["p_gateway_order_id", "text"]],
+  // 202612200034_bank_refunds.sql
+  gateway_refund_result: [["p_gateway_order_id", "text"], ["p_status", "text"]],
 };
 
 /** Postgres int4 range: an `int` argument outside it would make the SQL call fail (22003). */

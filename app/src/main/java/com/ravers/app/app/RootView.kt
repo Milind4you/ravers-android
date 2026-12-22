@@ -1,5 +1,10 @@
 package com.ravers.app.app
 
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
+import com.ravers.app.features.community.offline.rememberOnline
+import com.ravers.app.features.community.offline.OfflineChatControl
+import com.ravers.app.features.community.offline.OfflineGroupRepository
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.runtime.mutableIntStateOf
@@ -8,6 +13,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import com.ravers.app.core.components.LocalPushedInset
+import kotlin.math.roundToInt
 import com.ravers.app.core.components.LocalTabBarInset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -26,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,14 +45,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.ravers.app.BuildConfig
+import com.ravers.app.core.components.FullScreenCover
 import com.ravers.app.core.components.LocalSharedTransitionScope
 import com.ravers.app.core.components.OverlayHost
-import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvToastHost
@@ -56,6 +70,9 @@ import com.ravers.app.features.home.HomeView
 import com.ravers.app.features.partner.PartnerLockedView
 import com.ravers.app.features.partner.PartnerView
 import com.ravers.app.features.party.PartyView
+import com.ravers.app.features.party.scheduledDate
+import com.ravers.app.features.planner.PLANNER_TABS
+import com.ravers.app.features.planner.PlannerHost
 import com.ravers.app.features.profile.ProfileView
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.vault.VaultView
@@ -68,15 +85,14 @@ import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.launch
 
 /**
- * The app's traffic cop. Watches auth state and shows EITHER the auth flow
- * (Email → OTP → verified Supabase session) OR the main tab bar.
+ * The app's traffic cop. Watches auth state and shows the signed-in app, or the same tabs for a guest:
+ * Party and Shop are open to everyone, the rest asks for a sign-in ([GuestGate]).
  * All state lives in [AppViewModel], so rotation never resets the app.
  */
 @Composable
 fun RootView(vm: AppViewModel) {
     val auth = vm.auth
     LaunchedEffect(Unit) { auth.start() }
-    LaunchedEffect(auth.step) { if (auth.step != AuthViewModel.Step.SignedIn) vm.endSession() }
 
     CompositionLocalProvider(LocalAuth provides auth) {
       OverlayHost {
@@ -84,7 +100,7 @@ fun RootView(vm: AppViewModel) {
         AnimatedContent(
             targetState = when (auth.step) {
                 AuthViewModel.Step.Launching -> "launch"
-                AuthViewModel.Step.Email, AuthViewModel.Step.Code -> "auth"
+                AuthViewModel.Step.Email, AuthViewModel.Step.Code -> "app:$GUEST_ID"
                 AuthViewModel.Step.SignedIn -> "app:${auth.userID}"
             },
             transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
@@ -93,22 +109,31 @@ fun RootView(vm: AppViewModel) {
         ) { state ->
             when {
                 state == "launch" -> LoadingScreen()
-                state == "auth" -> EmailLoginView()
                 // Read the user from the transition state, not live auth, so the outgoing
                 // app keeps rendering through the crossfade on sign-out.
                 else -> state.removePrefix("app:").takeIf { it != "null" }?.let { id ->
-                    key(id) { vm.session?.takeIf { it.userID == id }?.let { AuthenticatedAppView(it) } ?: AuthenticatedAppView(vm.sessionFor(id)) }
+                    key(id) {
+                        // Remembered, so the outgoing side keeps its own session while the next one starts.
+                        val session = remember { vm.sessionFor(id) }
+                        if (session.guest != null) GuestAppView(session, session.guest) else AuthenticatedAppView(session)
+                    }
                 }
             }
         }
-        if (auth.showLoginSuccess) {
-            RvAlert(
-                title = "You're in",
-                message = "Your email is verified and your profile has been saved.",
-                onDismiss = { auth.showLoginSuccess = false },
-            )
-        }
       }
+    }
+}
+
+/** The tabs while signed out, and the sign-in screen over them when something needs an account. */
+@Composable
+private fun GuestAppView(session: AppSession, guest: GuestGate) {
+    val auth = LocalAuth.current
+    // A sign-in that could not be restored at launch says why.
+    LaunchedEffect(Unit) { if (auth.errorMessage != null) guest.ask() }
+    SessionLocals(session) { MainTabView(session) }
+    // Gone the moment they are in, so it never covers the app fading in.
+    FullScreenCover(guest.asked && auth.step != AuthViewModel.Step.SignedIn, onDismiss = guest::dismiss) {
+        EmailLoginView(onClose = guest::dismiss)
     }
 }
 
@@ -133,14 +158,28 @@ private fun AuthenticatedAppView(session: AppSession) {
         }
     }
 
-    val appNavigator = remember(session) {
-        object : AppNavigator {
-            override fun selectTab(tab: AppTab) {
-                session.selectedTab = tab
+    // Offline chat: this phone's key, every group's key, and my offline messages, kept up to date with internet.
+    val online by rememberOnline()
+    val context = LocalContext.current
+    LaunchedEffect(lifecycle, session, online) {
+        if (!online) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                OfflineGroupRepository.get(context).sync()
+                delay(60_000)
             }
-
-            override fun showVault(tab: VaultTab) = session.showVault(tab)
         }
+    }
+
+    // "Keep offline chat on": turned back on after the phone closed it, and a word about why it stopped.
+    val offlineChat = remember { OfflineChatControl.get(context) }
+    DisposableEffect(lifecycle, session) {
+        val watch = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) offlineChat.appOpened()
+            if (event == Lifecycle.Event.ON_PAUSE) offlineChat.appClosed()
+        }
+        lifecycle.addObserver(watch)
+        onDispose { lifecycle.removeObserver(watch) }
     }
 
     // 18+ gate before anything else (Play's adult rating; the server also enforces it for Partner).
@@ -151,6 +190,21 @@ private fun AuthenticatedAppView(session: AppSession) {
         return
     }
 
+    SessionLocals(session) { MainTabView(session) }
+}
+
+/** Hands [session]'s stores to every screen inside. */
+@Composable
+private fun SessionLocals(session: AppSession, content: @Composable () -> Unit) {
+    val appNavigator = remember(session) {
+        object : AppNavigator {
+            override fun selectTab(tab: AppTab) {
+                session.selectedTab = tab
+            }
+
+            override fun showVault(tab: VaultTab) = session.showVault(tab)
+        }
+    }
     CompositionLocalProvider(
         LocalSession provides session,
         LocalVault provides session.vault,
@@ -162,9 +216,8 @@ private fun AuthenticatedAppView(session: AppSession) {
         LocalPayments provides session.payments,
         LocalAppNavigator provides appNavigator,
         LocalShowVaultPasses provides { session.showVault(VaultTab.Passes) },
-    ) {
-        MainTabView(session)
-    }
+        content = content,
+    )
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -180,19 +233,32 @@ private fun MainTabView(session: AppSession) {
     }
     val toaster = remember(session) { RvToastState() }
 
-    // The tab bar (and the LIVE pay bar above it) float over the content. Their measured height
-    // (capsule + gap + gesture inset, plus the pay bar when shown) is handed down as
-    // [LocalTabBarInset], the one source of bottom clearance for every tab root and pushed screen.
-    // Until the first measure, estimate it from the gesture inset and the bar's own constants.
+    // The tab bar (and the LIVE pay bar above it) float over a tab's first screen, which clears them with
+    // [LocalTabBarInset]. A pushed screen slides the tab bar away and clears only [LocalPushedInset].
     val density = LocalDensity.current
-    var overlayPx by remember { mutableIntStateOf(0) }
+    var livePx by remember { mutableIntStateOf(0) }
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val barInset = if (overlayPx > 0) with(density) { overlayPx.toDp() } else tabBarInsetEstimate(navInset)
+    val live = with(density) { livePx.toDp() }
+    val barInset = tabBarInset(navInset) + live
+    val pushedInset = navInset + live
+    val barShown = session.navigators.getValue(selection).entries.isEmpty()
+    val barShare by animateFloatAsState(if (barShown) 1f else 0f, RvMotion.tween(RvMotion.BASE), label = "tabBarShown")
+
+    // Right after a sign-in (and the 18+ check), say so once without stopping anyone.
+    val auth = LocalAuth.current
+    LaunchedEffect(Unit) {
+        if (auth.showLoginSuccess) {
+            auth.showLoginSuccess = false
+            toaster.show("You're in")
+        }
+    }
 
     CompositionLocalProvider(LocalToaster provides toaster) {
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
-        Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalTabBarInset provides barInset) {
+        // While the planner covers the tabs, screen readers skip what is behind it.
+        val behind = if (session.planner.isOpen) Modifier.clearAndSetSemantics { } else Modifier
+        Box(Modifier.fillMaxSize().then(behind)) {
+        CompositionLocalProvider(LocalTabBarInset provides barInset, LocalPushedInset provides pushedInset) {
         SharedTransitionLayout(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalSharedTransitionScope provides this) {
                 val fade = RvMotion.tween<Float>(RvMotion.BASE)
@@ -226,22 +292,34 @@ private fun MainTabView(session: AppSession) {
         }
         }
         // Scroll-edge fade: content passing under the floating bars dims toward the bottom edge, so the
-        // glass and the gesture handle never fight a busy poster. It ends at the bars' top edge, so it
-        // never covers a pushed screen (those are laid out above the bars).
+        // glass and the gesture handle never fight a busy poster. It ends at the bars' top edge
+        // and leaves with the tab bar on a pushed screen.
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .height(barInset)
+                .graphicsLayer { alpha = barShare }
                 .background(Brush.verticalGradient(0f to Color.Transparent, 1f to Rv.Background.copy(alpha = 0.8f))),
         )
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged { overlayPx = it.height }) {
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().then(behind)) {
             GroupInviteLink(session)
-            if (BuildConfig.WALLET_ENABLED) LiveWallet(session, selection)
+            OfflineMessageLink(session)
+            Box(Modifier.fillMaxWidth().onSizeChanged { livePx = it.height }) {
+                if (BuildConfig.WALLET_ENABLED) LiveWallet(session, selection)
+            }
             RvTabBar(
+                // Slides down out of the screen on a pushed screen; only the gesture inset keeps its place.
+                modifier = Modifier.clipToBounds().layout { measurable, constraints ->
+                    val bar = measurable.measure(constraints)
+                    val gap = navInset.roundToPx()
+                    layout(bar.width, gap + ((bar.height - gap) * barShare).roundToInt()) {
+                        if (barShare > 0f) bar.placeWithLayer(0, 0) { alpha = barShare }
+                    }
+                },
                 selection = selection,
                 vaultCount = vault.count,
-                passTonight = vault.tickets.any { it.isActive && it.event.date.isToday() },
+                passTonight = vault.tickets.any { it.isActive && it.event.scheduledDate.isToday() },
                 onSelect = { tab ->
                     // Re-selecting a tab pops it to root, like UITabBarController.
                     if (selection == tab) session.navigators.getValue(tab).popToRoot()
@@ -249,14 +327,16 @@ private fun MainTabView(session: AppSession) {
                 },
             )
         }
+        // The AI planner: one button for Party, Shop and Vault, and the panel it opens into. Above the tab bar.
+        PlannerHost(session, onTabRoot = selection in PLANNER_TABS && session.navigators.getValue(selection).entries.isEmpty())
         // App-wide toasts float just above the nav (and the LIVE pay bar), over the content.
-        RvToastHost(toaster, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = barInset))
+        RvToastHost(toaster, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (barShown) barInset else pushedInset))
     }
     }
 }
 
-/** Bottom clearance before the overlay is measured: gesture inset + gap + capsule ([BarHeight]). */
-internal fun tabBarInsetEstimate(navInset: Dp): Dp = navInset + BarBottomGap + BarHeight
+/** Bottom clearance for the tab bar: gesture inset + gap + capsule ([BarHeight]). */
+internal fun tabBarInset(navInset: Dp): Dp = navInset + BarBottomGap + BarHeight
 
 /** True when this instant falls on today's date in the device's time zone. */
 private fun kotlinx.datetime.Instant.isToday(): Boolean {
@@ -306,13 +386,29 @@ private fun GroupInviteLink(session: AppSession) {
     }
 }
 
+/** A tapped "new offline message" notification opens that chat, unless it is already open. */
+@Composable
+private fun OfflineMessageLink(session: AppSession) {
+    val id = session.pendingOpenGroup ?: return
+    val context = LocalContext.current
+    LaunchedEffect(id) {
+        OfflineGroupRepository.get(context).known().firstOrNull { it.id == id }?.let { group ->
+            val nav = session.navigators.getValue(session.selectedTab)
+            val route = if (group.kind == "squad") Route.FriendGroup(id) else Route.GroupChat(id, group.name, group.kind)
+            if (nav.entries.lastOrNull()?.route != route) nav.push(route)
+        }
+        session.pendingOpenGroup = null
+    }
+}
+
 /** The app's bottom navigation, in [AppTab] order. See [FluidTabBar]. */
 @Composable
-private fun RvTabBar(selection: AppTab, vaultCount: Int, passTonight: Boolean, onSelect: (AppTab) -> Unit) {
+private fun RvTabBar(selection: AppTab, vaultCount: Int, passTonight: Boolean, modifier: Modifier = Modifier, onSelect: (AppTab) -> Unit) {
     FluidTabBar(
         tabs = AppTab.entries,
         selection = selection,
         onSelect = onSelect,
+        modifier = modifier,
         badgeFor = { if (it == AppTab.Vault) vaultCount else 0 },
         dotFor = { it == AppTab.Vault && passTonight },
     )

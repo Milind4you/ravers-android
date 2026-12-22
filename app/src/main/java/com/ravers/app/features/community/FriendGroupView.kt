@@ -35,6 +35,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.ravers.app.app.LocalCommunity
 import com.ravers.app.app.LocalNavigator
+import com.ravers.app.features.community.offline.OfflineGroupRepository
+import com.ravers.app.features.community.offline.rememberOnline
 import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.QrImage
@@ -44,7 +46,6 @@ import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvConfirmDialog
-import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvIconButton
 import com.ravers.app.core.components.RvListRow
 import com.ravers.app.core.components.RvToastKind
@@ -53,17 +54,14 @@ import com.ravers.app.core.model.CommunityGroup
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
-import com.ravers.app.features.match.ChatThreadSkeleton
 import com.ravers.app.services.CommunityResult
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val GROUP_POLL_MS = 8_000L
 private const val SHOWN_AVATARS = 5
 
 /**
- * A friends group: its members, the invite (code, QR and Share) and the group chat. Messages are fetched
- * every 8 seconds while the screen is in front; the member list refreshes each time the screen resumes.
+ * A friends group: its members, the invite (code, QR and Share) and the group chat ([GroupChatBody]), which
+ * keeps working with no internet. The member list refreshes each time the screen resumes with internet.
  */
 @Composable
 fun FriendGroupView(groupId: String) {
@@ -72,10 +70,12 @@ fun FriendGroupView(groupId: String) {
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val chat = remember(groupId) { community.chat(groupId) }
+    val online by rememberOnline()
+    val context = LocalContext.current
+    // With no internet the page still has its name.
+    val savedName = remember(groupId) { OfflineGroupRepository.get(context).known().firstOrNull { it.id == groupId }?.name }
     var group by remember(groupId) { mutableStateOf<CommunityGroup?>(null) }
     var groupError by remember(groupId) { mutableStateOf<String?>(null) }
-    var loaded by remember(groupId) { mutableStateOf(false) }
     var invite by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var confirmLeave by remember { mutableStateOf(false) }
@@ -88,27 +88,16 @@ fun FriendGroupView(groupId: String) {
         }
     }
 
-    LaunchedEffect(groupId) {
+    LaunchedEffect(groupId, online) {
+        if (!online) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { loadGroup() }
     }
-    // Chat polling stops once the server says the group is gone or I am not a member.
-    LaunchedEffect(groupId) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                chat.load()
-                loaded = true
-                if (chat.unreachable) break
-                delay(GROUP_POLL_MS)
-            }
-        }
-    }
-
     val current = group
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxSize().imePadding()) {
             RvTopBar(
                 onBack = { nav.pop() },
-                title = current?.name ?: "Your group",
+                title = current?.name ?: savedName ?: "Your group",
                 actions = {
                     if (current != null) RvIconButton("ellipsis", "More options", onClick = { menu = true })
                 },
@@ -116,30 +105,16 @@ fun FriendGroupView(groupId: String) {
             if (current != null) {
                 GroupHeader(current, onInvite = { invite = true })
             }
-            (groupError ?: chat.error)?.let { message ->
+            groupError?.takeIf { online }?.let { message ->
                 RvBanner(
                     message,
                     Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.s),
                     symbol = "wifi.slash",
                     actionTitle = "Retry",
-                    onAction = { scope.launch { loadGroup(); chat.load() } },
+                    onAction = { scope.launch { loadGroup() } },
                 )
             }
-            Box(Modifier.weight(1f).fillMaxSize()) {
-                if (!loaded && chat.lines.isEmpty()) {
-                    ChatThreadSkeleton(Modifier.align(Alignment.BottomCenter).padding(horizontal = RvSpace.gutter))
-                } else {
-                    ChatThread(
-                        lines = chat.lines,
-                        onSend = chat::send,
-                        onRetry = { chat.retry(it.id) },
-                        modifier = Modifier.fillMaxSize(),
-                        emptyContent = {
-                            RvEmptyState("bubble.left.and.bubble.right", "Say hello", "No messages yet. Send the first one.")
-                        },
-                    )
-                }
-            }
+            GroupChatBody(groupId)
         }
     }
 

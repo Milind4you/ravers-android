@@ -122,7 +122,7 @@ class CommunityServiceTest {
            "sent_at":"2026-12-15T09:10:00+00:00","pk":null,"sig":null}]"""
         val m = decodeList<GroupMessage>(body)
         assertEquals("Hi", m[0].preview)
-        assertEquals("Sticker", m[1].preview)
+        assertEquals("Bass", m[1].preview)
         assertEquals("bass", m[1].sticker)
     }
 

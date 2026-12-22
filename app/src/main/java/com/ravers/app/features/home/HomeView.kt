@@ -67,12 +67,14 @@ import com.ravers.app.core.components.RvEyebrow
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
 import com.ravers.app.core.components.RvHeaderIconButton
+import com.ravers.app.core.components.RvProductCard
 import com.ravers.app.core.components.RvRootTopBar
 import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.RvSignOff
 import com.ravers.app.core.components.SelectChip
 import com.ravers.app.core.components.SignOffCopy
 import com.ravers.app.core.components.pressable
+import com.ravers.app.core.components.rememberHaptics
 import com.ravers.app.core.components.rvSharedElement
 import com.ravers.app.core.components.trailingFade
 import com.ravers.app.core.model.Product
@@ -81,6 +83,7 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.planner.PlannerButtonScroll
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wishlist.WishlistView
 
@@ -88,9 +91,9 @@ import com.ravers.app.features.wishlist.WishlistView
 private val ShelfCardWidth = 168.dp
 
 /**
- * Shop (2b). Tab-root bar "Shop" with the Saved and Cart round buttons (a red dot on each when it
- * holds something; the count is spoken, never shown). Then the flagship drop as an outlined hero
- * card (radius 24), the "Just dropped" shelf and the catalog under 2b section heads: one row of
+ * Shop (2b). Tab-root bar with the wordmark and the Saved and Cart round buttons (a red dot on each when it
+ * holds something; the count is spoken, never shown). Then the flagship drop, its loop running
+ * edge to edge into the black page, the "Just dropped" shelf and the catalog under 2b section heads: one row of
  * category chips (bone when selected, never red) over a two-column grid of product cards (4:5,
  * radius 24 with a hairline ring, name and price). The page ends on the sign-off, padded clear
  * of the floating bar. Images show a Surface 2 matte while they load.
@@ -107,11 +110,14 @@ fun HomeView() {
     var category by rememberSaveable { mutableStateOf(HomeViewModel.ALL) }
     val products = model.filtered(category)
     val listState = rememberLazyListState()
+    val haptics = rememberHaptics()
+    PlannerButtonScroll(session.planner, AppTab.Home, listState)
 
     // A product opened from the wishlist can jump to the Vault; don't leave the cover over it.
     LaunchedEffect(session.selectedTab) { if (session.selectedTab != AppTab.Home) showWishlist = false }
 
-    fun open(product: Product) = nav.push(Route.ProductDetail(product, model.catalog.filter { it.id != product.id }))
+    fun open(product: Product, imageKey: String = "product-image-${product.id}") =
+        nav.push(Route.ProductDetail(product, model.catalog.filter { it.id != product.id }, imageKey))
 
     val chipTitles = model.categories.map { it.title.displayCase() }
     val selectedChip = model.categories.indexOfFirst { it.id == category }.coerceAtLeast(0)
@@ -124,7 +130,7 @@ fun HomeView() {
             contentPadding = PaddingValues(bottom = LocalTabBarInset.current),
         ) {
             item(key = "top", contentType = "top") {
-                RvRootTopBar(title = "Shop") {
+                RvRootTopBar(title = "Shop", logo = true, plannerSlot = true) {
                     // Saved: the outline heart with a dot once anything is saved; the count is spoken.
                     RvHeaderIconButton(
                         RvIcons.Save,
@@ -145,11 +151,7 @@ fun HomeView() {
 
             model.heroProduct?.let { hero ->
                 item(key = "hero", contentType = "hero") {
-                    DropHero(
-                        hero,
-                        onOpen = { open(hero) },
-                        modifier = Modifier.padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s),
-                    )
+                    DropHero(hero, onOpen = { open(hero) })
                 }
             }
 
@@ -163,12 +165,18 @@ fun HomeView() {
                         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
                     ) {
                         items(model.newDrops, key = { it.id }, contentType = { "drop" }) { drop ->
-                            ProductCard(
-                                drop,
-                                Modifier.width(ShelfCardWidth),
-                                onClick = { open(drop) },
-                                isWishlisted = wishlist.contains(drop),
-                                onToggleWishlist = { wishlist.toggle(drop) },
+                            // Its own picture key: the same product is in the catalog below, under the usual one.
+                            val imageKey = "drop-image-${drop.id}"
+                            RvProductCard(
+                                name = Fmt.displayName(drop.name),
+                                price = drop.price,
+                                imageName = drop.imageName,
+                                modifier = Modifier.width(ShelfCardWidth),
+                                compareAt = drop.compareAtPrice,
+                                sharedElementKey = imageKey,
+                                isSaved = wishlist.contains(drop),
+                                onToggleSave = { haptics.tick(); wishlist.toggle(drop) },
+                                onClick = { open(drop, imageKey) },
                             )
                         }
                     }
@@ -210,7 +218,7 @@ fun HomeView() {
                                 Modifier.weight(1f),
                                 onClick = { open(product) },
                                 isWishlisted = wishlist.contains(product),
-                                onToggleWishlist = { wishlist.toggle(product) },
+                                onToggleWishlist = { haptics.tick(); wishlist.toggle(product) },
                             )
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -293,11 +301,11 @@ internal fun CatalogHeader(count: String) {
 }
 
 /**
- * The flagship drop as the Shop's hero card (2b): outlined (Base fill, 1dp Hairline 12 ring drawn
- * over the picture, radius 24). The square image runs edge to edge across the top (Surface 2 matte)
- * and morphs into the product page. Under it, with hero padding (24): the "Flagship drop" eyebrow,
+ * The flagship drop at the top of Shop: no card. The square loop runs across the full width and
+ * fades into the black page on every side ([LoopVideo]), then morphs into the product page. Under it,
+ * on the page margin: the "Flagship drop" eyebrow,
  * the name in Display M as stored, the line about it, then the price with "See the drop". The
- * whole card opens the product and scales a touch on press (static under reduced motion).
+ * whole block opens the product and scales a touch on press (static under reduced motion).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -307,18 +315,9 @@ internal fun DropHero(product: Product, onOpen: () -> Unit, modifier: Modifier =
     Column(
         modifier
             .fillMaxWidth()
-            .pressable(onClickLabel = "Open $name", pressedScale = 0.985f, focusShape = shape, onClick = onOpen)
-            .clip(shape)
-            .background(Rv.Background)
-            // The ring draws after the children, so it sits on the image edge too.
-            .border(1.dp, Rv.Hairline12, shape),
+            .pressable(onClickLabel = "Open $name", pressedScale = 0.985f, focusShape = shape, onClick = onOpen),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .background(Rv.Surface),
-        ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             val media = Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}", shape)
             val video = AppVideos.resource(product.imageName)
             if (video != null) {
@@ -327,7 +326,7 @@ internal fun DropHero(product: Product, onOpen: () -> Unit, modifier: Modifier =
                 RvImage(product.imageName, media, contentDescription = "$name, the flagship drop")
             }
         }
-        Column(Modifier.padding(RvSpace.cardHero)) {
+        Column(Modifier.padding(horizontal = RvSpace.gutter)) {
             RvEyebrow("Flagship drop")
             Text(
                 name,

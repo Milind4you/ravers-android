@@ -99,7 +99,8 @@ UPS=(202611050001_wallet_core 202611050002_wallet_functions 202611170001_univers
      202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer
      202611170007_organizer_roles 202611170008_organizer_overview_admin_flag
      202611210009_token_validity_1y 202611210010_parties 202611210011_party_capacity_cancel
-     202611220012_gateway_orders 202611220013_gateway_checkout 202611240015_account_deletion_keeps_records)
+     202611220012_gateway_orders 202611220013_gateway_checkout 202611240015_account_deletion_keeps_records
+     202612200033_payment_recheck 202612200034_bank_refunds 202612200035_payment_alerts)
 
 must "create database" "${PSQL[@]}" -d postgres -c "drop database if exists $DB" -c "create database $DB"
 must "bootstrap (Supabase stubs)" sql -f "$HERE/bootstrap.sql"
@@ -170,6 +171,15 @@ run_step "seed: re-run keeps the edited pass price" sql -c "
         raise exception 'seed re-run reverted the edited price';
       end if;
     end \$\$"
+
+# ---------------------------------------------------------------- down refuses refunds on their way
+# 202612200034's guard must raise (26_bank_refunds leaves a refund on its way to the bank); rolled back.
+out="$("${PSQL[@]}" -1 -f "$MIG/202612200034_bank_refunds.down.sql" 2>&1)"
+if [ $? -ne 0 ] && printf '%s' "$out" | grep -q 'cannot reverse: refunds are still on their way to the bank'; then
+    pass "down: 202612200034 refuses refunds on their way (rolled back)"
+else
+    fail "down: 202612200034 refuses refunds on their way (rolled back)" "$out"
+fi
 
 # ---------------------------------------------------------------- down refuses gateway orders
 # 202611220012's guard must raise (22_gateway_orders made gateway orders and payments); rolled back.
@@ -381,11 +391,47 @@ snapshot_0012() {
       select 'config ' || key || '=' || value::text from wallet.app_config
       order by 1"
 }
+# What 202612200034 replaces (the two job functions of 202612200033) and adds to, so its down can be checked to put
+# everything back exactly.
+snapshot_0034() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid in ('wallet_private.run_gateway_checks(text)'::regprocedure,
+                       'wallet_private.claim_gateway_checks(text, int)'::regprocedure)
+      union all
+      select conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+       where conrelid in ('wallet.gateway_orders'::regclass, 'wallet.alerts'::regclass)
+      union all
+      select 'column ' || table_name || '.' || column_name || ' ' || data_type from information_schema.columns
+       where table_schema = 'wallet' and table_name = 'gateway_orders'
+      union all
+      select 'index ' || indexname || ' ' || indexdef from pg_indexes
+       where schemaname = 'wallet' and tablename in ('gateway_orders', 'alerts')
+      union all
+      select 'trigger ' || tgname from pg_trigger where tgrelid = 'wallet.gateway_orders'::regclass and not tgisinternal
+      order by 1"
+}
+# What 202612200035 replaces (gateway_refund_result of 202612200034) and adds to, so its down can be checked to put
+# everything back exactly.
+snapshot_0035() {
+    sqlv -c "
+      select p.oid::regprocedure::text || E'\n' || pg_get_functiondef(p.oid) || coalesce(p.proacl::text, '-')
+        from pg_proc p
+       where p.oid = 'wallet_private.gateway_refund_result(text, text)'::regprocedure
+      union all
+      select conname || ' ' || pg_get_constraintdef(oid) from pg_constraint where conrelid = 'wallet.alerts'::regclass
+      union all
+      select 'column ' || column_name || ' ' || data_type from information_schema.columns
+       where table_schema = 'wallet' and table_name = 'alerts'
+      order by 1"
+}
 for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 202611170003_token_checkout \
          202611170004_lot_expiry_cron 202611170005_admin_receive_test_tokens 202611170006_ledger_check_definer \
          202611170007_organizer_roles 202611170008_organizer_overview_admin_flag 202611210009_token_validity_1y \
          202611210010_parties 202611210011_party_capacity_cancel 202611220012_gateway_orders \
-         202611220013_gateway_checkout; do
+         202611220013_gateway_checkout 202612200033_payment_recheck 202612200034_bank_refunds \
+         202612200035_payment_alerts; do
     if [ "$m" = 202611170005_admin_receive_test_tokens ]; then
         snapshot_0005 > "$WORK/before_0005.txt" || fail "snapshot before 0005"
     fi
@@ -400,6 +446,12 @@ for m in 202611170001_universal_tokens 202611170002_universal_tokens_functions 2
     fi
     if [ "$m" = 202611220012_gateway_orders ]; then
         snapshot_0012 > "$WORK/before_0012.txt" || fail "snapshot before 0012"
+    fi
+    if [ "$m" = 202612200034_bank_refunds ]; then
+        snapshot_0034 > "$WORK/before_0034.txt" || fail "snapshot before 0034"
+    fi
+    if [ "$m" = 202612200035_payment_alerts ]; then
+        snapshot_0035 > "$WORK/before_0035.txt" || fail "snapshot before 0035"
     fi
     must "rev: up: $m" sql -f "$MIG/$m.sql"
 done
@@ -438,6 +490,22 @@ run_step "rev: legacy balance now a lot, no drift" sql -c "
 for ((i = ${#UPS[@]} - 1; i >= 0; i--)); do
     m="${UPS[$i]}"
     run_step "down: $m" sql -f "$MIG/$m.down.sql"
+    if [ "$m" = 202612200035_payment_alerts ]; then
+        snapshot_0035 > "$WORK/after_0035_down.txt" || fail "snapshot after 0035 down"
+        if [ -s "$WORK/before_0035.txt" ] && diff -u "$WORK/before_0035.txt" "$WORK/after_0035_down.txt" > "$WORK/diff_0035.txt"; then
+            pass "down: 202612200035 restores gateway_refund_result and wallet.alerts exactly"
+        else
+            fail "down: 202612200035 restores gateway_refund_result and wallet.alerts exactly" "$(cat "$WORK/diff_0035.txt" 2>/dev/null)"
+        fi
+    fi
+    if [ "$m" = 202612200034_bank_refunds ]; then
+        snapshot_0034 > "$WORK/after_0034_down.txt" || fail "snapshot after 0034 down"
+        if [ -s "$WORK/before_0034.txt" ] && diff -u "$WORK/before_0034.txt" "$WORK/after_0034_down.txt" > "$WORK/diff_0034.txt"; then
+            pass "down: 202612200034 restores the payment check and wallet.gateway_orders exactly"
+        else
+            fail "down: 202612200034 restores the payment check and wallet.gateway_orders exactly" "$(cat "$WORK/diff_0034.txt" 2>/dev/null)"
+        fi
+    fi
     if [ "$m" = 202611220012_gateway_orders ]; then
         snapshot_0012 > "$WORK/after_0012_down.txt" || fail "snapshot after 0012 down"
         if [ -s "$WORK/before_0012.txt" ] && diff -u "$WORK/before_0012.txt" "$WORK/after_0012_down.txt" > "$WORK/diff_0012.txt"; then

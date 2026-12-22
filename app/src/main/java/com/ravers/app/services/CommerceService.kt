@@ -114,8 +114,12 @@ class CommerceService(private val expectedUserID: String? = null) : CommerceServ
 
     override suspend fun fetchTickets(): List<Ticket> = guarded {
         val (client, userID) = authenticatedClient()
+        // Unpaid bookings are unfinished checkouts: never sent to the phone's pass list.
         val tickets = client.from("tickets").select {
-            filter { eq("user_id", userID) }
+            filter {
+                eq("user_id", userID)
+                isIn("payment_status", listOf("paid", "refunded"))
+            }
             order("booked_at", SortOrder.DESCENDING)
         }.decodeList<Ticket>()
         checkOwner(userID, client)

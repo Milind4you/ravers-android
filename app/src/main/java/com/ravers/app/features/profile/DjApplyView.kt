@@ -266,8 +266,8 @@ private fun DjApplyForm(existing: DjApplication?, onDone: () -> Unit) {
             LabeledField(
                 "About you", bio, "Your sound, residencies, gigs you've played", { bio = it },
                 singleLine = false, enabled = editable && !busy,
-                hint = "${bio.trim().length} / $MAX_BIO",
-                error = if (bio.trim().length > MAX_BIO) "${bio.trim().length} / $MAX_BIO. Trim it down to send." else null,
+                hint = "${bio.trim().length} of $MAX_BIO",
+                error = if (bio.trim().length > MAX_BIO) "${bio.trim().length} of $MAX_BIO. Trim it down to send." else null,
             )
         }
 

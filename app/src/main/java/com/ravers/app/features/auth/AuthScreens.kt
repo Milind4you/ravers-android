@@ -1,5 +1,6 @@
 package com.ravers.app.features.auth
 
+import com.ravers.app.core.components.RvAutofill
 import com.ravers.app.core.components.rememberHaptics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
@@ -71,6 +72,7 @@ import com.ravers.app.core.components.RvEyebrow
 import com.ravers.app.core.components.RvWordmark
 import com.ravers.app.core.components.SignalBackground
 import com.ravers.app.core.components.RvTextField
+import com.ravers.app.core.components.RvTopBar
 import com.ravers.app.core.components.TextAction
 import com.ravers.app.core.theme.LocalReducedMotion
 import com.ravers.app.core.theme.Rv
@@ -83,8 +85,9 @@ import kotlinx.coroutines.delay
 /** Wordmark width on the sign-in and age gate screens: larger than the 112 sign-off size. */
 internal val AuthWordmarkWidth = 200.dp
 
+/** Email, then code. Opens over the app when something needs an account; [onClose] goes back to browsing. */
 @Composable
-fun EmailLoginView() {
+fun EmailLoginView(onClose: () -> Unit) {
     val auth = LocalAuth.current
     val isCode = auth.step == AuthViewModel.Step.Code
     val reduced = LocalReducedMotion.current
@@ -98,6 +101,8 @@ fun EmailLoginView() {
                 .systemBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
+                // Clears the back button.
+                .padding(top = 56.dp)
                 .padding(horizontal = RvSpace.gutter, vertical = RvSpace.xxl),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -134,6 +139,7 @@ fun EmailLoginView() {
                 )
             }
         }
+        RvTopBar(onBack = onClose)
     }
 }
 
@@ -262,6 +268,7 @@ private fun EmailField(text: String, enabled: Boolean, error: String?, onChange:
             imeAction = ImeAction.Go,
         ),
         keyboardActions = KeyboardActions(onGo = { onGo() }),
+        autofill = RvAutofill.Email,
     )
 }
 

@@ -1,5 +1,7 @@
 package com.ravers.app.features.party
 
+import androidx.compose.animation.core.animateDpAsState
+import com.ravers.app.core.components.RvHeaderIconButton
 import com.ravers.app.core.components.LocalTabBarInset
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -42,12 +44,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.ravers.app.app.AppTab
 import com.ravers.app.app.LocalBookmarks
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalProfile
@@ -91,6 +95,8 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.core.model.RideKind
+import com.ravers.app.features.planner.PlannerButtonScroll
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wallet.pillTokens
 import com.ravers.app.features.wallet.walletVisible
@@ -121,6 +127,7 @@ fun PartyView() {
     var refreshing by remember { mutableStateOf(false) }
     var genre by rememberSaveable { mutableStateOf(PartyViewModel.ALL) }
     val listState = rememberLazyListState()
+    PlannerButtonScroll(session.planner, AppTab.Party, listState)
 
     // The entrance plays on the first load only, not when coming back from a detail page.
     // Rows capture the flag when they first compose, so flipping it never cuts a running entrance short.
@@ -136,25 +143,25 @@ fun PartyView() {
     var city by rememberSaveable { mutableStateOf<String?>(null) }
     // Today / Tomorrow / This weekend. null = any date.
     var whenSel by rememberSaveable { mutableStateOf<PartyWhen?>(null) }
-    val cities = remember(feed) { feed.map { it.city }.distinct().sorted() }
+    val partyCities = remember(feed) { feed.map { it.city } }
     val hosted = PartyViewModel.hostedRave(profile)
         ?.takeIf { genre == PartyViewModel.ALL || genre in it.genres }
-        ?.takeIf { city == null || it.city.equals(city, ignoreCase = true) }
+        ?.takeIf { cityMatches(city, it.city) }
         ?.takeIf { w -> whenSel?.let { w.isOn(it) } ?: true }
-    val inCity = model.eventsFor(genre).filter { city == null || it.city == city }
+    val inCity = model.eventsFor(genre).filter { cityMatches(city, it.city) }
     val events = inCity.filter { e -> whenSel?.let { e.isOn(it) } ?: true }
     val loading = feed.isEmpty() && !feedState.loaded
 
-    // The soonest paid pass whose night is today or later, read from the Vault.
     val today = remember { LocalDate.now() }
-    val nextPass = vault.tickets
-        .filter { it.isActive && it.event.doorsDay >= today }
-        .minByOrNull { it.event.scheduledDate }
     // Rave Tokens left, only where the wallet is switched on.
     val walletOn = walletVisible()
     val tokenBalance = if (walletOn) pillTokens(session.wallet.snapshot) else null
-    // The tonight card offers "Pay at the bar" and shows the amount left when there is something to spend;
-    // the top bar pill then steps aside so the amount is said once.
+    // Carpools on the deck are for the party you go to next, else the soonest one.
+    val nextPass = vault.tickets.filter { it.isActive && it.event.doorsDay >= today }.minByOrNull { it.event.scheduledDate }
+    val rideTo = nextPass?.event ?: model.eventsFor(PartyViewModel.ALL).firstOrNull()
+    val deck = partyDeck(vault.tickets, today, rideTo)
+    // The pass cards offer "Pay at the bar" and show the amount left when there is something to spend;
+    // the top bar pill then steps aside.
     val cardTokens = tokenBalance?.takeIf { nextPass != null && session.wallet.snapshot != null && it > 0 }
     val pillBalance = tokenBalance?.takeIf { cardTokens == null }
 
@@ -166,6 +173,7 @@ fun PartyView() {
     val djs = remember(inCity) { djsFrom(inCity) }
     var openDjId by rememberSaveable { mutableStateOf<String?>(null) }
     val openDj = djs.firstOrNull { it.id == openDjId }
+    var searching by rememberSaveable { mutableStateOf(false) }
     fun toggleSaved(event: Event) {
         haptics.tick()
         bookmarks.toggle(event.id)
@@ -207,29 +215,38 @@ fun PartyView() {
                     Column(Modifier.fillMaxWidth()) {
                         CityTopBar(
                             selected = city,
-                            cities = cities,
+                            partyCities = partyCities,
                             tokenBalance = pillBalance,
+                            onSearch = { searching = true },
                             onSelect = { city = it },
                         )
-                        // The tab's signature feature (direction 3): your next pass, or the group pass promise.
-                        val cardModifier = Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.xs)
-                        if (nextPass != null) {
-                            TonightCard(
-                                date = Fmt.partyDate(nextPass.event.scheduledDate),
-                                soon = Fmt.relativeDay(nextPass.event.scheduledDate),
-                                title = Fmt.displayName(nextPass.event.name),
-                                admits = nextPass.quantity,
-                                tokensLeft = cardTokens,
-                                onOpen = { open(nextPass.event) },
-                                onShowPass = ::openPasses,
-                                onPay = if (cardTokens != null) ({ nav.push(Route.WalletPay) }) else null,
-                                playEntrance = !hasEntered,
-                                modifier = cardModifier,
-                            )
-                        } else {
-                            GroupPassPromise(modifier = cardModifier)
+                        // The tab's opening deck: your passes for upcoming parties, then what the app can do.
+                        PartyDeck(deck, paused = session.planner.isOpen, modifier = Modifier.padding(top = RvSpace.xs)) { card, cardModifier ->
+                            when (card) {
+                                is DeckCard.Pass -> TonightCard(
+                                    eyebrow = if (card.isNext) "Your next pass" else "Upcoming pass",
+                                    date = Fmt.partyDate(card.event.scheduledDate),
+                                    soon = Fmt.relativeDay(card.event.scheduledDate),
+                                    title = Fmt.displayName(card.event.name),
+                                    admits = card.admits,
+                                    tokensLeft = cardTokens,
+                                    onOpen = { open(card.event) },
+                                    onShowPass = ::openPasses,
+                                    onPay = if (cardTokens != null) ({ nav.push(Route.WalletPay) }) else null,
+                                    playEntrance = !hasEntered && card.isNext,
+                                    modifier = cardModifier,
+                                )
+                                is DeckCard.Feature -> FeatureCard(card.feature, cardModifier, card.line) {
+                                    when (card.feature) {
+                                        DeckFeature.GroupPass -> scope.launch { listState.animateScrollToItem(1) }
+                                        DeckFeature.Planner -> session.planner.isOpen = true
+                                        DeckFeature.Rides -> rideTo?.let { nav.push(Route.CommunityRides(it.id, RideKind.Carpool)) }
+                                        DeckFeature.Partner -> session.selectedTab = AppTab.Partner
+                                    }
+                                }
+                            }
                         }
-                        WhenSegmented(
+                        WhenTabs(
                             whenSel,
                             onSelect = { whenSel = it },
                             modifier = Modifier
@@ -240,11 +257,18 @@ fun PartyView() {
                 }
 
                 stickyHeader(key = "genres", contentType = "genres") {
+                    // Stuck at the top, the row ends before the planner button whenever that is showing.
+                    val stuck by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+                    val room by animateDpAsState(
+                        if (stuck && session.planner.buttonHidden[AppTab.Party] != true) RvSpace.touch + RvSpace.l else 0.dp,
+                        RvMotion.tween(RvMotion.MICRO), label = "genre row end",
+                    )
                     LazyRow(
                         Modifier
                             .fillMaxWidth()
                             // Black only once stuck; at rest the bloom shows through.
                             .drawBehind { if (listState.firstVisibleItemIndex > 0) drawRect(Rv.Background) }
+                            .padding(end = room)
                             .trailingFade(),
                         contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.m, bottom = RvSpace.s),
                         horizontalArrangement = Arrangement.spacedBy(RvSpace.chipGap),
@@ -257,7 +281,7 @@ fun PartyView() {
 
                 if (djs.isNotEmpty()) {
                     item(key = "djs", contentType = "djs") {
-                        DjRow(djs, onOpen = { openDjId = it.id })
+                        DjRow(djs, onOpen = { openDjId = it.id }, modifier = Modifier.padding(top = RvSpace.s, bottom = RvSpace.l))
                     }
                 }
 
@@ -337,6 +361,16 @@ fun PartyView() {
         }
     }
 
+    FullScreenCover(searching, onDismiss = { searching = false }) {
+        PartySearchView(
+            events = model.eventsFor(PartyViewModel.ALL),
+            isSaved = { bookmarks.isSaved(it.id) },
+            onSave = ::toggleSaved,
+            onOpen = { searching = false; open(it) },
+            onClose = { searching = false },
+        )
+    }
+
     FullScreenCover(openDj != null, onDismiss = { openDjId = null }) {
         openDj?.let { dj ->
             DjProfile(dj, onClose = { openDjId = null }, onOpenEvent = { event ->
@@ -360,16 +394,17 @@ internal fun tonightSpoken(title: String, date: String, admits: Int?, tokensLeft
     ).joinToString(". ")
 
 /**
- * The Party tab's opening card when you hold a pass (direction 3, "C context first"): filled Surface 1,
+ * A pass in the Party tab's opening deck (direction 3, "C context first"): filled Surface 1,
  * radius 24, hero padding 24. Red-dot eyebrow "Your next pass" with the Rave Tokens left on its right
  * (counted up once), the party name in Display M, then the date in Label Muted and "Admits N" in Label
- * 600 Bone, then "Show pass" (Secondary) and, when there are tokens to spend, "Pay at the bar" (Primary,
- * the feed's one red action). Tapping the card body opens the party. TalkBack hears the text as one
+ * 600 Bone, then "Show pass" (Primary, the feed's one red action, since the door is what matters most)
+ * and, when there are tokens to spend, a quieter "Pay at the bar" (Outline). Tapping the card body opens the party. TalkBack hears the text as one
  * heading.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TonightCard(
+    eyebrow: String = "Your next pass",
     date: String,
     // "Tonight" or "Tomorrow", shown before the date in Lime (the now-and-soon accent).
     soon: String? = null,
@@ -396,7 +431,8 @@ internal fun TonightCard(
             .background(Rv.Surface1)
             .border(1.dp, Rv.Hairline8, shape)
             .padding(RvSpace.cardHero),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
+        // Centred, for when the deck makes it as tall as its tallest card.
+        verticalArrangement = Arrangement.spacedBy(RvSpace.l, Alignment.CenterVertically),
     ) {
         Column(
             Modifier.clearAndSetSemantics {
@@ -406,7 +442,7 @@ internal fun TonightCard(
             verticalArrangement = Arrangement.spacedBy(RvSpace.s),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                RvEyebrow("Your next pass", Modifier.weight(1f))
+                RvEyebrow(eyebrow, Modifier.weight(1f))
                 tokensLeft?.let { TokensLeft(it, play = playOnce) }
             }
             Text(
@@ -446,20 +482,20 @@ internal fun TonightCard(
                 "Show pass",
                 onShowPass,
                 m,
-                variant = RvButtonVariant.Secondary,
+                variant = RvButtonVariant.Primary,
                 size = RvButtonSize.Small,
                 leadingSymbol = "rv.qr",
                 contentDescription = "Show pass for $title",
             )
         }
         val pay: @Composable (Modifier) -> Unit = { m ->
-            if (onPay != null) RvButton("Pay at the bar", onPay, m, variant = RvButtonVariant.Primary, size = RvButtonSize.Small)
+            if (onPay != null) RvButton("Pay at the bar", onPay, m, variant = RvButtonVariant.Outline, size = RvButtonSize.Small)
         }
         // Side by side; stacked once the font is enlarged, so neither label wraps on a 360 screen.
         if (LocalDensity.current.fontScale > 1.15f) {
             Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                pay(Modifier.fillMaxWidth())
                 show(Modifier.fillMaxWidth())
+                pay(Modifier.fillMaxWidth())
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
@@ -488,35 +524,6 @@ private fun TokensLeft(balance: Long, play: Boolean) {
     }
 }
 
-/**
- * The Party tab's opening card when you hold no pass (direction 3, "A promise cards"): the group pass
- * promise, with what every party here offers as tags. Tags are facts, not buttons, and TalkBack hears
- * them as one sentence.
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun GroupPassPromise(modifier: Modifier = Modifier) {
-    val tags = listOf(
-        RvIcons.Venue to "3D venue",
-        RvIcons.of("bubble.left.and.bubble.right") to "Community",
-        RvIcons.of("location") to "Rides",
-    )
-    RvPromiseCard(
-        eyebrow = "Group pass",
-        headline = "Book once. Walk in together.",
-        body = "One QR lets your whole crew in at the door.",
-        modifier = modifier,
-    ) {
-        FlowRow(
-            Modifier.featureTagsSemantics("Includes ", tags.map { it.second }),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-            verticalArrangement = Arrangement.spacedBy(RvSpace.s),
-        ) {
-            tags.forEach { (icon, text) -> RvFeatureTag(icon, text) }
-        }
-    }
-}
-
 /** The feed's closing sign-off (2b): 64 above, three lines, tagline and wordmark, 48 above the bar's inset. */
 @Composable
 internal fun PartySignOff(modifier: Modifier = Modifier) {
@@ -524,47 +531,34 @@ internal fun PartySignOff(modifier: Modifier = Modifier) {
 }
 
 /**
- * Tab-root top bar: "Parties" in Display L, the current city as the context line under it (tap opens
- * the city menu; "All cities" shows every city) and the token pill on the right when the wallet is on.
+ * Tab-root top bar: the RAVERS.IN wordmark, the current city as the context line under it (tap opens
+ * the full-screen city picker) and the token pill on the right when the wallet is on.
  */
 @Composable
 private fun CityTopBar(
     selected: String?,
-    cities: List<String>,
+    partyCities: List<String>,
     tokenBalance: Long?,
+    onSearch: () -> Unit,
     onSelect: (String?) -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxWidth()) {
-        RvRootTopBar(
-            title = "Parties",
-            contextLine = ContextLine(selected ?: "All cities", onClick = { open = true }, clickLabel = "Change city"),
-        ) {
-            if (tokenBalance != null) RvTokenPill(tokenBalance)
-        }
-        Box(Modifier.align(Alignment.BottomStart).padding(start = RvSpace.gutter)) {
-            DropdownMenu(
-                expanded = open,
-                onDismissRequest = { open = false },
-                modifier = Modifier.background(Rv.Surface),
-            ) {
-                (listOf<String?>(null) + cities).forEach { c ->
-                    val isSelected = c == selected
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                c ?: "All cities",
-                                style = if (isSelected) RvType.bodyStrong else RvType.body,
-                                color = if (isSelected) Rv.Text else Rv.TextMuted,
-                            )
-                        },
-                        trailingIcon = if (isSelected) {
-                            { Icon(RvIcons.Done, "Selected", tint = Rv.Text, modifier = Modifier.size(20.dp)) }
-                        } else null,
-                        onClick = { open = false; onSelect(c) },
-                    )
-                }
-            }
-        }
+    var open by rememberSaveable { mutableStateOf(false) }
+    val haptics = rememberHaptics()
+    RvRootTopBar(
+        title = "Parties",
+        logo = true,
+        contextLine = ContextLine(selected ?: "All cities", onClick = { open = true }, clickLabel = "Change city"),
+        plannerSlot = true,
+    ) {
+        if (tokenBalance != null) RvTokenPill(tokenBalance)
+        RvHeaderIconButton(RvIcons.Search, "Search parties", onClick = onSearch)
+    }
+    FullScreenCover(isPresented = open, onDismiss = { open = false }) {
+        CityPickerView(
+            selected = selected,
+            partyCities = partyCities,
+            onPick = { haptics.tick(); open = false; onSelect(it) },
+            onClose = { open = false },
+        )
     }
 }

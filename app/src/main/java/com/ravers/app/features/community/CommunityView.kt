@@ -2,11 +2,22 @@ package com.ravers.app.features.community
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,7 +56,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalAuth
@@ -59,6 +74,7 @@ import com.ravers.app.core.components.LocalTabBarInset
 import com.ravers.app.core.components.RvContextLine
 import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvBanner
+import com.ravers.app.core.components.RvBannerAboveList
 import com.ravers.app.core.components.RvBottomSheet
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
@@ -108,10 +124,11 @@ private const val GATE_GROUP = "Add your name and photo to create a group."
 /**
  * The Community tab of Partner: a promise card holding the party picker, then Rides, the
  * friends group and the board. The store holds the state for one party at a time; this
- * screen only picks the party and draws what the store has.
+ * screen only picks the party and draws what the store has. Sits in Partner's column, so a
+ * problem can be shown above the list; [modifier] is the list's.
  */
 @Composable
-fun CommunityView(modifier: Modifier = Modifier) {
+fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
     val store = LocalCommunity.current
     val nav = LocalNavigator.current
     val vault = LocalVault.current
@@ -170,22 +187,13 @@ fun CommunityView(modifier: Modifier = Modifier) {
         Unit
     }
 
+    store.error?.let { RvBannerAboveList(it, onAction = { scope.launch { store.refresh() } }) }
     // No list spacing: each item sets its own top gap, and the section head brings its own
     // (about 32 above, 16 below). The sign-off adds its 48 bottom gap above the bar's inset.
     LazyColumn(
         modifier,
         contentPadding = PaddingValues(top = RvSpace.xs, bottom = barInset),
     ) {
-        store.error?.let { message ->
-            item(key = "error", contentType = "banner") {
-                RvBanner(
-                    message,
-                    gutter.padding(bottom = RvSpace.m),
-                    actionTitle = "Retry",
-                    onAction = { scope.launch { store.refresh() } },
-                )
-            }
-        }
         item(key = "promise", contentType = "promise") {
             val play = remember { !entered }
             CommunityPromise(
@@ -197,28 +205,14 @@ fun CommunityView(modifier: Modifier = Modifier) {
             )
         }
         if (party != null) {
-            item(key = "rides", contentType = "rides") {
+            item(key = "features", contentType = "features") {
                 val play = remember { !entered }
-                val (carpools, travel) = counts
-                RidesRow(
-                    open = carpools + travel,
+                CommunityFeatureGrid(
                     modifier = gutter.padding(top = RvSpace.m).rvEntrance(1, play),
-                ) { nav.push(Route.CommunityRides(party.id, RideKind.Carpool)) }
-            }
-            item(key = "friends", contentType = "friends") {
-                val play = remember { !entered }
-                val squad = store.squad
-                FriendsRow(
-                    title = squad?.name ?: "Going with friends?",
-                    body = if (squad != null) {
-                        "${if (squad.members == 1) "1 member" else "${squad.members} members"}. Open your group."
-                    } else {
-                        "Make a group for this party. Message and find each other at the venue, even when the network drops."
-                    },
-                    modifier = gutter.padding(top = RvSpace.m).rvEntrance(2, play),
-                ) {
-                    if (squad != null) nav.push(Route.FriendGroup(squad.id)) else groupSheet = true
-                }
+                    onTickets = { nav.push(Route.CommunityTickets(party.id)) },
+                    onCarpools = { nav.push(Route.CommunityRides(party.id, RideKind.Carpool)) },
+                    onLostFound = { nav.push(Route.CommunityLostFound(party.id)) },
+                )
             }
             item(key = "header", contentType = "header") {
                 RvSectionHeader(
@@ -226,6 +220,7 @@ fun CommunityView(modifier: Modifier = Modifier) {
                     gutter,
                     actionLabel = "Post",
                     onAction = compose,
+                    actionButton = true,
                 )
             }
             gate?.let { message ->
@@ -460,7 +455,7 @@ private fun PartyPicker(event: Event, held: Boolean, modifier: Modifier, onClick
         RvContextLine(
             ContextLine("${event.name} · ${Fmt.partyDate(event.date)}", onClick = onClick, clickLabel = "Choose a party"),
         )
-        if (held) RvTag("Your pass")
+        if (held) RvTag("Your pass", status = true)
     }
 }
 
@@ -502,11 +497,92 @@ private fun PartyPickerSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (event.id in held) RvTag("Your pass")
+                    if (event.id in held) RvTag("Your pass", status = true)
                     if (isSelected) Icon(RvIcons.Done, null, tint = Rv.Text, modifier = Modifier.size(20.dp))
                 }
             }
         }
+    }
+}
+
+/**
+ * Extra Tickets, Carpools and Lost & Found as three square tiles: a red filled icon over a bold
+ * label, on an outlined dark card. Each opens its screen for the party on show. A tile grows taller
+ * when its label needs the room (a small phone or large text), and the three keep one height.
+ */
+@Composable
+internal fun CommunityFeatureGrid(
+    modifier: Modifier,
+    onTickets: () -> Unit,
+    onCarpools: () -> Unit,
+    onLostFound: () -> Unit,
+) {
+    val tickets = "Extra Tickets"
+    val carpools = "Carpools"
+    val lostFound = "Lost & Found"
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val side = (maxWidth - RvSpace.s * 2) / 3
+        // The width a label gets inside a tile, a pixel spare for rounding.
+        val room = with(LocalDensity.current) { (side - RvSpace.s * 2).toPx().toInt() - 1 }
+        val labelStyle = remember(measurer, room) { wholeWords(measurer, listOf(tickets, carpools, lostFound), RvType.bodyStrong, room) }
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+            FeatureTile(tickets, labelStyle, Modifier.weight(1f).heightIn(min = side), onTickets) {
+                Icon(Icons.Filled.ConfirmationNumber, null, tint = Rv.Red, modifier = Modifier.size(40.dp))
+            }
+            FeatureTile(carpools, labelStyle, Modifier.weight(1f).heightIn(min = side), onCarpools) {
+                Icon(Icons.Filled.DirectionsCar, null, tint = Rv.Red, modifier = Modifier.size(40.dp))
+            }
+            FeatureTile(lostFound, labelStyle, Modifier.weight(1f).heightIn(min = side), onLostFound) {
+                Box(Modifier.size(36.dp).clip(CircleShape).background(Rv.Red), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Search, null, tint = Rv.Background, modifier = Modifier.size(22.dp))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * [style], made smaller in small steps only while a word of [labels] is wider than [room] or a label
+ * needs more than two lines (the largest text sizes), so no word is split or cut off.
+ */
+internal fun wholeWords(measurer: TextMeasurer, labels: List<String>, style: TextStyle, room: Int): TextStyle {
+    var fitted = style
+    repeat(12) {
+        val fits = labels.all { label ->
+            label.split(' ').all { measurer.measure(it, fitted, softWrap = false, maxLines = 1).size.width <= room } &&
+                measurer.measure(label, fitted, constraints = Constraints(maxWidth = room)).lineCount <= 2
+        }
+        if (fits) return fitted
+        fitted = fitted.copy(fontSize = fitted.fontSize * 0.92f, lineHeight = fitted.lineHeight * 0.92f)
+    }
+    return fitted
+}
+
+@Composable
+private fun FeatureTile(label: String, labelStyle: TextStyle, modifier: Modifier, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(20.dp)
+    Column(
+        modifier
+            .fillMaxHeight()
+            .clip(shape)
+            .background(Rv.Surface1)
+            .border(1.dp, Rv.Hairline10, shape)
+            .pressable(onClickLabel = "Open $label", pressedScale = 0.96f, focusShape = shape, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = label; role = Role.Button }
+            .padding(RvSpace.s),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.height(44.dp), contentAlignment = Alignment.Center) { icon() }
+        Text(
+            label,
+            style = labelStyle,
+            color = Rv.Text,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            modifier = Modifier.padding(top = RvSpace.s),
+        )
     }
 }
 

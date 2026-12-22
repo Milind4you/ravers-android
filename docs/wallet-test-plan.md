@@ -110,4 +110,4 @@ Production (real money):
 1. Before switching: `update wallet.app_config set value='false'::jsonb where key='token_loads_enabled';` until Cashfree / an advisor clears the RBI semi-closed PPI question. Passes and merch can go live first.
 2. Swap in the production keys and set `GATEWAY_MODE=cashfree_production`; register the same webhook URL in Cashfree's live dashboard.
 3. Make one small real purchase, check it settles, then email Cashfree to confirm the production integration (they asked for this).
-4. Watch `wallet.alerts` for `gateway_payment_unapplied`, `gateway_amount_mismatch`, `gateway_duplicate_payment`: these need a manual refund in the Cashfree dashboard.
+4. Watch Payment alerts in the app (Organizer, super admins only). Everything under "Needs you" says what to do in the Cashfree dashboard; mark it as sorted once the buyer has the money. Refunds the server sends by itself are listed under "Sorted" and need nobody.

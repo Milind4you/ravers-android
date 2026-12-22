@@ -55,6 +55,8 @@ Cards 24 (`card`, `shapeCard`), sheets 28 top (`sheet`, `shapeSheet`, `shapeShee
 - `RvSectionHeader(title, action?)`: Title style, optional trailing text action in Muted; 32 above, 16 below.
 - `RvRootTopBar`: Display L Title case title; optional context line under it (16 pin icon in Signal, Label Muted
   text, 16 Expand icon); trailing slot for up to two `RvHeaderIconButton`s and one `RvOutlinedPill`.
+- Planner button (`PlannerHost`): the logo in 3D red lacquer (`LogoMark3d`) in a 44 circle, always far right on Party, Shop and
+  Vault (`RvRootTopBar(plannerSlot = true)`). It is the logo, so it stays red beside a screen's one red action. No glow in the button; the open panel has a soft red light behind the logo.
 - `RvHeaderIconButton(icon, label, dot)`: 44 circle, 1dp Hairline12 ring, 22 icon Bone, optional 8dp Signal dot
   with a 2dp black ring. 48 touch.
 - `RvOutlinedPill`: 44 tall, full radius, 1dp Hairline14 ring, Label 600 Bone (token balance).
@@ -67,8 +69,11 @@ Cards 24 (`card`, `shapeCard`), sheets 28 top (`sheet`, `shapeSheet`, `shapeShee
   Muted body, trailing chevron.
 - `RvSignOff(lines, tagline, showWordmark)`: `displaySignOff`, 3 to 4 short Bone lines, Label Muted tagline with a
   red heart, RAVERS.IN wordmark. Bottom padding clears the floating bar.
+- Party deck (`PartyDeck`, 19 Dec 2026): opens the Party tab. One card per upcoming party you hold a pass for, soonest
+  first, then feature cards (planner, carpools, Partner, group pass). Slides on every 3.5 s and loops; a swipe goes either
+  way. Waits while held, with TalkBack on or animations off. 6dp dots under it, the current one a 16dp Bone pill.
 - Bottom bar (`FluidTabBar`): floating capsule, Base at 92% plus 1dp Hairline12 ring, 16 side margin, 72 tall,
-  icons only (24), selected filled Bone with the waterline glow, unselected Dim. Labels become TalkBack
+  icons only (24), selected filled Red on the water drop, unselected Dim. Labels become TalkBack
   descriptions ("Party" (Vault adds its cart count, "Vault, 3 items"); position, role and selected state come from the selectable group). Badge and tonight dot kept.
 - Chips, segmented control, tabs, rows, inputs, switch, sheets, dialog, toast, pickers, skeletons keep 2a
   behaviour, with 2b radii and the outlined look where they sit on the page.
@@ -91,7 +96,10 @@ they fit, then a sign-off (Party, Partner, Shop only). Scrolling roots pad their
 
 1. Door ticket title keeps 40sp uppercase via `ticketTitle`; sign-off uses `displaySignOff`.
 2. Bottom bar uses five new filled icons for the selected state, drawn in the `RvIcons` path style; unselected is
-   Dim stroke. The waterline glow flashes red briefly on switch only.
+   Dim stroke. The selected icon is Red from the tap and stays Red (19 Dec 2026), and
+   each icon plays its own short movement when tapped. The movement starts once the new section is built, so it
+   runs in one go.
+   The bar slides away on any opened screen (party, product, Pay, settings) and returns on the tab's first screen.
 3. New stroke icons as needed: Settings, Cart (bag), Heart (the Save path). No Bell. Partner's profile button
    reuses the Profile tab icon.
 4. `RvRootTopBar` loses `onTitleClick` and `tokenBalance`; callers use `contextLine` and a trailing `RvOutlinedPill`.

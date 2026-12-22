@@ -36,8 +36,8 @@ private const val BLACK = 0xFF000000
 /**
  * Empty Vault on a 360 × 640 phone, Passes segment: "Vault" with the token pill, the outlined
  * segmented control (Passes, Rave Tokens, Cart, Orders), the empty state that explains the crew QR
- * with a red "Find a party" (switches to the Party tab), then the Rave Tokens hero with both buttons
- * Outline (no pass yet). The list pads its end by [LocalTabBarInset], so nothing sits under the floating bar.
+ * with a red "Find a party" (switches to the Party tab).
+ * The list pads its end by [LocalTabBarInset], so nothing sits under the floating bar.
  */
 @Preview(name = "Vault empty, 360 x 640", widthDp = 360, heightDp = 640, showBackground = true, backgroundColor = BLACK)
 @Composable
@@ -45,29 +45,11 @@ private fun PreviewVaultEmpty() {
     VaultEmptyScreen()
 }
 
-/** The same screen at 200% font, tall enough to show every block: segments wrap, hero buttons stack. */
+/** The same screen at 200% font, tall enough to show every block: segments wrap. */
 @Preview(name = "Vault empty, 200% font", widthDp = 360, heightDp = 1900, fontScale = 2f, showBackground = true, backgroundColor = BLACK)
 @Composable
 private fun PreviewVaultEmptyLargeFont() {
     VaultEmptyScreen()
-}
-
-/**
- * The Rave Tokens hero in its other states: loading (skeleton, never 0), no tokens left with a pass
- * (Pay disabled, Load is red), a pass and tokens (Pay is red), couldn't load (with "Try again").
- */
-@Preview(name = "Rave Tokens hero states", widthDp = 360, heightDp = 1200, showBackground = true, backgroundColor = BLACK)
-@Composable
-private fun PreviewTokensHeroStates() {
-    Column(
-        Modifier.fillMaxSize().background(Rv.Background).padding(RvSpace.gutter),
-        verticalArrangement = Arrangement.spacedBy(RvSpace.l),
-    ) {
-        RaveTokensHero(tokensLeft = null, onPay = {}, onLoad = {})
-        RaveTokensHero(tokensLeft = 0, onPay = {}, onLoad = {})
-        RaveTokensHero(tokensLeft = 1240, onPay = {}, onLoad = {})
-        RaveTokensHero(tokensLeft = null, failed = true, onPay = {}, onLoad = {}, onRetry = {})
-    }
 }
 
 @Composable
@@ -76,7 +58,7 @@ private fun VaultEmptyScreen() {
     CompositionLocalProvider(LocalTabBarInset provides BarHeight + BarBottomGap) {
         Box(Modifier.fillMaxSize().background(Rv.Background)) {
             Column(Modifier.fillMaxSize()) {
-                // On Passes the hero shows the amount, so the header pill is hidden (as in VaultView).
+                // The header pill is hidden on Passes (as in VaultView).
                 RvRootTopBar(title = "Vault")
                 LazyColumn(
                     Modifier.fillMaxSize(),
@@ -92,7 +74,6 @@ private fun VaultEmptyScreen() {
                         RvSegmented(visibleVaultTabs(walletEnabled = true).map { it.title }, selectedIndex = 0, onSelect = {})
                     }
                     item(key = "passes-empty") { PassesEmptyState(onFindParty = {}) }
-                    item(key = "tokens-hero") { RaveTokensHero(tokensLeft = 1240, hasPass = false, onPay = {}, onLoad = {}) }
                 }
             }
             FluidTabBar(

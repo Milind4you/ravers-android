@@ -255,21 +255,23 @@ class PendingPaymentsTest {
         assertEquals(PayAction.Gateway, payActionFor(restarted.current()))
     }
 
-    @Test fun `a pending pass is not active until the mode is known as dummy`() = runBlocking {
+    @Test fun `a pending pass is never active, whatever the gateway mode`() = runBlocking {
         val kv = FakeKv()
         val store = GatewayConfigStore(ConfigGateway(WalletResult.Failure(FailureKind.Network, "IOException")), kv)
         store.refresh()
         assertFalse(PaymentMode.TEST)
         assertFalse(pendingPass().isActive)
         GatewayConfigStore(ConfigGateway(WalletResult.Approved(GatewayConfigResponse("dummy"))), kv).refresh()
-        assertTrue(pendingPass().isActive) // today's test-paid behaviour
+        assertTrue(PaymentMode.TEST)
+        assertFalse(pendingPass().isActive)
         GatewayConfigStore(ConfigGateway(WalletResult.Approved(GatewayConfigResponse("cashfree_production"))), kv).refresh()
         assertFalse(pendingPass().isActive)
         // A restart with dummy cached applies it straight away.
         GatewayConfigStore(ConfigGateway(WalletResult.Approved(GatewayConfigResponse("dummy"))), kv).refresh()
         PaymentMode.TEST = false
         GatewayConfigStore(ConfigGateway(WalletResult.Failure(FailureKind.Network, "IOException")), kv)
-        assertTrue(pendingPass().isActive)
+        assertTrue(PaymentMode.TEST)
+        assertFalse(pendingPass().isActive)
     }
 
     @Test fun `token loads are hidden only when the server turned them off`() = runBlocking {

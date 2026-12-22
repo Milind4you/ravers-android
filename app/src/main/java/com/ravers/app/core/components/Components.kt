@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -36,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -77,10 +81,15 @@ data class ContextLine(val text: String, val onClick: (() -> Unit)?, val clickLa
 /** The context line never wraps: a long city or party name ends in an ellipsis. */
 internal fun contextLineMaxLines(): Int = 1
 
+/** The wordmark's width in a tab-root top bar. */
+private val BarLogoWidth = 148.dp
+
 /**
  * Top bar for a tab root (2b). Title in Display L, Title case, shrinking to fit ([AutoFitText]) so
  * trailing buttons keep their 48 touch at 200% font scale. Optional [contextLine] under it.
- * [trailing] holds up to two [RvHeaderIconButton]s and one [RvOutlinedPill]. 16 margins, status bar
+ * [logo] shows the RAVERS.IN wordmark in place of the title; TalkBack still reads [title].
+ * [plannerSlot] keeps the far right free for the AI planner button, which floats above the tab
+ * (`PlannerHost`), so it stays put while the page scrolls. [trailing] holds up to two [RvHeaderIconButton]s and one [RvOutlinedPill]. 16 margins, status bar
  * inset included.
  */
 @Composable
@@ -88,6 +97,8 @@ fun RvRootTopBar(
     title: String,
     modifier: Modifier = Modifier,
     contextLine: ContextLine? = null,
+    logo: Boolean = false,
+    plannerSlot: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Column(
@@ -98,9 +109,25 @@ fun RvRootTopBar(
     ) {
         Row(Modifier.fillMaxWidth().heightIn(min = RvSpace.touch), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).padding(end = RvSpace.s), contentAlignment = Alignment.CenterStart) {
-                AutoFitText(title, RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
+                if (logo) {
+                    // Narrower only where the buttons leave less room.
+                    BoxWithConstraints {
+                        val width = minOf(BarLogoWidth, maxWidth)
+                        RvWordmark(
+                            Modifier
+                                .offset(x = -wordmarkInset(width))
+                                .clearAndSetSemantics { contentDescription = "RAVERS.IN, $title"; heading() },
+                            width = width,
+                        )
+                    }
+                } else {
+                    AutoFitText(title, RvType.displayL, color = Rv.Text, modifier = Modifier.semantics { heading() })
+                }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s), content = trailing)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
+                trailing()
+                if (plannerSlot) Spacer(Modifier.size(RvSpace.touch))
+            }
         }
         contextLine?.let { RvContextLine(it) }
     }
@@ -138,7 +165,7 @@ fun RvContextLine(line: ContextLine, modifier: Modifier = Modifier) {
     }
 }
 
-/** Token balance: an [RvOutlinedPill] with the "RT" mark and the balance. Tappable when [onClick] is set. */
+/** Token balance: an [RvOutlinedPill] with the balance, then the "RT" mark in a red ring. Tappable when [onClick] is set. */
 @Composable
 fun RvTokenPill(balance: Long, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     RvOutlinedPill(
@@ -146,12 +173,12 @@ fun RvTokenPill(balance: Long, modifier: Modifier = Modifier, onClick: (() -> Un
         onClick = onClick,
         modifier = modifier,
         contentDescription = "${RaveTokens.label(balance).lowercase()} left",
-        leadingContent = {
+        trailingContent = {
             // The mark is a fixed 24 badge, so its glyphs are pinned in dp (no font scaling); the
             // balance beside it scales, and TalkBack reads the balance, not the mark.
             val markSize = with(LocalDensity.current) { 10.dp.toSp() }
-            Box(Modifier.size(24.dp).clip(CircleShape).border(1.dp, Rv.Hairline14, CircleShape), contentAlignment = Alignment.Center) {
-                Text("RT", style = RvType.captionStrong.copy(fontSize = markSize, lineHeight = markSize), color = Rv.TextMuted, maxLines = 1)
+            Box(Modifier.size(24.dp).clip(CircleShape).border(1.5.dp, Rv.Red, CircleShape), contentAlignment = Alignment.Center) {
+                Text("RT", style = RvType.captionStrong.copy(fontSize = markSize, lineHeight = markSize), color = Rv.RedText, maxLines = 1)
             }
         },
     )
@@ -311,12 +338,6 @@ fun Price(
 
 // ───────────────────────── Tags & chips ─────────────────────────
 
-/** Image tag for products that unlock Partner: black 70% pill, Caption. */
-@Composable
-fun PartnerKeyTag(text: String = "Unlocks Partner", modifier: Modifier = Modifier) {
-    ImagePill(text, modifier)
-}
-
 /** Small pill over imagery (date pill, stock pill): black 65–70%, Caption 600, 24–28 tall. */
 @Composable
 fun ImagePill(text: String, modifier: Modifier = Modifier, height: Dp = 24.dp, alpha: Float = 0.7f) {
@@ -452,7 +473,6 @@ fun ProductCard(
         modifier = modifier,
         compareAt = product.compareAtPrice,
         stockLabel = stockLabel,
-        tag = if (product.isPartnerKey) "Unlocks Partner" else null,
         sharedElementKey = "product-image-${product.id}",
         isSaved = isWishlisted,
         onToggleSave = onToggleWishlist,

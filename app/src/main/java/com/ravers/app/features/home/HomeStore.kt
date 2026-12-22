@@ -38,11 +38,6 @@ class HomeViewModel {
             isPartnerKey = false, imageName = "sin1",
             description = "Closes into a slim metal tube. Opens into the full piece.",
         )
-        newDrops = listOf(
-            Product("drop-a", "RAVERS Zip Hoodie", "HOODIES", 4499, 5499, true, "hoody"),
-            Product("drop-b", "Bomber Jacket", "JACKETS", 5499, null, true, "jacket"),
-            Product("drop-c", "Signal Chain", "ACCESSORIES", 7199, null, true, "chain"),
-        )
         val sizes = listOf("S", "M", "L", "XL")
         catalog = listOf(
             Product("catalog-a", "Signal Cap", "HEADWEAR", 1999, null, true, "cap",
@@ -64,5 +59,7 @@ class HomeViewModel {
                 "Steel signal chain finished in gunmetal.",
                 specs = listOf("316L stainless steel", "Gunmetal finish", "Lobster-claw clasp")),
         )
+        // The same listings as the catalog, so a drop always has its sizes, description and one price.
+        newDrops = listOf("catalog-c", "catalog-d", "catalog-f").map { id -> catalog.first { it.id == id } }
     }
 }

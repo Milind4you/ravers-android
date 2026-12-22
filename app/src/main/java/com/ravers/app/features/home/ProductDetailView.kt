@@ -1,5 +1,6 @@
 package com.ravers.app.features.home
 
+import com.ravers.app.features.checkout.plainError
 import com.ravers.app.core.util.Fmt
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -52,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalAppNavigator
 import com.ravers.app.app.LocalNavigator
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.app.LocalWishlist
 import com.ravers.app.app.Route
@@ -98,13 +100,14 @@ private const val TOAST_MILLIS = 3500L
  * name in Display M as stored, the price once, size chips (bone when picked), the build as list rows
  * and "Runs with it", 32 between sections. The bottom bar holds the actions only, as pills: "Add
  * to cart" (bone Secondary), then "Buy now", the screen's one red action (Primary), at the end.
- * Products with sizes need one picked first; until then both are disabled with the reason under them.
+ * Products with sizes need one picked first; until then a tap on either scrolls to the sizes and shakes them.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
+fun ProductDetailView(product: Product, related: List<Product> = emptyList(), imageKey: String = "product-image-${product.id}") {
     val nav = LocalNavigator.current
     val appNav = LocalAppNavigator.current
+    val session = LocalSession.current
     val vault = LocalVault.current
     val wishlist = LocalWishlist.current
     val haptics = rememberHaptics()
@@ -153,7 +156,8 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
     }
 
     fun addToVault() {
-        if (isAdding || !ensureSize()) return
+        // Before the size: the page starts over after a sign-in.
+        if (isAdding || session.needsSignIn() || !ensureSize()) return
         isAdding = true
         scope.launch {
             try {
@@ -163,7 +167,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                 vault.add(product, selectedSize)
             } catch (e: Exception) {
                 haptics.reject()
-                errorMessage = e.message ?: "We couldn't add this to your cart. Please try again."
+                errorMessage = plainError(e, "We couldn't add this to your cart. Please try again.")
             } finally {
                 isAdding = false
             }
@@ -171,7 +175,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
     }
 
     fun orderNow() {
-        if (ensureSize()) showCheckout = true
+        if (!session.needsSignIn() && ensureSize()) showCheckout = true
     }
 
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
@@ -196,12 +200,9 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                 ) {
                     RvImage(
                         product.imageName,
-                        Modifier.fillMaxSize().rvSharedElement("product-image-${product.id}", RvRadius.shapeCard),
+                        Modifier.fillMaxSize().rvSharedElement(imageKey, RvRadius.shapeCard),
                         contentDescription = product.name,
                     )
-                    if (product.isPartnerKey) {
-                        ImagePill("Unlocks Partner", Modifier.align(Alignment.BottomStart).padding(RvSpace.m))
-                    }
                 }
 
                 Column(
@@ -223,9 +224,9 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                                     modifier = Modifier.weight(1f).semantics { heading() },
                                 )
                                 Text(
-                                    selectedSize?.let { "Size $it" } ?: "Pick one",
+                                    selectedSize?.let { "Size $it" } ?: if (sizeMissing) "Pick a size" else "Pick one",
                                     style = RvType.label,
-                                    color = if (selectedSize == null) Rv.TextDim else Rv.TextMuted,
+                                    color = if (sizeMissing) Rv.RedText else if (selectedSize == null) Rv.TextDim else Rv.TextMuted,
                                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 )
                             }
@@ -286,7 +287,6 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                                     imageName = item.imageName,
                                     modifier = Modifier.width(RelatedCardWidth),
                                     compareAt = item.compareAtPrice,
-                                    tag = if (item.isPartnerKey) "Unlocks Partner" else null,
                                     onClick = { nav.push(Route.ProductDetail(item, related.filter { it.id != item.id } + product)) },
                                 )
                             }
@@ -330,7 +330,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                         ::addToVault,
                         Modifier.weight(1f),
                         variant = RvButtonVariant.Secondary,
-                        enabled = !vault.isBusy && !needsSize,
+                        enabled = !vault.isBusy,
                         loading = isAdding,
                         loadingTitle = "Adding…",
                         contentDescription = sizeReason?.let { "Add to cart. $it" },
@@ -339,7 +339,7 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
                         "Buy now",
                         ::orderNow,
                         Modifier.weight(1f),
-                        enabled = ctaEnabled && !needsSize,
+                        enabled = ctaEnabled,
                         contentDescription = sizeReason?.let { "Buy now. $it" },
                     )
                 }
@@ -374,6 +374,9 @@ fun ProductDetailView(product: Product, related: List<Product> = emptyList()) {
     }
 }
 
+/** The discount from [was] to [price] in whole percent, rounded down so it never claims more than it is: 4000 to 3499 gives 12. */
+internal fun percentOff(price: Int, was: Int): Int = (was - price) * 100 / was
+
 /** Name in Display M as stored (no forced capitals), the price once (struck compare price and "% off" when on sale), the description. */
 @Composable
 private fun TitleBlock(product: Product) {
@@ -386,8 +389,8 @@ private fun TitleBlock(product: Product) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
             Price(product.price, compareAt = product.compareAtPrice, style = RvType.readoutM, color = Rv.Text)
-            product.compareAtPrice?.takeIf { it > product.price }?.let {
-                Chip("${(100 - product.price * 100 / it)}% off")
+            product.compareAtPrice?.takeIf { it > product.price }?.let { percentOff(product.price, it) }?.takeIf { it > 0 }?.let {
+                Chip("$it% off")
             }
         }
         product.description?.let {

@@ -1,5 +1,6 @@
 package com.ravers.app.features.checkout
 
+import com.ravers.app.core.components.RvAutofill
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -53,7 +54,8 @@ fun PhonePrompt(onSubmit: (String) -> Unit, onDismiss: () -> Unit) {
             onValueChange = { text = it },
             label = "10-digit mobile number",
             placeholder = "98765 43210",
-            helper = "Used only for this payment",
+            helper = "For payments. Saved to your profile.",
+            autofill = RvAutofill.Phone,
             error = if (invalid) "Enter a 10-digit mobile number" else null,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { phone?.let(onSubmit) }),

@@ -63,11 +63,11 @@ private val previewCatalog = listOf(
 @Composable
 private fun PreviewShopTop() {
     Column(Modifier.fillMaxSize().background(Rv.Background).verticalScroll(rememberScrollState())) {
-        RvRootTopBar(title = "Shop") {
+        RvRootTopBar(title = "Shop", logo = true) {
             RvHeaderIconButton(RvIcons.Save, "Wishlist", onClick = {}, dot = true, dotDescription = "2 saved")
             RvHeaderIconButton(RvIcons.Cart, "Cart", onClick = {}, dot = true, dotDescription = "1 item")
         }
-        DropHero(previewHero, onOpen = {}, modifier = Modifier.padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s))
+        DropHero(previewHero, onOpen = {})
         RvSectionHeader("Just dropped", Modifier.padding(horizontal = RvSpace.gutter))
         LazyRow(
             contentPadding = PaddingValues(horizontal = RvSpace.gutter),

@@ -28,6 +28,8 @@ export const SETUP_FILES = [
   "migrations/202611210011_party_capacity_cancel.sql",
   "migrations/202611220012_gateway_orders.sql",
   "migrations/202611220013_gateway_checkout.sql",
+  "migrations/202612200033_payment_recheck.sql",
+  "migrations/202612200034_bank_refunds.sql",
   "functions/_shared/testing/seed.sql",
 ];
 

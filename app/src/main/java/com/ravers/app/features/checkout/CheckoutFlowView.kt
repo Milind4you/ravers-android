@@ -1,5 +1,6 @@
 package com.ravers.app.features.checkout
 
+import com.ravers.app.core.components.RvAutofill
 import androidx.compose.ui.platform.LocalContext
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.features.wallet.confirmDeviceCredential
@@ -80,6 +81,10 @@ import java.util.UUID
 /** LocalPrefs key for the last shipping address used in a successful order. */
 private const val LAST_ADDRESS_KEY = "last_address"
 
+/** An Indian PIN code as six digits (spaces are fine), or null. The first digit is never 0. */
+internal fun normalizePincode(input: String): String? =
+    input.filterNot { it.isWhitespace() }.takeIf { Regex("[1-9][0-9]{5}").matches(it) }
+
 private enum class CheckoutStep { Address, Payment, Confirmed }
 
 @Composable
@@ -108,7 +113,9 @@ fun CheckoutFlowView(items: List<VaultItem>, fromVault: Boolean, onClose: () -> 
     var pincode by rememberSaveable { mutableStateOf(lastAddress?.pincode.orEmpty()) }
     var goToPayment by rememberSaveable { mutableStateOf(false) }
     var placedOrder by remember { mutableStateOf<Order?>(null) }
-    val address = ShippingAddress(name.trim(), phone.trim(), line.trim(), city.trim(), pincode.trim())
+    val address = ShippingAddress(
+        name.trim(), normalizePhone(phone) ?: phone.trim(), line.trim(), city.trim(), normalizePincode(pincode) ?: pincode.trim(),
+    )
 
     val step = when {
         placedOrder != null -> CheckoutStep.Confirmed
@@ -172,10 +179,10 @@ private fun AddressView(
     // Errors only appear after the raver tries to continue, never while typing the first time.
     var attempted by rememberSaveable { mutableStateOf(false) }
     val nameError = "Enter the recipient's name".takeIf { name.isBlank() }
-    val phoneError = "Enter a 10-digit phone number".takeIf { phone.count { it.isDigit() } < 10 }
+    val phoneError = "Enter a 10-digit phone number".takeIf { normalizePhone(phone) == null }
     val lineError = "Enter a street address".takeIf { line.isBlank() }
     val cityError = "Enter a city".takeIf { city.isBlank() }
-    val pinError = "Enter a valid pincode".takeIf { pincode.count { it.isDigit() } < 5 }
+    val pinError = "Enter a 6-digit pincode".takeIf { normalizePincode(pincode) == null }
     val isValid = listOf(nameError, phoneError, lineError, cityError, pinError).all { it == null }
 
     CheckoutScaffold(
@@ -197,15 +204,15 @@ private fun AddressView(
     ) {
         CheckoutSummaryCard(items)
         CheckoutSection("Ship to", spacing = RvSpace.l) {
-            CheckoutField("Full name", name, "Your name", error = nameError.takeIf { attempted }, onChange = onName)
+            CheckoutField("Full name", name, "Your name", error = nameError.takeIf { attempted }, autofill = RvAutofill.Name, onChange = onName)
             CheckoutField(
                 "Phone", phone, "98765 43210", keyboard = KeyboardType.Phone, error = phoneError.takeIf { attempted },
-                helper = "For the delivery partner only", onChange = onPhone,
+                helper = "For the delivery partner only", autofill = RvAutofill.Phone, onChange = onPhone,
             )
-            CheckoutField("Address", line, "Flat / house, street, area", error = lineError.takeIf { attempted }, onChange = onLine)
+            CheckoutField("Address", line, "Flat or house, street, area", error = lineError.takeIf { attempted }, autofill = RvAutofill.Address, onChange = onLine)
             Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                CheckoutField("City", city, "City", Modifier.weight(1f), error = cityError.takeIf { attempted }, onChange = onCity)
-                CheckoutField("Pincode", pincode, "560102", Modifier.weight(1f), KeyboardType.Number, error = pinError.takeIf { attempted }, onChange = onPincode)
+                CheckoutField("City", city, "City", Modifier.weight(1f), error = cityError.takeIf { attempted }, autofill = RvAutofill.City, onChange = onCity)
+                CheckoutField("Pincode", pincode, "560102", Modifier.weight(1f), KeyboardType.Number, error = pinError.takeIf { attempted }, autofill = RvAutofill.PostalCode, onChange = onPincode)
             }
         }
     }
@@ -296,7 +303,7 @@ private fun PaymentView(
                 throw e
             } catch (e: Exception) {
                 haptics.reject()
-                errorMessage = e.message ?: "We couldn't save your order. Please try again."
+                errorMessage = plainError(e, "We couldn't save your order. Please try again.")
             } finally {
                 isPlacingOrder = false
             }
@@ -330,7 +337,7 @@ private fun PaymentView(
                 gateway = null
                 haptics.reject()
                 errorTitle = "Couldn't place order"
-                errorMessage = e.message ?: "We couldn't save your order. Please try again."
+                errorMessage = plainError(e, "We couldn't save your order. Please try again.")
             } finally {
                 isPlacingOrder = false
             }
@@ -379,7 +386,7 @@ private fun PaymentView(
             } catch (e: Exception) {
                 haptics.reject()
                 errorTitle = "Couldn't place order"
-                errorMessage = e.message ?: "We couldn't save your order. Please try again."
+                errorMessage = plainError(e, "We couldn't save your order. Please try again.")
             } finally {
                 gatewayStep = GatewayStep.Idle
             }

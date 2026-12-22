@@ -306,3 +306,101 @@ Deno.test("cashfree: resumeOrder re-create that hits 'order already exists' (409
   assertEquals(r.state === "open" ? r.order.checkout : null, { type: "cashfree", payment_session_id: "sess_live", order_id: "ord-9", environment: "SANDBOX" });
   assertEquals(calls.map((c) => c.init.method), ["GET", "POST", "GET"]);
 });
+
+// ---------------------------------------------------------------------------------------------
+// Refunds
+
+const OID = "0b9d2c1e-7f3a-4c55-9d1e-2a6b7c8d9e0f"; // our order ids are uuids
+const RID = "refund0b9d2c1e7f3a4c559d1e2a6b7c8d9e0f";
+const refund = (status: unknown) => ({ body: { refund_id: RID, order_id: OID, refund_amount: 998, refund_status: status } });
+const refused = (status: number) => ({ status, body: { message: "secret", type: "invalid_request_error" } });
+
+Deno.test("cashfree: refundOrder asks for the whole amount under one fixed refund id", async () => {
+  for (const [env, host] of [["SANDBOX", "https://sandbox.cashfree.com/pg"], ["PRODUCTION", "https://api.cashfree.com/pg"]] as const) {
+    const { g, calls } = gw(env, [refund("PENDING"), refund("PENDING")]);
+    assertEquals(await g.refundOrder(OID, 998), "pending");
+    assertEquals(calls[0].url, `${host}/orders/${OID}/refunds`);
+    assertEquals(calls[0].init.method, "POST");
+    assertEquals((calls[0].init.headers as Record<string, string>)["x-client-secret"], SECRET);
+    assertEquals(JSON.parse(calls[0].init.body as string), {
+      refund_amount: 998,
+      refund_id: RID,
+      refund_note: "Extra payment returned",
+      refund_speed: "STANDARD",
+    });
+    await g.refundOrder(OID, 998);
+    assertEquals(calls[1].init.body, calls[0].init.body, "asking again is the same request, so Cashfree sees one refund");
+  }
+});
+
+Deno.test("cashfree: fetchRefund only looks the refund up", async () => {
+  const { g, calls } = gw("SANDBOX", [refund("SUCCESS")]);
+  assertEquals(await g.fetchRefund(OID), "done");
+  assertEquals(calls.map((c) => [c.init.method, c.url]), [["GET", `https://sandbox.cashfree.com/pg/orders/${OID}/refunds/${RID}`]]);
+});
+
+Deno.test("cashfree: only SUCCESS means the money is back; an answer without a status is no answer", async () => {
+  for (const [status, want] of [
+    ["SUCCESS", "done"],
+    ["PENDING", "pending"],
+    ["PENDING_APPROVAL", "pending"],
+    ["ONHOLD", "pending"],
+    ["SOMETHING_NEW", "pending"],
+    ["CANCELLED", "cancelled"],
+    ["REJECTED", "cancelled"],
+    ["FAILED", "cancelled"],
+  ] as const) {
+    assertEquals(await gw("SANDBOX", [refund(status)]).g.refundOrder(OID, 998), want, status);
+    assertEquals(await gw("SANDBOX", [refund(status)]).g.fetchRefund(OID), want, status);
+    // Cashfree's own example answers with a list of one
+    assertEquals(await gw("SANDBOX", [{ body: [refund(status).body] }]).g.refundOrder(OID, 998), want, `[${status}]`);
+  }
+  for (const body of [{}, [], null, "ok", { refund_status: null }, { refund_status: 1 }]) {
+    const e = await assertRejects(() => gw("SANDBOX", [{ body }]).g.refundOrder(OID, 998), JSON.stringify(body));
+    assert(e instanceof GatewayRequestError && !e.refused, "tried again");
+  }
+});
+
+Deno.test("cashfree: a refund made before (its answer got lost) is found, however Cashfree turns the second one down", async () => {
+  for (const status of [409, 400, 422]) {
+    const { g, calls } = gw("SANDBOX", [refused(status), refund("SUCCESS")]);
+    assertEquals(await g.refundOrder(OID, 998), "done", String(status));
+    assertEquals(calls.map((c) => c.init.method), ["POST", "GET"]);
+    assert(calls[1].url.endsWith(`/refunds/${RID}`));
+  }
+});
+
+Deno.test("cashfree: refused with no refund there is a refusal; when that cannot be seen it is no answer", async () => {
+  for (const status of [400, 401, 404, 409, 422]) {
+    const e = await assertRejects(() => gw("SANDBOX", [refused(status), refused(404)]).g.refundOrder(OID, 998));
+    assert(e instanceof GatewayRequestError && e.refused && e.status === status && !e.message.includes("secret"), String(status));
+  }
+  const e = await assertRejects(() => gw("SANDBOX", [refused(400), { status: 500 }]).g.refundOrder(OID, 998));
+  assert(e instanceof GatewayRequestError && !e.refused && e.status === 500, "the look-up got no answer");
+});
+
+Deno.test("cashfree: no answer to a refund (500, 502, 429, no network) is thrown and not looked up", async () => {
+  for (const status of [500, 502, 429]) {
+    const { g, calls } = gw("SANDBOX", [{ status }]);
+    const e = await assertRejects(() => g.refundOrder(OID, 998));
+    assert(e instanceof GatewayRequestError && !e.refused, String(status));
+    assertEquals(calls.length, 1);
+  }
+  const down = new CashfreeGateway({
+    appId: "a", secretKey: SECRET, environment: "SANDBOX", notifyUrl: NOTIFY,
+    fetch: (() => Promise.reject(new TypeError("connection reset"))) as typeof fetch,
+  });
+  assert((await assertRejects(() => down.refundOrder(OID, 998))) instanceof TypeError);
+});
+
+Deno.test("cashfree: a bad order id or amount never reaches Cashfree", async () => {
+  const { g, calls } = gw("SANDBOX");
+  for (const amount of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert((await assertRejects(() => g.refundOrder(OID, amount))) instanceof RangeError, String(amount));
+  }
+  for (const id of ["", "bad id!", "../orders", `${OID}-1234`]) { // the last one is too long for a refund id
+    assert((await assertRejects(() => g.refundOrder(id, 998))) instanceof RangeError, id);
+    assert((await assertRejects(() => g.fetchRefund(id))) instanceof RangeError, id);
+  }
+  assertEquals(calls.length, 0);
+});

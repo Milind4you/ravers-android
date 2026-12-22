@@ -65,4 +65,4 @@ fun credentialMessage(result: CredentialResult): String? = when (result) {
 /** Message for a failure while saving the order or ticket on the tokens path. */
 fun tokenSaveError(e: Exception, fallback: String): String =
     if (e is java.io.IOException || e.message == CommerceException.CONNECT_FAILED) TOKEN_PAY_OFFLINE
-    else e.message ?: fallback
+    else plainError(e, fallback)

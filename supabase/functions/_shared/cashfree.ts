@@ -6,6 +6,8 @@
 //   Webhooks     https://www.cashfree.com/docs/api-reference/payments/latest/payments/webhooks
 //   Signature    https://www.cashfree.com/docs/payments/online/webhooks/signature-verification
 //                x-webhook-signature = base64(HMAC-SHA256(x-webhook-timestamp + rawBody, secretKey))
+//   Refunds      https://www.cashfree.com/docs/api-reference/payments/latest/refunds/create-refund and get-refund
+//                (checked 20 Dec 2026)
 
 import {
   GatewayPayloadError,
@@ -15,6 +17,7 @@ import {
   type GatewayOrderStatus,
   type ParsedWebhook,
   type PaymentMethod,
+  type RefundState,
   type ResumedOrder,
   type ResumeOptions,
   timingSafeEqual,
@@ -44,6 +47,11 @@ export class GatewayRequestError extends Error {
   constructor(message: string, readonly status?: number) {
     super(message);
     this.name = "GatewayRequestError";
+  }
+
+  /** Cashfree said no (4xx). Anything else is no answer, and so is a 429 (asked too fast). */
+  get refused(): boolean {
+    return this.status !== undefined && this.status >= 400 && this.status < 500 && this.status !== 429;
   }
 }
 
@@ -88,6 +96,23 @@ async function hmacSha256Base64(secret: string, data: Uint8Array): Promise<strin
 
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
+}
+
+/** The one refund id an order can have: 3 to 40 letters and digits (our order ids are uuids, which makes 38). */
+function refundIdFor(orderId: string): string {
+  if (!ORDER_ID_RE.test(orderId)) throw new RangeError("bad order id");
+  const id = `refund${orderId.replace(/[^A-Za-z0-9]/g, "")}`;
+  if (id.length > 40) throw new RangeError("order id too long for a refund id");
+  return id;
+}
+
+/** Cashfree answers with the refund, or (its own example) with a list of one refund. */
+function refundState(answer: unknown): RefundState {
+  const s = asRecord(Array.isArray(answer) ? answer[0] : answer)?.refund_status;
+  if (typeof s !== "string") throw new GatewayRequestError("refund: no refund_status");
+  if (s === "SUCCESS") return "done";
+  if (s === "CANCELLED" || s === "REJECTED" || s === "FAILED") return "cancelled";
+  return "pending"; // PENDING, PENDING_APPROVAL, ONHOLD (goes on after a top-up of our balance) and anything new
 }
 
 export class CashfreeGateway implements GatewayAdapter {
@@ -289,5 +314,36 @@ export class CashfreeGateway implements GatewayAdapter {
         checkout: { type: "cashfree", payment_session_id: sessionId, order_id: orderId, environment: this.cfg.environment },
       },
     };
+  }
+
+  /**
+   * POST /orders/{id}/refunds for the whole amount. Cashfree refuses a refund id it already has (409) and more than
+   * was paid, so a refusal can mean that our refund was made before and its answer got lost: then that one counts.
+   */
+  async refundOrder(orderId: string, amount: number): Promise<RefundState> {
+    const refundId = refundIdFor(orderId);
+    if (!Number.isSafeInteger(amount) || amount <= 0) throw new RangeError("amount must be a positive integer");
+    try {
+      return refundState(
+        await this.call("POST", `/orders/${encodeURIComponent(orderId)}/refunds`, {
+          refund_amount: amount,
+          refund_id: refundId,
+          refund_note: "Extra payment returned",
+          refund_speed: "STANDARD",
+        }),
+      );
+    } catch (e) {
+      if (!(e instanceof GatewayRequestError && e.refused)) throw e;
+      try {
+        return await this.fetchRefund(orderId);
+      } catch (f) {
+        throw f instanceof GatewayRequestError && f.refused ? e : f; // there is no such refund: the refusal stands
+      }
+    }
+  }
+
+  async fetchRefund(orderId: string): Promise<RefundState> {
+    const refundId = refundIdFor(orderId);
+    return refundState(await this.call("GET", `/orders/${encodeURIComponent(orderId)}/refunds/${refundId}`));
   }
 }

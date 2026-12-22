@@ -24,7 +24,7 @@ private const val BLACK = 0xFF000000
 @Composable
 private fun PreviewPartnerSwitch() {
     Column(Modifier.fillMaxWidth().background(Rv.Background).statusBarsPadding()) {
-        RvRootTopBar("Partner") {
+        RvRootTopBar("Partner", logo = true) {
             CrewPill(4) {}
             RvHeaderIconButton(RvIcons.Profile, "Your profile", onClick = {})
         }

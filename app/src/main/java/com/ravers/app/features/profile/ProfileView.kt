@@ -102,6 +102,9 @@ import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.features.organizer.organizerMenuVisible
+import androidx.compose.runtime.collectAsState
+import com.ravers.app.features.party.PartyRepository
+import com.ravers.app.features.party.heldPassEvent
 import com.ravers.app.features.party.scheduledDate
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wallet.walletVisible
@@ -468,7 +471,10 @@ internal fun ContactPrompt(missing: String, modifier: Modifier = Modifier, onCli
 
 @Composable
 private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) {
-    val date = ticket.event.scheduledDate
+    val feed by PartyRepository.allEvents.collectAsState()
+    // The party as it is now, not the copy saved when the pass was booked.
+    val event = heldPassEvent(ticket, feed)
+    val date = event.date
     // Outlined 2b card: Base fill, Hairline 12 ring, radius 24.
     val shape = RvRadius.shapeCard
     Row(
@@ -490,7 +496,7 @@ private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) 
             Text(Fmt.pattern(date, "MMM"), style = RvType.caption, color = Rv.TextMuted)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(Fmt.displayName(ticket.event.name), style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Fmt.displayName(event.name), style = RvType.bodyStrong, color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 "${Fmt.partyDate(date)} · ${ticket.tier.name}" + if (ticket.quantity > 1) " · admits ${ticket.quantity}" else "",
                 style = RvType.label,
@@ -498,7 +504,7 @@ private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) 
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(ticket.event.venue, style = RvType.caption, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(event.venue, style = RvType.caption, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(Modifier.size(RvSpace.touch), contentAlignment = Alignment.Center) {
             Icon(RvIcons.Qr, null, tint = Rv.Text, modifier = Modifier.size(24.dp))
@@ -510,7 +516,9 @@ private fun UpcomingRow(ticket: Ticket, modifier: Modifier, onOpen: () -> Unit) 
 private fun TicketQRSheet(ticket: Ticket) {
     // Full brightness and screen kept on while the entry QR is up.
     ScanBoost()
-    val code = ticket.code ?: ticket.id
+    val code = ticket.qr ?: return
+    val feed by PartyRepository.allEvents.collectAsState()
+    val event = heldPassEvent(ticket, feed)
     Column(
         Modifier.fillMaxWidth().padding(bottom = RvSpace.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -518,20 +526,20 @@ private fun TicketQRSheet(ticket: Ticket) {
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
             Text(
-                ticket.event.name,
+                event.name,
                 style = RvType.displayM,
                 color = Rv.Text,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
-            Text(Fmt.partyDate(ticket.event.scheduledDate), style = RvType.label, color = Rv.TextMuted)
+            Text(Fmt.partyDate(event.date), style = RvType.label, color = Rv.TextMuted)
             Text(
                 ticket.tier.name + if (ticket.quantity > 1) " · admits ${ticket.quantity}" else "",
                 style = RvType.labelStrong,
                 color = Rv.Text,
             )
         }
-        QrImage(code, size = 220.dp, contentDescription = "Entry QR code for ${ticket.event.name}")
+        QrImage(code, size = 220.dp, contentDescription = "Entry QR code for ${event.name}")
         Text(code, style = RvType.code, color = Rv.Text, textAlign = TextAlign.Center)
         Text("Show this at the door to be scanned.", style = RvType.label, color = Rv.TextMuted)
         Box(Modifier.navigationBarsPadding())
@@ -539,8 +547,8 @@ private fun TicketQRSheet(ticket: Ticket) {
 }
 
 /**
- * "Host a rave" feature row (Make the night). Tagged Live while the rave shows in Party; static until
- * the profile loads.
+ * "Host a rave" feature row (Make the night). Tagged Saved while the rave shows in the host's own Party tab;
+ * static until the profile loads.
  */
 @Composable
 internal fun HostRaveRow(isHosting: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
@@ -549,12 +557,12 @@ internal fun HostRaveRow(isHosting: Boolean, enabled: Boolean, modifier: Modifie
         title = "Host a rave",
         body = when {
             !enabled -> "Available once your profile has loaded"
-            isHosting -> "Showing in Party. Edit or unpublish your rave."
-            else -> "Throw your own night. Publish it and ravers find it in the Party tab."
+            isHosting -> "Only you can see it for now. Edit or remove your rave."
+            else -> "Plan your own night. Only you can see it for now."
         },
         onClick = if (enabled) onClick else null,
         modifier = modifier.loadingDim(enabled),
-        tag = if (enabled && isHosting) "Live" else null,
+        tag = if (enabled && isHosting) "Saved" else null,
     )
 }
 

@@ -28,7 +28,42 @@ data class ChatLine(
     val sender: String,
     val sentAt: Instant,
     val state: SendState? = null,
+    /** Group chats only: how the message is travelling. */
+    val delivery: Delivery? = null,
+    /** Group chats only: a photo, voice note, sticker or pin. [text] is then its caption. */
+    val item: ChatItem? = null,
+    /** A photo or voice note on its way over Bluetooth. */
+    val transfer: Transfer? = null,
 )
+
+/** What a group message carries besides text. */
+sealed interface ChatItem {
+    data object Photo : ChatItem
+    data class Voice(val durationMs: Int) : ChatItem
+    data class Sticker(val id: String) : ChatItem
+    data class Location(val lat: Double, val lng: Double) : ChatItem
+}
+
+/** How far a photo or voice note has come. Same words as the iPhone app (SquadTransfer). */
+data class Transfer(val percent: Int, val stalled: Boolean) {
+    fun label(mine: Boolean): String = when {
+        mine -> if (stalled) "Sent $percent% · waiting for signal" else "Sending $percent%"
+        stalled -> "Stopped at $percent% · tap to retry"
+        else -> "Receiving $percent%"
+    }
+}
+
+/** How a group message got here (theirs) or how far it got (mine). Same words as the iPhone app. */
+enum class Delivery {
+    Server, Nearby, Waiting;
+
+    fun label(mine: Boolean): String? = when {
+        !mine -> if (this == Nearby) "via nearby" else null
+        this == Server -> "Sent"
+        this == Nearby -> "Sent nearby"
+        else -> "Waiting for signal"
+    }
+}
 
 /** Confirmed messages followed by the outgoing ones the server doesn't know about yet. */
 internal fun mergeLines(confirmed: List<ChatLine>, outbox: List<OutgoingMessage>, me: String = "You"): List<ChatLine> {

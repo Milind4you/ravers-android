@@ -8,6 +8,8 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.graphics.Color
+import com.ravers.app.features.checkout.PASS_GST_NOTE
+import com.ravers.app.features.checkout.withPassGst
 import com.ravers.app.core.components.rvStampIn
 import com.ravers.app.core.components.RvEyebrow
 import kotlinx.datetime.Instant
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalBookmarks
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalShowVaultPasses
+import com.ravers.app.app.LocalSession
 import com.ravers.app.app.LocalVault
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
@@ -137,6 +140,7 @@ private const val TAB_GROUP = "Community"
 @Composable
 fun EventDetailView(event: Event) {
     val nav = LocalNavigator.current
+    val session = LocalSession.current
     val vault = LocalVault.current
     val bookmarks = LocalBookmarks.current
     val showVaultPasses = LocalShowVaultPasses.current
@@ -169,7 +173,8 @@ fun EventDetailView(event: Event) {
     val chip = feedState.chipFor(event)
     val salesClosed = remember(event) { event.date <= Clock.System.now() }
     val saved = bookmarks.isSaved(event.id)
-    val venuePlan = remember(event.id) { planFor(event) }
+    // Read again when the feed changes: the plan arrives with the party's row.
+    val venuePlan = remember(event.id, feedState) { planFor(event) }
     val heldZoneId = ticket?.let { t -> venuePlan?.zoneFor(t.tier)?.id }
     var selectedZoneId by rememberSaveable { mutableStateOf<String?>(null) }
     // The Night tab's venue thumbnail draws its outlines in once per visit to this page.
@@ -200,6 +205,7 @@ fun EventDetailView(event: Event) {
     // share one pick, so choosing in one place shows in the others.
     val canBuy = !hosted && !salesClosed && chip == null && availableTiers.isNotEmpty()
     fun buy(pass: Pass) {
+        if (session.needsSignIn()) return
         pickedTierId = pass.id
         bookingTierId = pass.id
         showBooking = true
@@ -407,7 +413,7 @@ fun EventDetailView(event: Event) {
                         picked = pickedTier,
                         busy = vault.isBusy,
                         onPick = { haptics.tick(); pickedTierId = it },
-                        onGet = { tier -> bookingTierId = tier.id; showBooking = true },
+                        onGet = ::buy,
                     )
                 }
                 when {
@@ -616,7 +622,8 @@ private fun VenueFacts(event: Event, modifier: Modifier = Modifier) {
         HorizontalDivider(thickness = 1.dp, color = Rv.Hairline12)
         FactRow(RvIcons.Date, Fmt.longDay(event.date), Fmt.relativeDay(event.date), subColor = Rv.Lime)
         if (start != null) FactRow(RvIcons.Time, if (end != null) "$start to $end" else start, "Doors")
-        FactRow(RvIcons.Venue, event.venue, event.city.takeIf { it.isNotBlank() })
+        PartyPlace(event, Modifier.padding(vertical = RvSpace.m))
+        HorizontalDivider(thickness = 1.dp, color = Rv.Hairline12)
     }
 }
 
@@ -649,7 +656,6 @@ private fun entries(n: Int) = if (n == 1) "1 entry" else "$n entries"
  */
 @Composable
 private fun HeldPassCard(ticket: Ticket, date: Instant, onShowQr: () -> Unit, onOpenVault: () -> Unit) {
-    val pending = ticket.paymentStatus == "pending" && !ticket.isTestPaid
     RvCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(
@@ -683,10 +689,6 @@ private fun HeldPassCard(ticket: Ticket, date: Instant, onShowQr: () -> Unit, on
         } else {
             TextAction("View in Vault", onOpenVault)
         }
-        if (pending) {
-            Spacer(Modifier.height(RvSpace.m))
-            RvInlineError("Payment pending. Not valid for entry yet.", warning = true)
-        }
     }
 }
 
@@ -713,7 +715,7 @@ private fun PassStamp(top: String, bottom: String) {
 
 @Composable
 private fun PassQrSheet(event: Event, ticket: Ticket, onDismiss: () -> Unit) {
-    val content = ticket.code ?: ticket.id
+    val content = ticket.qr ?: return
     RvBottomSheet(onDismiss) {
         // Full brightness and screen on while the QR is up, so the door scanner reads it first time.
         ScanBoost()
@@ -873,8 +875,16 @@ private fun PassPicker(
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         // The sheet's one heading: the group pass promise. The tiles below are the choice. Left out at large
         // font sizes (over 130%) so the sheet keeps room for the tiles and the button.
-        if (LocalDensity.current.fontScale <= 1.3f) GroupPassHeader()
-        Row(
+        // The line under it carries the GST note, and how many are left when one pass is on sale.
+        val single = tiers.singleOrNull()?.takeIf { it.id == picked?.id }
+        val note = listOfNotNull(
+            single?.remaining?.let { "$it left" },
+            PASS_GST_NOTE.takeIf { tiers.any { it.price > 0 } },
+        ).joinToString(" · ")
+        val showHeader = LocalDensity.current.fontScale <= 1.3f
+        if (showHeader) GroupPassHeader(note.ifEmpty { "Your crew walks in on one pass" })
+        // One pass on sale needs no choice: the button names it and its price.
+        if (single == null) Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
         ) {
@@ -883,7 +893,7 @@ private fun PassPicker(
                 val remaining = tier.remaining
                 RvTierTile(
                     name = tier.name,
-                    price = Fmt.rupees(tier.price),
+                    price = Fmt.rupees(withPassGst(tier.price)),
                     selected = isOpen && picked?.id == tier.id,
                     onClick = { onPick(tier.id) },
                     availability = when {
@@ -895,8 +905,9 @@ private fun PassPicker(
                 )
             }
         }
+        if (!showHeader && note.isNotEmpty()) Text(note, style = RvType.caption, color = Rv.TextMuted)
         RvButton(
-            if (picked != null) "Get ${picked.name} · ${Fmt.rupees(picked.price)}" else "Get a pass",
+            if (picked != null) "Get ${picked.name} · ${Fmt.rupees(withPassGst(picked.price))}" else "Get a pass",
             { picked?.let(onGet) },
             enabled = picked != null && !busy,
             disabledReason = when {
@@ -915,7 +926,6 @@ private fun EventChatEntry(ticket: Ticket?, modifier: Modifier = Modifier, onRid
     val enabled = ticket?.grantsEventChat == true
     val message = when {
         enabled -> "Talk to the other pass holders heading to this one."
-        ticket?.paymentStatus == "pending" -> "Your access opens once payment is confirmed."
         ticket != null -> "The chat is open to confirmed pass holders only."
         else -> "Book a pass to join this party's chat. Access opens once payment is confirmed."
     }
@@ -972,7 +982,7 @@ private fun HostedNotice() {
         Icon(RvIcons.Info, null, tint = Rv.TextMuted, modifier = Modifier.size(20.dp))
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
             Text("Hosted by you", style = RvType.bodyStrong, color = Rv.Text)
-            Text("Ticketing coming soon. Passes can't be booked for hosted raves yet.", style = RvType.label, color = Rv.TextMuted)
+            Text("Only you can see this. Other ravers can't find it or book it yet.", style = RvType.label, color = Rv.TextMuted)
         }
     }
 }

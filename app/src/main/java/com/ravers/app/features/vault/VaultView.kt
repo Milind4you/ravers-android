@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -38,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -84,19 +86,12 @@ import com.ravers.app.core.components.Price
 import com.ravers.app.core.components.RvAlert
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RaveTokenSymbol
-import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
-import com.ravers.app.core.components.RvEyebrow
-import com.ravers.app.core.components.SkeletonLine
-import com.ravers.app.core.components.rememberCountUp
 import com.ravers.app.core.components.rvEntrance
-import com.ravers.app.features.checkout.tokenLoadsShown
-import com.ravers.app.features.wallet.rememberReadiness
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvConfirmDialog
-import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvDoorTicket
 import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvErrorState
@@ -112,6 +107,7 @@ import com.ravers.app.core.components.RvTopBar
 import com.ravers.app.core.components.ScanBoost
 import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.components.TextAction
+import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.Order
 import com.ravers.app.core.model.place
 import com.ravers.app.core.model.Ticket
@@ -122,7 +118,9 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.checkout.CheckoutFlowView
+import com.ravers.app.features.party.PartyPlace
 import com.ravers.app.features.party.PartyRepository
+import com.ravers.app.features.party.cancelledPartyNote
 import com.ravers.app.features.party.heldPassEvent
 import com.ravers.app.features.wallet.RaveTokenBalancePill
 import com.ravers.app.features.wallet.pillTokens
@@ -240,7 +238,7 @@ fun VaultView(
 
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
         // Header badge: the user's Rave Tokens (wallet flag only); tapping it opens the Rave Tokens segment.
-        // Hidden on Passes, where the Rave Tokens hero already shows the amount (said once per screen).
+        // Hidden on Passes, which shows passes only.
         val badge: @Composable () -> Unit = {
             if (walletEnabled && shownTab != VaultTab.Passes) {
                 val tokens = pillTokens(LocalSession.current.wallet.snapshot)
@@ -250,8 +248,8 @@ fun VaultView(
         if (pushed) {
             RvTopBar(onBack = { nav.pop() }, title = "Vault") { badge() }
         } else {
-            // Tab root (2b): "Vault" in Display L, no context line; the token pill is the only trailing control.
-            RvRootTopBar(title = "Vault") { badge() }
+            // Tab root (2b): "Vault" in Display L, no context line; the token pill, then the planner button.
+            RvRootTopBar(title = "Vault", plannerSlot = true) { badge() }
         }
         val pullState = rememberPullToRefreshState()
         PullToRefreshBox(
@@ -327,28 +325,15 @@ fun VaultView(
                             showingSaved = vault.isShowingSavedTickets && vault.hasLoaded && !vault.isLoading,
                             onRetry = ::reload,
                             onShowQr = { qrTicketID = it.id },
-                            onOpenChat = { nav.push(Route.EventChat(it.event)) },
+                            onOpenChat = { nav.push(Route.EventChat(heldPassEvent(it, PartyRepository.allEvents.value))) },
                             onPayKicks = { nav.push(Route.WalletPay) },
                             onLoadKicks = { showLoadKicks = true },
                             onFindParty = { appNav.selectTab(AppTab.Party) },
-                            // The Rave Tokens hero below already pitches tokens, so the empty state doesn't.
+                            // Passes only here; tokens have their own segment.
                             mentionTokens = false,
                             playEntrance = playEntrance,
                             firstEntranceIndex = 1,
                         )
-                        // Passes lead; the Rave Tokens hero comes after them (wallet on only).
-                        if (walletEnabled) {
-                            val hasPass = vault.tickets.isNotEmpty()
-                            item(key = "tokens-hero", contentType = "tokens-hero") {
-                                RaveTokensHeroCard(
-                                    hasPass = hasPass,
-                                    onPay = { nav.push(Route.WalletPay) },
-                                    onLoad = { showLoadKicks = true },
-                                    playEntrance = playEntrance,
-                                    modifier = Modifier.rvEntrance(1 + vault.tickets.size.coerceAtLeast(1), play = playEntrance),
-                                )
-                            }
-                        }
                     }
                     VaultTab.Orders -> ordersSection(
                         orders = vault.orders,
@@ -398,10 +383,11 @@ fun VaultView(
         )
     }
     // Full-screen door pass: swipe between passes; closes if the open pass leaves the list.
-    val openPassID = qrTicketID?.takeIf { id -> vault.tickets.any { it.id == id } }
+    val qrPasses = vault.tickets.filter { it.qr != null }
+    val openPassID = qrTicketID?.takeIf { id -> qrPasses.any { it.id == id } }
     FullScreenCover(openPassID != null, onDismiss = { qrTicketID = null }) {
         DoorPassScreen(
-            tickets = vault.tickets,
+            tickets = qrPasses,
             initialID = openPassID ?: "",
             onPageChange = { qrTicketID = it },
             onClose = { qrTicketID = null },
@@ -695,171 +681,22 @@ private fun PassPromiseLine(icon: @Composable () -> Unit, title: String, body: S
     }
 }
 
-// ───────────────────────── Rave Tokens hero ─────────────────────────
-
-/**
- * The Rave Tokens hero at the top of Passes (wallet on only): what's left, read from the wallet store.
- * Unknown (nothing loaded yet) shows a skeleton line, never 0. Load hides while the server has token
- * loads switched off, and is disabled while the wallet is blocked.
- */
-@Composable
-private fun RaveTokensHeroCard(hasPass: Boolean, onPay: () -> Unit, onLoad: () -> Unit, playEntrance: Boolean, modifier: Modifier = Modifier) {
-    val session = LocalSession.current
-    val store = session.wallet
-    val scope = rememberCoroutineScope()
-    // Re-evaluated at the next lot expiry, so an expired lot stops counting while the screen is open.
-    val readiness = rememberReadiness()
-    val known = store.snapshot != null
-    RaveTokensHero(
-        tokensLeft = if (known) readiness.available else null,
-        failed = !known && !store.isLoading && store.loadError != null,
-        loadShown = tokenLoadsShown(session.gatewayConfig),
-        loadEnabled = !readiness.frozen,
-        countUp = playEntrance,
-        hasPass = hasPass,
-        onPay = onPay,
-        onLoad = onLoad,
-        onRetry = { if (!store.isLoading) scope.launch { store.refresh() } },
-        modifier = modifier,
-    )
-}
-
-/**
- * The hero itself, stateless (previews use it directly). Outlined card, hero padding: red-dot
- * "Rave Tokens" eyebrow, the amount left in Display XL (counts up on first show; TalkBack reads the
- * real amount) with "tokens left" beside it, one Label Muted line, then "Pay at the bar" and "Load".
- * With no tokens left, Pay is disabled ("Load tokens first") and Load is the red action. With no pass
- * yet, both buttons are Outline, so the empty state's "Find a party" is the one red button.
- */
-@Composable
-internal fun RaveTokensHero(
-    tokensLeft: Long?,
-    onPay: () -> Unit,
-    onLoad: () -> Unit,
-    modifier: Modifier = Modifier,
-    failed: Boolean = false,
-    loadShown: Boolean = true,
-    loadEnabled: Boolean = true,
-    countUp: Boolean = false,
-    hasPass: Boolean = true,
-    onRetry: (() -> Unit)? = null,
-) {
-    RvCard(modifier.fillMaxWidth(), padding = RvSpace.cardHero) {
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            RvEyebrow(RaveTokens.NAME)
-            when {
-                tokensLeft != null -> TokensLeftLine(tokensLeft, countUp)
-                failed -> Column(verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    Text(
-                        "Couldn't check your tokens right now.",
-                        style = RvType.bodyStrong,
-                        color = Rv.Text,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    if (onRetry != null) {
-                        RvButton(
-                            "Try again",
-                            onRetry,
-                            variant = RvButtonVariant.Outline,
-                            size = RvButtonSize.Small,
-                            fillWidth = false,
-                            contentDescription = "Try checking your Rave Tokens again",
-                        )
-                    }
-                }
-                // Loading: a line the height of the amount, never a 0.
-                else -> SkeletonLine(
-                    Modifier.fillMaxWidth(0.6f).semantics { contentDescription = "Loading your Rave Tokens" },
-                    height = 44.dp,
-                )
-            }
-            Text("Works at every RAVERS.IN party.", style = RvType.label, color = Rv.TextMuted)
-            val zero = tokensLeft == 0L
-            val empty = zero && loadShown && loadEnabled
-            val pay: @Composable (Modifier) -> Unit = { m ->
-                RvButton(
-                    "Pay at the bar",
-                    onPay,
-                    m,
-                    variant = if (empty || !hasPass) RvButtonVariant.Outline else RvButtonVariant.Primary,
-                    enabled = !zero,
-                    disabledReason = if (zero) "Load tokens first" else null,
-                )
-            }
-            val load: @Composable (Modifier) -> Unit = { m ->
-                RvButton(
-                    "Load",
-                    onLoad,
-                    m,
-                    variant = if (empty && hasPass) RvButtonVariant.Primary else RvButtonVariant.Outline,
-                    enabled = loadEnabled,
-                    contentDescription = "Load Rave Tokens",
-                )
-            }
-            // Side by side (Pay wider); stacked once the font is enlarged, so neither label is cut on a 360 screen.
-            if (LocalDensity.current.fontScale > 1.15f || !loadShown) {
-                Column(Modifier.padding(top = RvSpace.xs), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    pay(Modifier.fillMaxWidth())
-                    if (loadShown) load(Modifier.fillMaxWidth())
-                }
-            } else {
-                Row(Modifier.fillMaxWidth().padding(top = RvSpace.xs), horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                    pay(Modifier.weight(1.5f))
-                    load(Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-/** "1,240 tokens left": the number in Display XL (Display L at large font sizes), the words in Label Muted. */
-@Composable
-private fun TokensLeftLine(tokensLeft: Long, countUp: Boolean) {
-    // Decided once, so a later change of the entrance flag never jumps a count that is running.
-    val animate = remember { countUp }
-    val shown = if (animate) rememberCountUp(tokensLeft) else tokensLeft
-    val large = LocalDensity.current.fontScale > 1.3f
-    val numberStyle = (if (large) RvType.displayL else RvType.displayXL).copy(fontFeatureSettings = "tnum")
-    val words = "${RaveTokens.unit(tokensLeft)} left"
-    val spoken = Modifier.clearAndSetSemantics {
-        // The real amount, never the counting one.
-        contentDescription = "${RaveTokens.label(tokensLeft)} left"
-        heading()
-    }
-    if (large) {
-        // Large fonts: the words go under the number so the number keeps one line.
-        Column(spoken, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(RaveTokens.number(shown), style = numberStyle, color = Rv.Text, maxLines = 1)
-            Text(words, style = RvType.label, color = Rv.TextMuted)
-        }
-    } else {
-        Row(spoken, horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            Text(RaveTokens.number(shown), style = numberStyle, color = Rv.Text, maxLines = 1, modifier = Modifier.alignByBaseline())
-            Text(words, style = RvType.label, color = Rv.TextMuted, maxLines = 1, modifier = Modifier.alignByBaseline())
-        }
-    }
-}
-
 /** Why a pass's QR can't be used at the door yet, or null when it's valid. */
 private val Ticket.entryNote: String?
     get() = when {
         isActive -> null
-        paymentStatus == "pending" -> "Payment pending. Not valid for entry yet"
         status == "Used" -> "Checked in. This pass has been used at the door"
         else -> "$statusLabel. Not valid for entry"
     }
-
-/** The code the door scans (unchanged). */
-private val Ticket.passID: String get() = code ?: id
 
 /** The one pass id shown in mono: the booking code, else the short booking ref (never the raw UUID). */
 private val Ticket.passRef: String get() = code ?: id.takeLast(8).uppercase()
 
 /** "Sat 28 Nov" */
-private fun shortDate(ticket: Ticket) = Fmt.pattern(ticket.event.date, "EEE d MMM")
+internal fun shortDate(event: Event) = Fmt.pattern(event.date, "EEE d MMM")
 
 /** "9 PM" (or "9:30 PM"): the time half of [Fmt.partyDate], so the door pass matches the card. */
-private fun doorsTime(ticket: Ticket) = Fmt.partyDate(ticket.event.date).substringAfterLast(" · ")
+internal fun doorsTime(event: Event) = Fmt.partyDate(event.date).substringAfterLast(" · ")
 
 @Composable
 private fun PassStub(
@@ -884,15 +721,13 @@ private fun PassStub(
             title = Fmt.displayName(event.name),
             detail = "${ticket.tier.name} · admits ${ticket.quantity}",
             // The QR column only appears on passes that are valid at the door.
-            qrContent = if (ticket.isActive) ticket.passID else null,
+            qrContent = if (ticket.isActive) ticket.qr else null,
             statusLabel = listOfNotNull(chip, ticket.entryNote, if (ended) "Ended" else null).joinToString(" · ").ifEmpty { null },
-            onClick = onShowQr,
+            onClick = onShowQr.takeIf { ticket.qr != null },
             onClickLabel = "Show pass QR",
         )
         if (ticket.grantsEventChat) {
-            TextAction("Open event group", onOpenChat, trailingSymbol = "rv.chevron.right")
-        } else if (ticket.paymentStatus == "pending") {
-            Text("Event group opens after payment confirmation.", style = RvType.labelRegular, color = Rv.TextDim)
+            TextAction("Open event group", onOpenChat, Modifier.offset(x = -RvSpace.xs), trailingSymbol = "rv.chevron.right")
         }
         kicks?.let {
             PassTokensRow(it, onPay = onPayKicks, onLoad = onLoadKicks)
@@ -970,8 +805,11 @@ private fun PagerDots(count: Int, selected: Int) {
 
 @Composable
 private fun DoorPassPage(ticket: Ticket) {
-    val event = ticket.event
-    val note = ticket.entryNote
+    val qr = ticket.qr ?: return
+    val feedState by PartyRepository.state.collectAsState()
+    // Same copy as the card in the list, so both show the party's current date and venue.
+    val event = heldPassEvent(ticket, feedState.all)
+    val note = ticket.entryNote ?: cancelledPartyNote(ticket, feedState.cancelledIds)
     Column(
         Modifier
             .fillMaxSize()
@@ -981,12 +819,12 @@ private fun DoorPassPage(ticket: Ticket) {
     ) {
         RvDoorTicket(
             title = Fmt.displayName(event.name),
-            meta = "${shortDate(ticket)} · Doors ${doorsTime(ticket)} · ${event.venue}",
-            qrContent = ticket.passID,
+            meta = "${shortDate(event)} · Doors ${doorsTime(event)} · ${event.venue}",
+            qrContent = qr,
             cells = listOf(
                 DoorTicketCell("Admits", ticket.quantity.toString(), display = true),
                 DoorTicketCell("Tier", ticket.tier.name),
-                DoorTicketCell("Entry", if (note == null) "Valid" else ticket.statusLabel),
+                DoorTicketCell("Entry", if (note == null) "Valid" else if (ticket.isActive) "Cancelled" else ticket.statusLabel),
             ),
             // A pass that isn't valid yet is dimmed and says why in words below.
             modifier = Modifier.alpha(if (note == null) 1f else 0.5f),
@@ -1020,6 +858,8 @@ private fun DoorPassPage(ticket: Ticket) {
                 color = Rv.TextMuted,
             )
         }
+        HorizontalDivider(thickness = 1.dp, color = Rv.Hairline12)
+        PartyPlace(event)
     }
 }
 

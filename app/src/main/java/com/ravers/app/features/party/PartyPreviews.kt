@@ -135,7 +135,7 @@ private fun PreviewPartyPromise() {
         Modifier.fillMaxWidth().background(Rv.Background).padding(vertical = RvSpace.l),
         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
     ) {
-        GroupPassPromise(modifier = Modifier.padding(horizontal = RvSpace.gutter))
+        FeatureCard(DeckFeature.GroupPass, modifier = Modifier.padding(horizontal = RvSpace.gutter))
     }
 }
 

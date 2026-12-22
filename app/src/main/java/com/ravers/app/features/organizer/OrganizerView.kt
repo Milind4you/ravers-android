@@ -1,7 +1,9 @@
 package com.ravers.app.features.organizer
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,16 +12,23 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -32,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +62,7 @@ import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.app.Route
 import com.ravers.app.core.components.CircleIconButton
+import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RaveTokenAmount
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RvBanner
@@ -67,6 +78,7 @@ import com.ravers.app.core.components.RvMenuCard
 import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.RvSegmented
 import com.ravers.app.core.components.RvTag
+import com.ravers.app.core.components.RvToastKind
 import com.ravers.app.core.components.RvTopBar
 import com.ravers.app.core.components.SkeletonLine
 import com.ravers.app.core.components.TextAction
@@ -84,6 +96,7 @@ import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.features.profile.LabeledField
 import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
@@ -206,7 +219,10 @@ fun OrganizerView() {
                 // Back from an editor: drop the stores of editors that were closed.
                 session.partyEditors.retain(session.openPartyEditorKeys())
                 partyList.refresh()
-                if (role == WalletRole.SuperAdmin) store.refreshPasses()
+                if (role == WalletRole.SuperAdmin) {
+                    store.refreshPasses()
+                    store.refreshAlerts()
+                }
             }
         }
     }
@@ -230,7 +246,10 @@ fun OrganizerView() {
         val now = Clock.System.now()
         val board = organizerBoard(overview.parties, pages, now)
         val create = canCreateParty(role, overview)
-        if (superAdmin) item(key = "grand") { GrandTotal(overview.parties) }
+        if (superAdmin) {
+            item(key = "alerts") { PaymentAlertsCard(store.alerts, store.alertsError, onClick = { nav.push(Route.OrganizerAlerts) }) }
+            item(key = "grand") { GrandTotal(overview.parties) }
+        }
         if (create) item(key = "create") {
             RvButton("Create party", onClick = { nav.push(Route.PartyEditor(null)) }, leadingSymbol = "rv.add", variant = RvButtonVariant.Outline)
         }
@@ -285,6 +304,7 @@ fun OrganizerView() {
 @Composable
 private fun OrganizersSection(store: OrganizerStore, parties: List<PartyTotals>) {
     val session = LocalSession.current
+    val toaster = LocalToaster.current
     var email by rememberSaveable { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(false) }
@@ -297,8 +317,13 @@ private fun OrganizersSection(store: OrganizerStore, parties: List<PartyTotals>)
         message = null
         session.scope.launch {
             val problem = try { store.setPass(address, enabled) } finally { busy = false }
-            messageIsError = problem != null
-            message = problem ?: if (enabled) "${address.trim()} can now create one party." else "Took back the pass of ${address.trim()}."
+            if (problem != null && !enabled) {
+                // The answers show under "Allow one party", which can be a long way up the list from the person's row.
+                toaster?.show(problem, RvToastKind.Error)
+            } else {
+                messageIsError = problem != null
+                message = problem ?: if (enabled) "${address.trim()} can now create one party." else "Took back the pass of ${address.trim()}."
+            }
             if (problem == null && enabled) email = ""
         }
     }
@@ -411,12 +436,13 @@ internal fun Locked(onBack: () -> Unit) {
  * Top bar, pull to refresh and the shared loading / error states around an Organizer list. [content] runs only
  * once there is an overview to show.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun OrganizerScaffold(
     title: String,
     store: OrganizerStore,
     onBack: () -> Unit,
+    list: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -425,17 +451,23 @@ private fun OrganizerScaffold(
         if (refreshing) return
         scope.launch {
             refreshing = true
-            try { store.refresh() } finally { refreshing = false }
+            try {
+                store.refresh()
+                if (store.overview?.let(::overviewRole) == WalletRole.SuperAdmin) store.refreshAlerts()
+            } finally { refreshing = false }
         }
     }
     val overview = store.overview
     val error = store.error
-    Column(Modifier.fillMaxSize().background(Rv.Background)) {
+    Column(Modifier.fillMaxSize().background(Rv.Background).imePadding()) {
         RvTopBar(onBack = onBack, title = title)
         when {
             overview == null && error != null -> RvErrorState(error, onRetry = ::refresh, title = "Couldn't load your parties")
             overview == null -> OrganizerSkeleton()
             else -> {
+                // A failed poll keeps the last totals on screen, marked as stale. The mark waits until the keyboard is
+                // closed: coming in above the list, it would push the field somebody is typing in under the keyboard.
+                if (error != null && !WindowInsets.isImeVisible) StaleNotice("Couldn't refresh. Showing the last totals. $error", Modifier.align(Alignment.CenterHorizontally), onRetry = ::refresh)
                 val pullState = rememberPullToRefreshState()
                 PullToRefreshBox(
                     isRefreshing = refreshing,
@@ -463,19 +495,31 @@ private fun OrganizerScaffold(
                 ) {
                     LazyColumn(
                         Modifier.widthIn(max = 560.dp).fillMaxSize(),
+                        state = list,
                         contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxxl),
                         verticalArrangement = Arrangement.spacedBy(RvSpace.l),
                     ) {
-                        // A failed poll keeps the last totals on screen, marked as stale.
-                        if (error != null) item(key = "stale") {
-                            RvBanner("Couldn't refresh. Showing the last totals. $error", symbol = "rv.offline", actionTitle = "Try again", onAction = ::refresh)
-                        }
                         content()
                     }
                 }
             }
         }
     }
+}
+
+/**
+ * "Couldn't refresh", above a list that keeps its last contents. As the list's own first line nobody would see it:
+ * a list holds what is on screen in place, so a line added before that sits out of sight until somebody scrolls up.
+ */
+@Composable
+internal fun StaleNotice(message: String, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null) {
+    RvBanner(
+        message,
+        modifier.widthIn(max = 560.dp).padding(horizontal = RvSpace.gutter, vertical = RvSpace.s),
+        symbol = "rv.offline",
+        actionTitle = if (onRetry != null) "Try again" else null,
+        onAction = onRetry,
+    )
 }
 
 /** The editor's chip for a party status: "Draft", "Live", "Cancelled". */
@@ -591,10 +635,12 @@ internal fun BoardCard(
 }
 
 /** One party: header, TAKE PAYMENT, party total, the team ranked by takings, and super admin controls. */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
     val nav = LocalNavigator.current
     val session = LocalSession.current
+    val toaster = LocalToaster.current
     val overview = store.overview
     val party = overview?.parties?.firstOrNull { it.eid == eid }
     val manage = overview != null && canManageAdmins(overviewRole(overview))
@@ -612,15 +658,36 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
         // The session scope: the change finishes even if this screen goes away.
         session.scope.launch {
             val problem = try { store.setAdmin(eid, address, add) } finally { busy = false }
-            messageIsError = problem != null
-            message = problem ?: if (add) "Added ${address.trim()}." else "Removed ${address.trim()}."
+            if (problem != null && !add) {
+                // The answers show under "Add admin", which can be a long way down the list from the person's row.
+                toaster?.show(problem, RvToastKind.Error)
+            } else {
+                messageIsError = problem != null
+                message = problem ?: if (add) "Added ${address.trim()}." else "Removed ${address.trim()}."
+            }
             if (problem == null && add) email = ""
             onDone()
         }
     }
 
+    // The answer comes in under the button, usually past the bottom edge: scroll to it. The keyboard closing and
+    // "Couldn't refresh" coming in above the list move it again, so follow it until somebody scrolls the list.
+    val list = rememberLazyListState()
+    val answer = remember { BringIntoViewRequester() }
+    var follow by remember(message) { mutableStateOf(message != null) }
+    LaunchedEffect(message) {
+        list.interactionSource.interactions.first { it is DragInteraction.Start }
+        follow = false
+    }
+    val typing = WindowInsets.isImeVisible
+    LaunchedEffect(message, typing, store.error) {
+        if (!follow || typing) return@LaunchedEffect
+        withFrameNanos { } // everything is in its new place from the next frame on
+        answer.bringIntoView()
+    }
+
     // The party name is the Display M header below, so the bar says what the screen is, not the name again.
-    OrganizerScaffold("Party", store, onBack = onBack) {
+    OrganizerScaffold("Party", store, onBack = onBack, list = list) {
         if (party == null) {
             item(key = "missing") {
                 RvEmptyState(symbol = "party.popper", title = "Party not found", message = OrganizerMessages.forCode("NOT_FOUND"))
@@ -728,16 +795,16 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                     leadingSymbol = "rv.add",
                     disabledReason = if (email.isBlank() && !busy) "Enter their email first" else null,
                 )
-            }
-        }
-        message?.let { text ->
-            item(key = "message") {
-                Text(
-                    text,
-                    style = RvType.label,
-                    color = if (messageIsError) Rv.RedText else Rv.Success,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
+                message?.let { text ->
+                    Text(
+                        text,
+                        style = RvType.label,
+                        color = if (messageIsError) Rv.RedText else Rv.Success,
+                        // Scrolled to together with its padding, so the line doesn't end up right on the bottom edge.
+                        modifier = Modifier.bringIntoViewRequester(answer).padding(top = RvSpace.xs, bottom = RvSpace.l)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
         }
     }

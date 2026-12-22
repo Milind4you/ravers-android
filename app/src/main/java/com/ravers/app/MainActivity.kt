@@ -21,6 +21,7 @@ import com.ravers.app.app.IntroVideo
 import com.ravers.app.app.RootView
 import com.ravers.app.core.theme.RaversTheme
 import com.ravers.app.features.community.groupInviteFromLink
+import com.ravers.app.features.community.offline.EXTRA_OFFLINE_GROUP
 import com.ravers.app.features.wallet.EXTRA_OPEN_PAY
 
 /**
@@ -41,7 +42,7 @@ class MainActivity : FragmentActivity() {
         // Read before handlePayShortcut removes the extra: the Pay shortcut goes straight to Pay, no intro.
         val fromPayShortcut = launchedFromPayShortcut(intent)
         // A recreated activity (rotation, process restore) has already handled its launch intent.
-        if (savedInstanceState == null) { handlePayShortcut(intent); handleGroupLink(intent) }
+        if (savedInstanceState == null) { handlePayShortcut(intent); handleGroupLink(intent); handleOfflineMessage(intent) }
         setContent {
             RaversTheme {
                 // Recreation (rotation, process restore) never replays or restarts the intro. A Pay-shortcut
@@ -62,6 +63,7 @@ class MainActivity : FragmentActivity() {
         setIntent(intent)
         handlePayShortcut(intent)
         handleGroupLink(intent)
+        handleOfflineMessage(intent)
     }
 
     private fun launchedFromPayShortcut(intent: Intent?): Boolean =
@@ -73,6 +75,13 @@ class MainActivity : FragmentActivity() {
         val code = groupInviteFromLink(intent.dataString) ?: return
         intent.data = null
         vm.requestJoinGroup(code)
+    }
+
+    /** A tapped "new offline message" notification opens that group's chat. */
+    private fun handleOfflineMessage(intent: Intent?) {
+        val group = intent?.getStringExtra(EXTRA_OFFLINE_GROUP) ?: return
+        intent.removeExtra(EXTRA_OFFLINE_GROUP)
+        vm.requestOpenGroup(group)
     }
 
     /** A6: the "Pay · <EVENT>" app shortcut asks to open Pay; RootView does it once the wallet is ready. */

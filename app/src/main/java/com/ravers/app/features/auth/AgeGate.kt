@@ -1,5 +1,8 @@
 package com.ravers.app.features.auth
 
+import androidx.compose.runtime.remember
+import com.ravers.app.core.util.birthDateText
+import com.ravers.app.core.components.RvConfirmDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -191,6 +194,7 @@ private fun BirthDateForm(store: AgeGateStore, onSignOut: () -> Unit) {
     var day by rememberSaveable { mutableStateOf("") }
     var month by rememberSaveable { mutableStateOf("") }
     var year by rememberSaveable { mutableStateOf("") }
+    var confirming by remember { mutableStateOf<LocalDate?>(null) }
     val complete = day.isNotEmpty() && month.isNotEmpty() && year.length == 4
     StepHeader(
         "18+ only",
@@ -208,12 +212,34 @@ private fun BirthDateForm(store: AgeGateStore, onSignOut: () -> Unit) {
     }
     RvButton(
         "Continue",
-        { scope.launch { store.submit(day, month, year) } },
+        {
+            // A real date is read back first: it can't be changed once saved. Anything else shows its error.
+            val date = store.parse(day, month, year)
+            if (date != null) {
+                confirming = date
+            } else {
+                scope.launch { store.submit(day, month, year) }
+            }
+        },
         enabled = complete,
         loading = store.isSubmitting,
         loadingTitle = "Checking…",
         disabledReason = if (!complete && !store.isSubmitting) "Enter your day, month and four-digit year of birth" else null,
     )
+    confirming?.let { date ->
+        RvConfirmDialog(
+            title = "Born ${birthDateText(date)}?",
+            message = "Check the date. You can't change it after this.",
+            confirmTitle = "Yes, save it",
+            destructive = false,
+            dismissTitle = "Go back",
+            onConfirm = {
+                confirming = null
+                scope.launch { store.submit(day, month, year) }
+            },
+            onDismiss = { confirming = null },
+        )
+    }
     Text(
         "Signed in with the wrong account?",
         style = RvType.label,

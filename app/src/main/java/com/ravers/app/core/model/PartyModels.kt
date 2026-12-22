@@ -2,7 +2,6 @@ package com.ravers.app.core.model
 
 import com.ravers.app.features.party.Area
 import com.ravers.app.features.party.VenuePlan
-import com.ravers.app.features.party.WarehouseRoom
 import kotlinx.datetime.Instant
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.KSerializer
@@ -148,18 +147,13 @@ fun PartyRow.toEvent(posterUrl: (String) -> String?, remaining: Map<String, Int>
         lineup = lineup.map { LineupSlot(it.time, it.artist, it.isHeadline) },
         about = about?.takeIf { it.isNotBlank() },
         aboutTitle = aboutTitle?.takeIf { it.isNotBlank() } ?: "The room",
+        address = address?.trim()?.ifEmpty { null },
     )
 }
 
-/**
- * The party's room plan with `passZones` derived from each pass's `zone_id`. A row with no plan uses the
- * built-in warehouse room (its own pass ids stay mapped; a pass's `zone_id` wins).
- */
-fun PartyRow.venuePlan(): VenuePlan {
-    val derived = passes.mapNotNull { p -> p.zoneId?.let { p.id to it } }.toMap()
-    val own = venuePlan
-    return if (own != null) own.copy(passZones = derived) else WarehouseRoom.copy(passZones = WarehouseRoom.passZones + derived)
-}
+/** The party's saved room plan with `passZones` derived from each pass's `zone_id`, or null when it has none. */
+fun PartyRow.venuePlan(): VenuePlan? =
+    venuePlan?.copy(passZones = passes.mapNotNull { p -> p.zoneId?.let { p.id to it } }.toMap())
 
 // ───────────────────────── Editing ─────────────────────────
 

@@ -16,6 +16,7 @@ import com.ravers.app.services.SocialException
 import com.ravers.app.services.SocialService
 import com.ravers.app.services.SocialServicing
 import com.ravers.app.services.isTransientNetworkError
+import io.github.jan.supabase.exceptions.HttpRequestException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -23,8 +24,22 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
+import java.io.IOException
 import java.util.UUID
 import kotlin.time.Duration.Companion.hours
+
+/** One part of a refresh that failed: what the raver reads about it, and why it failed. */
+internal class RefreshFailure(val message: String, val error: Throwable)
+
+/**
+ * What the raver reads after a refresh, or null when every part loaded. When every part failed for
+ * want of a connection, one line says so; other problems keep a line each.
+ */
+internal fun refreshNotice(failures: List<RefreshFailure>): String? = when {
+    failures.isEmpty() -> null
+    failures.all { it.error is HttpRequestException || it.error is IOException } -> "No connection. Try again when you have signal."
+    else -> failures.joinToString(" ") { it.message }
+}
 
 /**
  * Partner discovery, matches and direct chat.
@@ -132,7 +147,7 @@ class MatchStore(
     private suspend fun reload() {
         isLoading = true
         try {
-            val failures = mutableListOf<String>()
+            val failures = mutableListOf<RefreshFailure>()
             // Restore each source independently. A failed discovery request must not
             // prevent saved matches or the original countdown from being restored.
             if (usesCloudHistory) {
@@ -163,7 +178,7 @@ class MatchStore(
                     logFailure("sample history", e)
                     sampleHistoryLoaded = false
                     candidates = candidates.filterNot { it.isDemo }
-                    failures += "Couldn't restore your saved sample connections. Retry before swiping."
+                    failures += RefreshFailure("Couldn't restore your saved sample connections. Retry before swiping.", e)
                 }
             }
             try {
@@ -173,7 +188,7 @@ class MatchStore(
                 throw e
             } catch (e: Exception) {
                 logFailure("matches", e)
-                failures += "Couldn't refresh your matches. Please retry."
+                failures += RefreshFailure("Couldn't refresh your matches. Please retry.", e)
             }
             try {
                 val people = service.candidates().filterNot { isHidden(it) }
@@ -182,10 +197,10 @@ class MatchStore(
                 throw e
             } catch (e: Exception) {
                 logFailure("candidates", e)
-                failures += "Live discovery couldn't load. Please retry."
+                failures += RefreshFailure("Live discovery couldn't load. Please retry.", e)
                 if (candidates.isEmpty()) showSamples()
             }
-            errorMessage = failures.takeIf { it.isNotEmpty() }?.joinToString(" ")
+            errorMessage = refreshNotice(failures)
         } finally {
             isLoading = false
             hasCompletedFirstLoad = true

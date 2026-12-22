@@ -639,18 +639,35 @@ Deno.test({
     await t.step("Cashfree (sandbox, mocked fetch): store order pay, confirm, webhook; top-up via webhook", async () => {
       const CF_SECRET = "itest_fake_cashfree_secret";
       const cfEnv = { GATEWAY_MODE: "cashfree_sandbox", CASHFREE_APP_ID: "itest_fake_app", CASHFREE_SECRET_KEY: CF_SECRET, SUPABASE_URL: "https://itest.example.test" };
-      // A tiny Cashfree: orders by id; payments added by `pay`.
-      const cf = new Map<string, { amount: number; status: string; session: string; payments: Record<string, unknown>[] }>();
+      // A tiny Cashfree: orders by id; payments added by `pay`; one refund per refund_id, as at the real one.
+      const cf = new Map<string, { amount: number; status: string; session: string; payments: Record<string, unknown>[]; refunds: Record<string, unknown>[] }>();
       let posts = 0;
+      let loseNextAnswer = false;
       const cfFetch = ((input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(String(input));
         const j = (status: number, body: unknown) => Promise.resolve(new Response(JSON.stringify(body), { status }));
+        const rf = url.pathname.match(/^\/pg\/orders\/([^/]+)\/refunds(?:\/([^/]+))?$/);
+        if (rf) {
+          const paid = cf.get(rf[1]);
+          if (!paid) return j(404, {});
+          if (init?.method !== "POST") {
+            const r = paid.refunds.find((x) => x.refund_id === rf[2]);
+            return r ? j(200, r) : j(404, {});
+          }
+          const b = JSON.parse(String(init.body));
+          if (paid.refunds.some((x) => x.refund_id === b.refund_id)) return j(409, {});
+          if (paid.status !== "PAID" || b.refund_amount > paid.amount) return j(400, {});
+          paid.refunds.push({ refund_id: b.refund_id, refund_amount: b.refund_amount, refund_status: "PENDING" });
+          if (!loseNextAnswer) return j(200, paid.refunds[0]);
+          loseNextAnswer = false;
+          return Promise.reject(new TypeError("connection reset"));
+        }
         const m = url.pathname.match(/^\/pg\/orders(?:\/([^/]+))?(\/payments)?$/);
         if (!m) return j(404, {});
         if (init?.method === "POST") {
           posts++;
           const b = JSON.parse(String(init.body));
-          cf.set(b.order_id, { amount: b.order_amount, status: "ACTIVE", session: `sess_${posts}`, payments: [] });
+          cf.set(b.order_id, { amount: b.order_amount, status: "ACTIVE", session: `sess_${posts}`, payments: [], refunds: [] });
           return j(200, { order_id: b.order_id, payment_session_id: `sess_${posts}`, order_status: "ACTIVE" });
         }
         const o = cf.get(decodeURIComponent(m[1] ?? ""));
@@ -754,6 +771,60 @@ Deno.test({
       assertEquals((await signedHook(usd)).status, 200);
       assertEquals(await sql("select count(*) || '/' || max(detail->>'currency') from wallet.alerts where kind = 'gateway_amount_mismatch' and detail->>'payment_id' = '900003'"), "1/USD");
       assertEquals(await balance(P), 700);
+
+      // a payment nobody told us about (no confirm, no webhook): the server's own check credits it, once
+      const CHECK_KEY = "itest-fake-check-key";
+      await sql("insert into vault.decrypted_secrets (name, decrypted_secret) values ('gateway_check_key', :'k')", { k: CHECK_KEY });
+      const check = async (key: string) =>
+        res(await webhookHandle(new Request("http://edge.local/functions/v1/gateway-webhook/check", { method: "POST", headers: { "x-check-key": key } }), cfDeps));
+      const missed = await mkOrder(1998);
+      const mgid = (await payOrder(missed)).body.gateway_order_id as string;
+      const status = () => sql("select o.payment_status || '/' || g.status from public.orders o join wallet.gateway_orders g on g.ref_id = o.id where o.id = :'r'::uuid", { r: missed });
+      pay(mgid, 900004);
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true }, "not due in its first minute");
+      await sql("update wallet.gateway_orders set next_check_at = now(), status = 'expired' where gateway_order_id = :'g'", { g: mgid });
+      assertEquals((await check("wrong")).status, 401);
+      assertEquals(await status(), "pending/expired", "a wrong key does nothing");
+      assertEquals((await check(CHECK_KEY)).body, { checked: 1, paid: 1, refunded: 0, errors: 0, ok: true });
+      assertEquals(await status(), "paid/paid");
+      await sql("update wallet.gateway_orders set next_check_at = now() where gateway_order_id = :'g'", { g: mgid });
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true }, "a paid order is not asked about again");
+      assertEquals(await sql("select count(*) from wallet.ledger_txns x join wallet.gateway_orders g on g.id = x.ref_id where g.gateway_order_id = :'g'", { g: mgid }), "1", "credited once");
+
+      // paid twice: the buyer leaves the first payment open, pays with a second one, then the first goes through too
+      const twice = await mkOrder(1998);
+      const g1 = (await payOrder(twice)).body.gateway_order_id as string;
+      await sql("update wallet.gateway_orders set expires_at = now() + interval '4 minutes' where gateway_order_id = :'g'", { g: g1 });
+      const g2 = (await payOrder(twice)).body.gateway_order_id as string;
+      assert(g2 !== g1, "a new payment");
+      pay(g2, 900005);
+      assertEquals((await wallet(P.token, "POST", `/checkout/${g2}/confirm`, undefined, cfDeps)).body, { status: "paid", outcome: "paid", replay: false, ok: true });
+      pay(g1, 900006);
+      assertEquals((await signedHook(success(g1, 1998, 900006))).body, { status: "needs_refund", replay: false, ok: true });
+      const revenue = () =>
+        sql(`select sum(e.amount) from wallet.ledger_entries e join wallet.ledger_txns x on x.id = e.txn_id
+               join wallet.gateway_orders g on g.id = x.ref_id where g.ref_id = :'r'::uuid and e.account_type = 'store_revenue'`, { r: twice });
+      const refundStatus = () => sql("select coalesce(refund_status, '(none)') from wallet.gateway_orders where gateway_order_id = :'g'", { g: g1 });
+      const later = () => sql("update wallet.gateway_orders set refund_check_at = now() where refund_check_at is not null");
+      assertEquals(await revenue(), "3996");
+
+      loseNextAnswer = true; // Cashfree makes the refund, but its answer never reaches us
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 0, errors: 1, ok: true });
+      assertEquals(await refundStatus(), "(none)", "we do not know");
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true }, "held until the next run");
+      await later();
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true });
+      assertEquals(await refundStatus(), "pending", "asked again: Cashfree still has the one refund");
+      cf.get(g1)!.refunds[0].refund_status = "SUCCESS";
+      await later();
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 1, errors: 0, ok: true });
+      await later();
+      assertEquals((await check(CHECK_KEY)).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true }, "finished");
+      assertEquals(await refundStatus(), "done");
+      assertEquals(cf.get(g1)!.refunds.map((x) => x.refund_amount), [1998], "the whole payment went back, once");
+      assertEquals(cf.get(g2)!.refunds, [], "the payment for the order stays");
+      assertEquals(await revenue(), "1998", "the books hold one payment");
+      assertEquals(await sql("select payment_status || '/' || status from public.orders where id = :'r'::uuid", { r: twice }), "paid/Placed");
 
       // GET /wallet/config
       assertEquals((await wallet(P.token, "GET", "/wallet/config", undefined, cfDeps)).body, { gateway_mode: "cashfree_sandbox", token_loads_enabled: true, ok: true });

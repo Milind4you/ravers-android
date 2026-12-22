@@ -51,7 +51,7 @@ class PartyMappingTest {
     private val voidRowJson = """{
         "id": "evt-void-frequency", "name": "VOID FREQUENCY",
         "venue": "Warehouse 7, Peenya Industrial Area", "city": "Bengaluru", "address": null,
-        "starts_at": "2026-11-28T15:30:00+00:00", "ends_at": "2026-11-28T22:30:00+00:00",
+        "starts_at": "2027-01-16T15:30:00+00:00", "ends_at": "2027-01-16T22:30:00+00:00",
         "genres": ["Techno", "Industrial"],
         "about": "Raw industrial techno inside a working warehouse. One room, one system, zero phones on the floor. Strict door, pass and ID only.",
         "about_title": null, "poster_path": "bundled:party-1",
@@ -122,6 +122,13 @@ class PartyMappingTest {
         assertEquals("", voidRow.copy(posterPath = null).toEvent({ "x" }, capacities).imageName)
     }
 
+    @Test fun theAddressReachesTheEventAndABlankOneDoesNot() {
+        fun shown(address: String?) = voidRow.copy(address = address).toEvent({ null }, capacities).address
+        assertEquals("12 Kamala Mills, Lower Parel", shown(" 12 Kamala Mills, Lower Parel "))
+        assertNull(shown("  "))
+        assertNull(shown(null))
+    }
+
     @Test fun planJsonRoundTrips() {
         val plan: VenuePlan = json.decodeFromString(planJson)
         assertEquals(3, plan.zones.size)
@@ -144,19 +151,16 @@ class PartyMappingTest {
     }
 
     @Test fun passZonesComeFromThePassesZoneId() {
-        val plan = voidRow.venuePlan()
+        val plan = voidRow.venuePlan()!!
         assertEquals(mapOf("p1" to "floor", "p2" to "floor", "pit" to "pit", "deck" to "deck"), plan.passZones)
         assertEquals("pit", plan.zoneFor(voidRow.toEvent({ null }, capacities).passes[2]).id)
         // A pass without a zone falls back to the default zone.
         val row = voidRow.copy(passes = listOf(PartyPass("x", "X", 100, 5, zoneId = null)))
-        assertEquals("floor", row.venuePlan().zoneFor(row.toEvent({ null }, emptyMap()).passes[0]).id)
+        assertEquals("floor", row.venuePlan()!!.zoneFor(row.toEvent({ null }, emptyMap()).passes[0]).id)
     }
 
-    @Test fun aRowWithoutAPlanFallsBackToTheWarehouseRoom() {
-        val row = voidRow.copy(venuePlan = null)
-        val plan = row.venuePlan()
-        assertEquals(listOf("pit", "floor", "deck"), plan.zones.map { it.id })
-        assertEquals("deck", plan.passZones["deck"])
+    @Test fun aRowWithoutAPlanHasNone() {
+        assertNull(voidRow.copy(venuePlan = null).venuePlan())
     }
 
     // ---- validation ----

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyPassRow
+import com.ravers.app.core.wallet.PaymentAlert
 import com.ravers.app.core.wallet.WalletResult
 import com.ravers.app.features.wallet.WalletMessages
 import com.ravers.app.services.OrganizerService
@@ -94,12 +95,54 @@ class OrganizerStore(private val service: OrganizerServicing) {
         }
     }
 
+    /** Payments something went wrong with (super admins only). Null until loaded; kept through a failed refresh. */
+    var alerts by mutableStateOf<List<PaymentAlert>?>(null)
+        private set
+    /** Why the last alerts refresh failed, or null. */
+    var alertsError by mutableStateOf<String?>(null)
+        private set
+    private var alertsAsked = 0
+
+    suspend fun refreshAlerts() {
+        val asked = ++alertsAsked
+        val r = service.paymentAlerts()
+        // Something newer was asked for in the meantime (after marking one): this answer is out of date.
+        if (asked != alertsAsked) return
+        when (r) {
+            is WalletResult.Approved -> if (r.value.ok) {
+                alerts = r.value.alerts
+                alertsError = null
+            } else {
+                alerts = null
+                alertsError = OrganizerMessages.forAlertCode(r.value.code ?: "BAD_REQUEST")
+            }
+            is WalletResult.Declined -> alertsError = OrganizerMessages.forAlertCode(r.code, r.message)
+            is WalletResult.Failure -> alertsError = WalletMessages.forFailure(r.kind)
+        }
+    }
+
+    /**
+     * Marks the payment of alert [id] as [sorted], or undoes that. Returns null when done, else the message to
+     * show. The list is loaded again after every answer from the server: a refusal means it changed.
+     */
+    suspend fun setAlertSorted(id: Long, sorted: Boolean): String? = when (val r = service.setPaymentAlert(id, sorted)) {
+        is WalletResult.Approved -> {
+            refreshAlerts()
+            if (r.value.ok) null else OrganizerMessages.forAlertCode(r.value.code ?: "BAD_REQUEST")
+        }
+        is WalletResult.Declined -> OrganizerMessages.forAlertCode(r.code, r.message)
+        is WalletResult.Failure -> WalletMessages.forFailure(r.kind)
+    }
+
     /** Sign-out: the next account starts empty. */
     fun signedOut() {
         overview = null
         error = null
         passes = emptyList()
         passesError = null
+        alertsAsked++
+        alerts = null
+        alertsError = null
     }
 
     companion object {
@@ -126,6 +169,14 @@ object OrganizerMessages {
     fun forSetCode(code: String, message: String? = null): String = when (code) {
         "NOT_ADMIN" -> "Only this party's admins can change its team."
         "BAD_REQUEST" -> "Check the email and try again."
+        else -> forCode(code, message)
+    }
+
+    /** `payment_alerts` / `payment_alert_set` refusals. */
+    fun forAlertCode(code: String, message: String? = null): String = when (code) {
+        "NOT_ADMIN" -> "Only RAVERS.IN super admins can see payment alerts."
+        "NOT_FOUND" -> "That payment wasn't found."
+        "REFUND_ON_ITS_WAY" -> "This money is already going back to the buyer. Don't send it again."
         else -> forCode(code, message)
     }
 

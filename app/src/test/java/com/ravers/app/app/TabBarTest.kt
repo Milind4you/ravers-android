@@ -65,7 +65,7 @@ class TabBarTest {
         AppTab.entries.forEach { assertEquals("${it.symbol}.fill", it.selectedSymbol) }
     }
 
-    @Test fun insetEstimateIsGestureInsetPlusGapPlus80Capsule() {
-        assertEquals(24.dp + 8.dp + 80.dp, tabBarInsetEstimate(24.dp))
+    @Test fun insetIsGestureInsetPlusGapPlus80Capsule() {
+        assertEquals(24.dp + 8.dp + 80.dp, tabBarInset(24.dp))
     }
 }

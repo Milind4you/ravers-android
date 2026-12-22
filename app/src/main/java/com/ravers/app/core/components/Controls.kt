@@ -90,6 +90,7 @@ fun RvSegmented(
     // The selected pill is drawn once behind the row and slides to the chosen segment (spring, no
     // bounce); under reduced motion it moves at once.
     val reduced = LocalReducedMotion.current
+    val haptics = rememberHaptics()
     val target = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)).toFloat()
     val pos = remember { Animatable(target) }
     LaunchedEffect(target, reduced) {
@@ -125,7 +126,10 @@ fun RvSegmented(
                     .fillMaxHeight()
                     .heightIn(min = RvSpace.touch)
                     .semantics { this.selected = selected }
-                    .pressable(role = Role.Tab, pressedScale = 1f, focusShape = RvRadius.shapePill) { onSelect(i) }
+                    .pressable(role = Role.Tab, pressedScale = 1f, focusShape = RvRadius.shapePill) {
+                        if (!selected) haptics.tick()
+                        onSelect(i)
+                    }
                     .padding(horizontal = RvSpace.xxs, vertical = RvSpace.xs),
                 contentAlignment = Alignment.Center,
             ) {
@@ -396,7 +400,8 @@ fun RvSwitch(
  * Text field (2a): [label] above (Label 500 Muted), field 52 tall, radius 16, Surface 1, 12% ring,
  * Body text. Focused: 2dp Bone ring. [error]: 2dp Signal-text ring + helper in Signal text.
  * [warning]: 2dp Warning ring + helper in Warning. Disabled: transparent, 7% ring, Dim text.
- * [helper]: Caption Dim below. Pick the right [keyboardOptions] per field.
+ * [helper]: Caption Dim below. Pick the right [keyboardOptions] per field, and [autofill] when the phone
+ * may already know the value.
  */
 @Composable
 fun RvTextField(
@@ -419,6 +424,7 @@ fun RvTextField(
     leadingSymbol: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
+    autofill: RvAutofill? = null,
 ) {
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -448,6 +454,7 @@ fun RvTextField(
             interactionSource = interaction,
             modifier = Modifier
                 .fillMaxWidth()
+                .rvAutofill(autofill, onValueChange)
                 .semantics {
                     label?.let { this.contentDescription = it }
                     (error ?: warning)?.let { this.error(it) }

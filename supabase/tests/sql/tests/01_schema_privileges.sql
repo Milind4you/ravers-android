@@ -72,7 +72,7 @@ begin
        and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any(p.proconfig)));
     perform tst.eq(n, 0, 'wallet_private functions are security definer with empty search_path');
     select count(*) into n from pg_proc p where p.pronamespace = 'wallet_private'::regnamespace;
-    perform tst.eq(n, 80, 'wallet_private function count (52 + 4 trigger functions, incl. 0009 extend_wallet_lots, + 9 party helpers of 0010 + 3 of 0011: party_ticket_problem, ticket_party_gate, refund_ticket + 7 of 0012: order_catalog_price, pass_catalog_price, open_gateway_order, credit_gateway_order, gateway_order_status, expire_gateway_orders, gateway_alert + 5 of 0013: gateway_ref_total, checkout_customer, fail_gateway_order, gateway_amount_alert, payment_config)');
+    perform tst.eq(n, 85, 'wallet_private function count (52 + 4 trigger functions, incl. 0009 extend_wallet_lots, + 9 party helpers of 0010 + 3 of 0011: party_ticket_problem, ticket_party_gate, refund_ticket + 7 of 0012: order_catalog_price, pass_catalog_price, open_gateway_order, credit_gateway_order, gateway_order_status, expire_gateway_orders, gateway_alert + 5 of 0013: gateway_ref_total, checkout_customer, fail_gateway_order, gateway_amount_alert, payment_config + 3 of 202612200033: run_gateway_checks, claim_gateway_checks, gateway_check_done + 2 of 202612200034: plan_bank_refund, gateway_refund_result)');
     -- get_wallet runs expire_lots first, so it (and its wrapper) must be VOLATILE.
     perform tst.eq((select provolatile from pg_proc where oid = 'wallet_private.get_wallet(uuid)'::regprocedure), 'v'::"char",
                    'get_wallet is volatile');
@@ -85,7 +85,7 @@ begin
 
     -- public wrappers.
     select count(*) into n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%';
-    perform tst.eq(n, 33, '33 wallet_svc_* wrappers (5 of 0013)');
+    perform tst.eq(n, 36, '36 wallet_svc_* wrappers (5 of 0013, 2 of 202612200033, 1 of 202612200034)');
     for r in select p.oid, p.proname, p.prosecdef, p.proconfig from pg_proc p
               where p.pronamespace = 'public'::regnamespace and p.proname like 'wallet\_svc\_%'
     loop

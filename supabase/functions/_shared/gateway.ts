@@ -82,6 +82,9 @@ export interface InvalidPayment {
 /** `ignored` covers well-formed events this integration does not act on (e.g. payment.failed). */
 export type ParsedWebhook = WebhookPayment | InvalidPayment | { event: "ignored" };
 
+/** Where a refund stands: the money is back, the gateway is still at it, or the gateway stopped it. */
+export type RefundState = "done" | "pending" | "cancelled";
+
 export interface GatewayAdapter {
   readonly name: string;
   /**
@@ -105,6 +108,13 @@ export interface GatewayAdapter {
    * not know the order, so a caller can create it again with the same order id.
    */
   fetchOrder(orderId: string): Promise<GatewayOrderStatus>;
+  /**
+   * Sends the whole amount of a paid order back to where it came from. An order has one refund, under a fixed id, so
+   * asking again never sends money twice: it answers where that one refund stands.
+   */
+  refundOrder(orderId: string, amount: number): Promise<RefundState>;
+  /** Where the refund made by refundOrder stands. */
+  fetchRefund(orderId: string): Promise<RefundState>;
 }
 
 export class GatewayPayloadError extends Error {
@@ -170,6 +180,14 @@ export class DummyGateway implements GatewayAdapter {
   /** The dummy gateway keeps no orders: completion goes through POST /wallet/topups/:id/complete. */
   fetchOrder(orderId: string): Promise<GatewayOrderStatus> {
     return Promise.reject(new GatewayOrderNotFoundError(orderId));
+  }
+
+  refundOrder(_orderId: string, _amount: number): Promise<RefundState> {
+    return Promise.reject(new Error("the dummy gateway has no refunds"));
+  }
+
+  fetchRefund(_orderId: string): Promise<RefundState> {
+    return Promise.reject(new Error("the dummy gateway has no refunds"));
   }
 
   parseWebhook(body: unknown): ParsedWebhook {

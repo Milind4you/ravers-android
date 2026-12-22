@@ -1,9 +1,8 @@
 package com.ravers.app.app
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -31,17 +30,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -67,7 +70,9 @@ import com.ravers.app.core.theme.RvMotion
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import kotlin.math.abs
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 
 /** Capsule height (icon plus label). The bar floats [RvSpace.gutter] in from the sides and [BarBottomGap] above the gesture inset. */
 internal val BarHeight = 80.dp
@@ -109,8 +114,16 @@ internal fun Modifier.tabSemantics(tab: AppTab, selected: Boolean, badge: Int, t
         contentDescription = tabContentDescription(tab, badge, tonight)
     }
 
-/** How long the one small pop takes when a tab's icon is tapped (the same for every tab). */
-private const val ICON_POP_MS = 320
+/** The little scene each icon plays when its tab is tapped (after the Waterline navbar). */
+private enum class IconFx(val millis: Int) { Spin(1000), Hop(800), Drop(950), Wave(900), Pop(500) }
+
+private fun fxFor(tab: AppTab) = when (tab) {
+    AppTab.Partner -> IconFx.Spin
+    AppTab.Party -> IconFx.Hop
+    AppTab.Home -> IconFx.Drop
+    AppTab.Vault -> IconFx.Wave
+    AppTab.Profile -> IconFx.Pop
+}
 
 private fun nowMs() = System.nanoTime() / 1_000_000
 
@@ -121,11 +134,13 @@ private fun nowMs() = System.nanoTime() / 1_000_000
  * - A drop of water marks the selected tab ([Waterline]): it stretches toward the new tab, splits into
  *   droplets on long jumps and merges back with a ripple. A touch lifts the water under the finger;
  *   sliding a finger along the bar drags the drop and picks the tab where the finger lifts.
- * - A tapped icon gives one small pop, the same for every tab. With reduced motion there is no
- *   stretch, ripple or pop: the drop jumps.
+ * - A tap turns the icon red at once. The drop and the icon's movement start when the new section is built,
+ *   so they run in one go.
+ * - Each icon plays its own short scene when tapped. With reduced motion there is no stretch,
+ *   ripple or scene: the drop jumps.
  * - Five equal items in the order of [tabs]: a 24 icon over an 11sp label (direction 3). Selected: the
- *   filled icon and a SemiBold label in Bone, on the bubble. Others: the stroke icon and label in Dim. While the drop travels, the icon under it flashes red; at
- *   rest nothing is red. Under reduced motion there is no flash.
+ *   filled icon in Red, from the tap until another tab is picked, over a SemiBold Bone label on the
+ *   bubble. Others: the stroke icon and label in Dim.
  * - Labels are visual only: each item speaks [tabSemantics], so TalkBack hears name, badge, then
  *   "Tab" and "Selected" once each.
  * - [badgeFor] shows a count (bone pill, ink digits); [dotFor] shows a small bone dot (Vault: a pass
@@ -143,14 +158,24 @@ fun FluidTabBar(
     val haptics = rememberHaptics()
     val reduced = LocalReducedMotion.current
     val density = LocalDensity.current.density
-    val selectedIndex = tabs.indexOf(selection).coerceAtLeast(0)
+    val scope = rememberCoroutineScope()
+    // The tapped tab shows as selected right away; the section itself is opened two frames later.
+    var picked by remember { mutableStateOf<AppTab?>(null) }
+    val openPicked = remember { arrayOfNulls<Job>(1) }
+    val shown = picked ?: selection
+    val shownIndex = tabs.indexOf(shown).coerceAtLeast(0)
+    // Where the drop and the raised icon are. It follows [shownIndex] once the new section has been built.
+    var settledIndex by remember { mutableIntStateOf(shownIndex) }
+    var playOnArrival by remember { mutableStateOf(false) }
     val currentTabs by rememberUpdatedState(tabs)
     val currentOnSelect by rememberUpdatedState(onSelect)
+    val currentSelection by rememberUpdatedState(selection)
 
     val water = remember { Waterline() }
     val frame = remember { mutableLongStateOf(0L) }
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
-    var fx by remember { mutableStateOf(-1 to 0) }
+    // Taps per tab, so an icon finishes its own movement even when another tab is tapped meanwhile.
+    val fx = remember { mutableStateMapOf<Int, Int>() }
     // While a finger scrubs the bar, the drop follows it before the tab is picked.
     var scrubIndex by remember { mutableStateOf(-1) }
     water.reduced = reduced
@@ -163,24 +188,38 @@ fun FluidTabBar(
         wake.trySend(Unit)
     }
     fun play(index: Int) {
-        fx = index to fx.second + 1
+        fx[index] = (fx[index] ?: 0) + 1
     }
-
-    // Red flash on switch only: while the drop travels, the icon under it is red. At rest (drop on its
-    // slot) nothing is lit, so the selected icon stays Bone. Reduced motion: the drop jumps, no flash.
-    val litIndex by remember(tabs.size, selectedIndex, reduced) {
-        derivedStateOf {
-            frame.longValue
-            val c = water.centerX
-            if (reduced || c.isNaN() || water.width <= 0f) return@derivedStateOf -1
-            val w = slotWidth()
-            val restingOn = if (scrubIndex >= 0) scrubIndex else selectedIndex
-            if (abs(c - (Waterline.EDGE + w * (restingOn + 0.5f))) < 1f) -1
-            else ((c - Waterline.EDGE) / w).toInt().coerceIn(0, tabs.size - 1)
+    fun pick(index: Int) {
+        val tab = currentTabs[index]
+        if (tab == (picked ?: currentSelection)) {
+            play(index)
+            if (picked == null) currentOnSelect(tab)
+            return
+        }
+        picked = tab
+        playOnArrival = true
+        openPicked[0]?.cancel()
+        openPicked[0] = scope.launch {
+            // Lets the red icon reach the screen before the new section keeps the main thread busy.
+            repeat(2) { withFrameNanosCompat() }
+            currentOnSelect(tab)
+            // The tab may not open (a signed-out person is asked to sign in): go back to the one that is open.
+            repeat(3) { withFrameNanosCompat() }
+            if (picked == tab && currentSelection != tab) picked = null
         }
     }
 
-    LaunchedEffect(selectedIndex, tabs.size) { if (scrubIndex < 0) aim(selectedIndex) }
+    LaunchedEffect(selection) { if (picked == selection) picked = null }
+    LaunchedEffect(shownIndex, tabs.size) {
+        if (settledIndex != shownIndex) {
+            if (!reduced) awaitSmoothFrames()
+            settledIndex = shownIndex
+            if (playOnArrival) play(shownIndex)
+        }
+        playOnArrival = false
+        if (scrubIndex < 0) aim(shownIndex)
+    }
 
     // One frame loop for the water. It sleeps whenever the water is still, so an idle bar costs nothing.
     LaunchedEffect(water) {
@@ -213,7 +252,7 @@ fun FluidTabBar(
                 .border(1.dp, Rv.Hairline12, CapsuleShape)
                 .onSizeChanged {
                     water.resize(it.width / density, it.height / density)
-                    aim(if (scrubIndex >= 0) scrubIndex else selectedIndex)
+                    aim(if (scrubIndex >= 0) scrubIndex else settledIndex)
                 }
                 // Touch: a ripple where the finger lands, the meniscus follows it, and a horizontal slide
                 // drags the drop. Taps still go to the items; a slide takes the gesture over.
@@ -248,12 +287,7 @@ fun FluidTabBar(
                         if (dragging) {
                             val i = idxAt(lastX)
                             scrubIndex = -1
-                            if (currentTabs[i] != selection) {
-                                play(i)
-                                currentOnSelect(currentTabs[i])
-                            } else {
-                                aim(i)
-                            }
+                            if (currentTabs[i] != (picked ?: currentSelection)) pick(i) else aim(i)
                         }
                         wake.trySend(Unit)
                     }
@@ -269,16 +303,16 @@ fun FluidTabBar(
             )
             Row(Modifier.fillMaxSize().padding(LensInset).selectableGroup()) {
                 tabs.forEachIndexed { index, tab ->
-                    val selected = tab == selection
+                    val selected = tab == shown
                     val badge = badgeFor(tab)
                     val dot = dotFor(tab)
                     NavItem(
                         tab = tab,
                         selected = selected,
-                        lit = index == litIndex,
+                        raised = index == settledIndex,
                         badge = badge,
                         dot = dot,
-                        fxTick = if (fx.first == index) fx.second else 0,
+                        fxTick = fx[index] ?: 0,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -286,8 +320,7 @@ fun FluidTabBar(
                             // speaks one sentence and carries the Tab role and selected state.
                             .pressable(role = Role.Tab, pressedScale = 0.92f, focusShape = CapsuleShape) {
                                 if (!selected) haptics.tick()
-                                play(index)
-                                onSelect(tab)
+                                pick(index)
                             }
                             .tabSemantics(tab, selected, badge, tonight = dot),
                     )
@@ -298,6 +331,28 @@ fun FluidTabBar(
 }
 
 private suspend fun withFrameNanosCompat(): Long = androidx.compose.runtime.withFrameNanos { it }
+
+/**
+ * Opening a section builds its whole screen, which holds the main thread for a moment. Anything moving then
+ * would stop halfway and skip ahead, so the bar waits for frames to flow again, or [MAX_WAIT_MS] at most.
+ */
+private suspend fun awaitSmoothFrames() {
+    val start = withFrameNanosCompat()
+    var last = start
+    var frames = 0
+    while (true) {
+        val now = withFrameNanosCompat()
+        val gapMs = (now - last) / 1_000_000
+        last = now
+        frames++
+        if (frames >= 4 && (gapMs < 34 || (now - start) / 1_000_000 > MAX_WAIT_MS)) return
+    }
+}
+
+private const val MAX_WAIT_MS = 450
+
+/** A late frame moves an icon by this much at most, so a movement never skips ahead. */
+private const val MAX_STEP_MS = 34f
 
 /** Keyframes as (t, value) pairs, eased with a smoothstep inside each segment. */
 private fun kf(t: Float, vararg p: Float): Float {
@@ -316,23 +371,31 @@ private fun kf(t: Float, vararg p: Float): Float {
 }
 
 @Composable
-private fun NavItem(tab: AppTab, selected: Boolean, lit: Boolean, badge: Int, dot: Boolean, fxTick: Int, modifier: Modifier) {
-    val iconTint by animateColorAsState(if (lit) Rv.Red else if (selected) Rv.Bone else Rv.Dim, RvMotion.tween(RvMotion.MICRO), label = "navIconTint")
+private fun NavItem(tab: AppTab, selected: Boolean, raised: Boolean, badge: Int, dot: Boolean, fxTick: Int, modifier: Modifier) {
+    val iconTint by animateColorAsState(if (selected) Rv.Red else Rv.Dim, if (selected) snap() else RvMotion.tween(RvMotion.MICRO), label = "navIconTint")
     val reduced = LocalReducedMotion.current
-    val scene = remember { Animatable(1f) }
+    val kind = fxFor(tab)
+    val scene = remember { mutableFloatStateOf(1f) }
     LaunchedEffect(fxTick) {
         if (fxTick > 0 && !reduced) {
-            scene.snapTo(0f)
-            scene.animateTo(1f, tween(ICON_POP_MS, easing = LinearEasing))
+            var played = 0f
+            scene.floatValue = 0f
+            var last = withFrameNanosCompat()
+            while (played < kind.millis) {
+                val now = withFrameNanosCompat()
+                played += ((now - last) / 1e6f).coerceAtMost(MAX_STEP_MS)
+                last = now
+                scene.floatValue = (played / kind.millis).coerceAtMost(1f)
+            }
         }
     }
     // The selected icon floats up a touch and grows, with a little overshoot.
     val lift by animateFloatAsState(
-        if (selected) 1f else 0f,
+        if (raised) 1f else 0f,
         if (reduced) tween(0) else spring(dampingRatio = 0.45f, stiffness = 500f),
         label = "navLift",
     )
-    val labelColor by animateColorAsState(if (selected) Rv.Bone else Rv.Dim, RvMotion.tween(RvMotion.STATE), label = "navLabel")
+    val labelColor by animateColorAsState(if (selected) Rv.Bone else Rv.Dim, if (selected) snap() else RvMotion.tween(RvMotion.STATE), label = "navLabel")
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Box(Modifier.size(width = 40.dp, height = 24.dp), contentAlignment = Alignment.Center) {
             Icon(
@@ -342,14 +405,36 @@ private fun NavItem(tab: AppTab, selected: Boolean, lit: Boolean, badge: Int, do
                 modifier = Modifier
                     .size(24.dp)
                     .graphicsLayer {
-                        val t = scene.value
-                        val dy = -1.5f * lift
+                        val t = scene.floatValue
+                        var dy = -1.5f * lift
                         var sx = 1f + 0.08f * lift
                         var sy = sx
-                        if (t < 1f) {
-                            // One small pop: a touch smaller, a little past full size, then settle.
-                            val p = kf(t, 0f, 0.88f, 0.55f, 1.1f, 1f, 1f)
-                            sx *= p; sy *= p
+                        if (t < 1f) when (kind) {
+                            IconFx.Spin -> {
+                                val e = 1f - (1f - t) * (1f - t) * (1f - t)
+                                rotationY = 360f * e
+                                cameraDistance = 8f * density
+                            }
+                            IconFx.Hop -> {
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                                dy += kf(t, 0f, 0f, 0.3f, -5f, 0.55f, 0f, 0.75f, -2f, 1f, 0f)
+                                sx *= kf(t, 0f, 1f, 0.3f, 1.04f, 0.55f, 1.12f, 0.75f, 0.98f, 1f, 1f)
+                                sy *= kf(t, 0f, 1f, 0.3f, 0.96f, 0.55f, 0.88f, 0.75f, 1.04f, 1f, 1f)
+                            }
+                            IconFx.Drop -> {
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                                dy += kf(t, 0f, 0f, 0.26f, -13f, 0.46f, 3f, 0.62f, -3f, 0.8f, 0f, 1f, 0f)
+                                sx *= kf(t, 0f, 1f, 0.26f, 0.88f, 0.46f, 1.3f, 0.62f, 0.92f, 0.8f, 1.04f, 1f, 1f)
+                                sy *= kf(t, 0f, 1f, 0.26f, 1.12f, 0.46f, 0.68f, 0.62f, 1.08f, 0.8f, 0.97f, 1f, 1f)
+                            }
+                            IconFx.Wave -> {
+                                transformOrigin = TransformOrigin(0.5f, 0.92f)
+                                rotationZ = kf(t, 0f, 0f, 0.2f, -15f, 0.4f, 12f, 0.6f, -8f, 0.8f, 4f, 1f, 0f)
+                            }
+                            IconFx.Pop -> {
+                                val s = kf(t, 0f, 0.72f, 0.6f, 1.2f, 1f, 1f)
+                                sx *= s; sy *= s
+                            }
                         }
                         translationY = dy * density
                         scaleX = sx

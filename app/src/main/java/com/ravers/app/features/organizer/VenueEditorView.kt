@@ -100,7 +100,7 @@ private fun VenueError(text: String?) {
 internal fun LazyListScope.venueStep(store: PartyEditorStore) {
     item(key = "venue-title") { RvSectionHeader("Venue", top = 0.dp, bottom = 0.dp) }
     if (store.draft.venuePlan == null) {
-        item(key = "venue-builtin") { BuiltInRoomCard(store) }
+        item(key = "venue-none") { NoMapCard(store) }
     } else {
         item(key = "venue-room") { RoomSizeCard(store) }
         item(key = "venue-plan") { PlanEditor(store) }
@@ -118,19 +118,19 @@ private fun problemLine(store: PartyEditorStore, p: PartyProblem): String {
 }
 
 @Composable
-private fun BuiltInRoomCard(store: PartyEditorStore) {
+private fun NoMapCard(store: PartyEditorStore) {
     RvCard(Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Text("Built-in warehouse room", style = RvType.bodyStrong, color = Rv.Text)
+            Text("No venue map yet", style = RvType.bodyStrong, color = Rv.Text)
             Text(
-                "This party uses the standard 40 × 39 m warehouse: stage, front pit, main floor and a raised VIP deck. " +
-                    "Start from it to change the room and its zones.",
+                "Buyers see no map until you add one. Start from a sample room, 40 × 39 m with a stage, front pit, " +
+                    "main floor and raised VIP deck, then change it to match your venue.",
                 style = RvType.label,
                 color = Rv.TextMuted,
             )
             if (!store.readOnly) {
                 RvButton(
-                    "Start from the standard warehouse room",
+                    "Start from the sample room",
                     onClick = store::startCustomPlan,
                     variant = RvButtonVariant.Outline,
                 )
@@ -190,17 +190,17 @@ private fun RoomSizeCard(store: PartyEditorStore) {
                     "The stage stays where it is. Zones outside a smaller room are pulled back in.",
                     style = RvType.caption, color = Rv.TextMuted,
                 )
-                TextAction("Use the built-in room instead", onClick = { refusal = null; confirm = true })
+                TextAction("Remove this map", onClick = { refusal = null; confirm = true })
                 VenueError(refusal)
             }
         }
     }
     if (confirm) {
         RvConfirmDialog(
-            title = "Use the built-in room?",
-            message = "This party's own room and zones are discarded.",
-            confirmTitle = "Use built-in room",
-            dismissTitle = "Keep this room",
+            title = "Remove this map?",
+            message = "This party's room and zones are deleted, and buyers see no map.",
+            confirmTitle = "Remove map",
+            dismissTitle = "Keep map",
             onConfirm = {
                 refusal = store.useBuiltInRoom()
                 confirm = false

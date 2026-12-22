@@ -162,15 +162,50 @@ data class GroupMessage(
     @SerialName("media_path") val mediaPath: String? = null,
     val sticker: String? = null,
     @SerialName("sent_at") @Serializable(with = SwiftDateSerializer::class) val sentAt: Instant? = null,
+    val lat: Double? = null,
+    val lng: Double? = null,
+    @SerialName("duration_ms") val durationMs: Int? = null,
 ) {
     /** One line for lists: the text, or what kind of item it is. */
-    val preview: String
-        get() = when (kind) {
-            "image" -> "Photo"
-            "sticker" -> "Sticker"
-            "location" -> "Location"
-            else -> body.orEmpty()
-        }
+    val preview: String get() = groupItemPreview(kind, body.orEmpty(), sticker)
+}
+
+/** One line for lists and notifications. Same words as the iPhone app (SquadMessage.preview). */
+fun groupItemPreview(kind: String, body: String, sticker: String?): String = when (kind) {
+    "image" -> if (body.isEmpty()) "Photo" else "Photo · $body"
+    "voice" -> "Voice note"
+    "sticker" -> GroupSticker.find(sticker)?.spoken ?: "Sticker"
+    "location" -> if (body.isEmpty()) "Location" else "Location · $body"
+    else -> body
+}
+
+/** The built-in stickers. Ids travel between phones and to the server, so never rename one. Same list as iOS SquadSticker. */
+data class GroupSticker(val id: String, val emoji: String, val caption: String) {
+    /** "Meet here", for lists and TalkBack. */
+    val spoken: String get() = caption.lowercase().replaceFirstChar { it.uppercase() }
+
+    companion object {
+        val all = listOf(
+            GroupSticker("drop_fire", "🔥", "DROP!"),
+            GroupSticker("meet_here", "📍", "MEET HERE"),
+            GroupSticker("hydrate", "💧", "HYDRATE"),
+            GroupSticker("bass", "🔊", "BASS"),
+            GroupSticker("hands_up", "🙌", "HANDS UP"),
+            GroupSticker("lost", "🫠", "I'M LOST"),
+            GroupSticker("dancing", "💃", "DANCING"),
+            GroupSticker("love_you", "❤️", "LOVE YOU"),
+            GroupSticker("heading_out", "🚪", "HEADING OUT"),
+            GroupSticker("at_bar", "🍹", "AT THE BAR"),
+            GroupSticker("front_left", "🎧", "FRONT LEFT"),
+            GroupSticker("need_break", "😮‍💨", "NEED A BREAK"),
+            GroupSticker("ok_hand", "👌", "ALL GOOD"),
+            GroupSticker("wait_for_me", "⏳", "WAIT FOR ME"),
+            GroupSticker("low_battery", "🪫", "LOW BATTERY"),
+            GroupSticker("cab_here", "🚕", "CAB'S HERE"),
+        )
+
+        fun find(id: String?): GroupSticker? = all.firstOrNull { it.id == id }
+    }
 }
 
 @Serializable

@@ -430,9 +430,12 @@ fun RvSheetOption(text: String, selected: Boolean, onClick: () -> Unit, modifier
 /**
  * Height of everything floating over the bottom of a tab (the glass tab bar, the LIVE pay bar and the
  * gesture inset). Tab root screens let their content scroll under it and add it to their bottom content
- * padding; pushed screens are laid out above it by [com.ravers.app.app.NavigationStack].
+ * padding. Pushed screens hide the tab bar and read 0 here; see [LocalPushedInset].
  */
 val LocalTabBarInset = compositionLocalOf { 0.dp }
+
+/** What still floats over a pushed screen: the gesture inset, plus the LIVE pay bar when it is shown. */
+val LocalPushedInset = compositionLocalOf { 0.dp }
 
 /** One per screen: `val haze = rememberRvHaze()`, then `Modifier.rvHazeSource(haze)` on the scrolling content. */
 @Composable

@@ -5,6 +5,7 @@ import com.ravers.app.core.model.Pass
 import com.ravers.app.core.model.Ticket
 import com.ravers.app.features.party.PartyBookingMessages
 import com.ravers.app.features.party.PartyFeedState
+import com.ravers.app.features.party.cancelledPartyNote
 import com.ravers.app.features.party.heldPassEvent
 import com.ravers.app.features.party.isSelectable
 import com.ravers.app.features.party.isSoldOut
@@ -49,6 +50,19 @@ class PartyStatusTest {
     @Test fun heldPassOfListedPartyUsesCurrentCopy() {
         val current = event("a", "Renamed")
         assertSame(current, heldPassEvent(ticket(event("a", "Old")), listOf(current)))
+    }
+
+    @Test fun aMovedPartyShowsItsNewDateOnTheDoorPass() {
+        val moved = event("a").copy(date = Instant.parse("2027-01-23T15:30:00Z"))
+        val shown = heldPassEvent(ticket(event("a")), listOf(moved))
+        assertEquals(com.ravers.app.core.util.Fmt.pattern(moved.date, "EEE d MMM"), com.ravers.app.features.vault.shortDate(shown))
+    }
+
+    @Test fun aPaidPassForACancelledPartySaysSo() {
+        val t = ticket(event("a"))
+        assertEquals("This party is cancelled. Not valid for entry", cancelledPartyNote(t, setOf("a")))
+        assertNull(cancelledPartyNote(t, setOf("other")))
+        assertNull("a used pass keeps its own note", cancelledPartyNote(ticket(event("a"), status = "Used"), setOf("a")))
     }
 
     @Test fun soldOutPassIsLabelledAndNotSelectable() {

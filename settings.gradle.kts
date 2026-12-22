@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Ravers"
 include(":app")
+include(":mesh")

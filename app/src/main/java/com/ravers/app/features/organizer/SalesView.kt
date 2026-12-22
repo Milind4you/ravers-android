@@ -40,7 +40,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
-import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvCard
 import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvErrorState
@@ -178,14 +177,12 @@ fun SalesView(eid: Int) {
             else -> {
                 val now = Clock.System.now()
                 val start = party?.startsAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+                if (error != null) StaleNotice("Couldn't refresh. Showing the last numbers. $error")
                 LazyColumn(
                     Modifier.widthIn(max = 560.dp).fillMaxSize(),
                     contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxxl),
                     verticalArrangement = Arrangement.spacedBy(RvSpace.l),
                 ) {
-                    if (error != null) item(key = "stale") {
-                        RvBanner("Couldn't refresh. Showing the last numbers. $error", symbol = "rv.offline")
-                    }
                     item(key = "head") {
                         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                             Text(party?.name ?: "Party", style = RvType.displayM, color = Rv.Text)

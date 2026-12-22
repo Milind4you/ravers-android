@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.ui.unit.dp
+import com.ravers.app.core.components.LocalPushedInset
 import com.ravers.app.core.components.LocalTabBarInset
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -59,8 +63,11 @@ val LocalAppNavigator = staticCompositionLocalOf<AppNavigator> { error("AppNavig
 
 val LocalNavigator = staticCompositionLocalOf<Navigator> { error("Navigator not provided") }
 
-/** A `NavigationStack` path: push routes, pop with back. Each push gets a unique entry id. */
-class Navigator {
+/**
+ * A `NavigationStack` path: push routes, pop with back. Each push gets a unique entry id. A route [allow]
+ * turns down is not pushed (signed-out people are asked to sign in instead).
+ */
+class Navigator(private val allow: (Route) -> Boolean = { true }) {
     data class Entry(val id: Long, val route: Route)
 
     val entries = mutableStateListOf<Entry>()
@@ -73,6 +80,7 @@ class Navigator {
     val stack: List<Route> get() = entries.map { it.route }
 
     fun push(route: Route) {
+        if (!allow(route)) return
         entries.add(Entry(nextID++, route))
     }
 
@@ -117,9 +125,14 @@ fun NavigationStack(navigator: Navigator = remember { Navigator() }, root: @Comp
         ) { entry ->
             CompositionLocalProvider(LocalNavAnimatedScope provides this) {
                 holder.SaveableStateProvider(entry?.id ?: ROOT_KEY) {
-                    // Roots scroll under the floating tab bar (they pad their own content); pushed
-                    // screens, with their sticky bottom actions, are laid out above it.
-                    if (entry == null) root() else Box(Modifier.fillMaxSize().padding(bottom = LocalTabBarInset.current)) { RouteContent(entry.route) }
+                    // Roots scroll under the floating tab bar (they pad their own content). Pushed screens
+                    // hide it and end above the gesture inset, which they must not add a second time.
+                    if (entry == null) root() else {
+                        val bottom = LocalPushedInset.current
+                        Box(Modifier.fillMaxSize().padding(bottom = bottom).consumeWindowInsets(PaddingValues(bottom = bottom))) {
+                            CompositionLocalProvider(LocalTabBarInset provides 0.dp) { RouteContent(entry.route) }
+                        }
+                    }
                 }
             }
         }

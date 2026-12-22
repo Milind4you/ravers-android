@@ -103,8 +103,8 @@ object PartyRepository {
         }
     }
 
-    /** The room plan for [eventId]: the party's own, else the built-in warehouse room. */
-    fun plan(eventId: String): VenuePlan = rows.firstOrNull { it.id == eventId }?.venuePlan() ?: WarehouseRoom
+    /** The room plan saved for [eventId], or null: a party nobody drew a room for has no map. */
+    fun plan(eventId: String): VenuePlan? = rows.firstOrNull { it.id == eventId }?.venuePlan()
 
     /** The current copy of an event (cancelled included), or null. */
     fun event(id: String): Event? = _all.value.firstOrNull { it.id == id }
@@ -127,5 +127,5 @@ object PartyRepository {
     }
 }
 
-/** The map for an event's detail page: none for the user's own hosted rave, else the party's plan. */
+/** The map for an event's detail page: the party's saved plan, and none for the user's own hosted rave. */
 fun planFor(event: Event): VenuePlan? = if (event.isHostedRave) null else PartyRepository.plan(event.id)

@@ -83,3 +83,10 @@ Deno.test("gateway: dummy resumeOrder lookup-only still resumes (no state to los
   const r = await g.resumeOrder("dummy_order_x", 10, { id: "u", phone: "" }, { createIfMissing: false });
   assertEquals(r.state, "open");
 });
+
+Deno.test("gateway: the dummy gateway holds no money, so it refunds nothing", async () => {
+  const g = new DummyGateway("secret");
+  for (const ask of [() => g.refundOrder("dummy_order_1", 998), () => g.fetchRefund("dummy_order_1")]) {
+    assertEquals((await assertRejects(ask)).message, "the dummy gateway has no refunds");
+  }
+});

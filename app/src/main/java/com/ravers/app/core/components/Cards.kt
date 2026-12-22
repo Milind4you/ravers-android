@@ -21,6 +21,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -65,13 +70,10 @@ private val Tnum = "tnum"
 private val MatteFallback: @Composable (Modifier) -> Unit = { Box(it.background(Rv.Surface)) }
 
 /**
- * Party card (2b): image [imageHeight] (168–196) in a radius 24 frame with a 1dp Hairline 12 ring
- * drawn over the picture and a Surface 2 fallback, date pill top-left ([dateLabel], "Sat 28 Nov ·
- * 9 PM"), save button top-right (48 touch, 36 circle black 60%, 18 Save icon; hidden when [isSaved]
- * is null). Below (12 top / 4 side): [title] in Display M, Title case as passed (two lines, then an
- * ellipsis), [venue] Label Muted, [details] Label Dim ("Techno · NULLPOINT, Kaal"); right column
- * "from" Caption Dim over [fromPrice] Body 600 tabular, or [priceLabel] ("Sold out") instead.
- * [sharedElementKey] tags the image for the detail transition ("event-image-<id>").
+ * Full-bleed poster card for the feed (radius 24, hairline ring). The photo fills the card; a dark fade
+ * at the bottom carries the Display M title, the venue (pin) and "genres · DJs" (note). The date pill
+ * with a calendar sits top left, the save heart top right, and the price as a red "₹899 →" button
+ * bottom right (or [priceLabel], e.g. "Hosted by you"). [imageHeight] is the photo above the text area.
  */
 @Composable
 fun RvPartyCard(
@@ -90,60 +92,102 @@ fun RvPartyCard(
     onClick: (() -> Unit)? = null,
 ) {
     val shape = RvRadius.shapeCard
-    Column(
+    Box(
         modifier
             .fillMaxWidth()
+            .heightIn(min = imageHeight + 124.dp)
+            .clip(shape)
+            .background(Rv.Surface)
             .then(if (onClick != null) Modifier.pressable(onClickLabel = "Open $title", pressedScale = 0.985f, focusShape = shape, onClick = onClick) else Modifier),
     ) {
+        RvImage(
+            imageName,
+            Modifier.matchParentSize().then(if (sharedElementKey != null) Modifier.rvSharedElement(sharedElementKey, shape) else Modifier),
+            fallback = MatteFallback,
+        )
+        // Fade so the text stays readable on any poster.
         Box(
-            Modifier
-                .fillMaxWidth()
-                .height(imageHeight)
-                .clip(shape)
-                .background(Rv.Surface)
-                // Drawn after the picture, so the ring sits on the image edge and holds bright posters in.
-                .border(1.dp, Rv.Hairline12, shape),
-        ) {
-            RvImage(
-                imageName,
-                Modifier.fillMaxSize().then(if (sharedElementKey != null) Modifier.rvSharedElement(sharedElementKey, shape) else Modifier),
-                fallback = MatteFallback,
-            )
-            if (dateLabel != null) ImagePill(dateLabel, Modifier.align(Alignment.TopStart).padding(RvSpace.m), height = 28.dp, alpha = 0.65f)
-            if (isSaved != null) {
-                CircleIconButton(
-                    symbol = if (isSaved) "rv.save.fill" else "rv.save",
-                    modifier = Modifier.align(Alignment.TopEnd).padding(RvSpace.xs),
-                    size = 36.dp,
-                    iconSize = 18.dp,
-                    background = Color.Black.copy(alpha = 0.6f),
-                    bordered = false,
-                    contentDescription = if (isSaved) "Remove $title from saved" else "Save $title",
-                    onClick = onToggleSave,
-                )
+            Modifier.matchParentSize().background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.45f to Color.Transparent,
+                    0.78f to Color.Black.copy(alpha = 0.72f),
+                    1f to Color.Black.copy(alpha = 0.92f),
+                ),
+            ),
+        )
+        if (dateLabel != null) {
+            Row(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .padding(RvSpace.m)
+                    .heightIn(min = 32.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .border(1.dp, Rv.Hairline14, CircleShape)
+                    .padding(horizontal = RvSpace.m, vertical = RvSpace.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Outlined.CalendarMonth, null, tint = Rv.Text, modifier = Modifier.size(16.dp))
+                Text(dateLabel, style = RvType.labelStrong, color = Rv.Text, maxLines = 1)
             }
         }
+        if (isSaved != null) {
+            CircleIconButton(
+                symbol = if (isSaved) "rv.save.fill" else "rv.save",
+                modifier = Modifier.align(Alignment.TopEnd).padding(RvSpace.xs),
+                size = 40.dp,
+                iconSize = 20.dp,
+                background = Color.Black.copy(alpha = 0.45f),
+                bordered = false,
+                contentDescription = if (isSaved) "Remove $title from saved" else "Save $title",
+                onClick = onToggleSave,
+            )
+        }
         Row(
-            Modifier.fillMaxWidth().padding(start = RvSpace.xs, end = RvSpace.xs, top = RvSpace.m),
-            verticalAlignment = Alignment.Top,
+            Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(start = RvSpace.l, end = RvSpace.l, bottom = RvSpace.l),
+            verticalAlignment = Alignment.Bottom,
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
                 // Hyphenate: at large font sizes one long word ("Thiruvananthapuram") would otherwise split anywhere.
                 Text(title, style = RvType.displayM.copy(hyphens = Hyphens.Auto), color = Rv.Text, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                Text(venue, style = RvType.label, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                details?.let { Text(it, style = RvType.label, color = Rv.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                CardMetaLine(Icons.Outlined.Place, venue)
+                details?.let { CardMetaLine(Icons.Outlined.MusicNote, it) }
             }
             if (fromPrice != null || priceLabel != null) {
-                Column(Modifier.padding(start = RvSpace.m, top = RvSpace.xs), horizontalAlignment = Alignment.End) {
+                Box(Modifier.padding(start = RvSpace.m)) {
                     if (priceLabel != null) {
-                        Text(priceLabel, style = RvType.label, color = Rv.TextMuted, maxLines = 1)
+                        Text(priceLabel, style = RvType.labelStrong, color = Rv.Text, maxLines = 1)
                     } else {
-                        Text("from", style = RvType.caption, color = Rv.TextDim)
-                        Text(Fmt.rupees(fromPrice!!), style = RvType.price, color = Rv.Text, maxLines = 1)
+                        Row(
+                            Modifier
+                                .heightIn(min = 44.dp)
+                                .clip(CircleShape)
+                                .background(Rv.Red)
+                                .padding(horizontal = RvSpace.l)
+                                .semantics(mergeDescendants = true) { contentDescription = "From ${Fmt.rupees(fromPrice!!)}" },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+                        ) {
+                            Text(Fmt.rupees(fromPrice!!), style = RvType.price, color = Color.White, maxLines = 1)
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
         }
+        // Ring drawn last, so it sits on the image edge and holds bright posters in.
+        Box(Modifier.matchParentSize().border(1.dp, Rv.Hairline12, shape))
+    }
+}
+
+/** One small icon and a line of muted text, for the party card's venue and lineup. */
+@Composable
+private fun CardMetaLine(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
+        Text(text, style = RvType.label, color = Rv.TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -280,7 +324,7 @@ fun RvDoorTicket(
  * Product tile (2b): 4:5 image in a radius 24 frame with a 1dp Hairline 12 ring drawn over the
  * picture (Surface 2 matte while it loads), the same frame as the party card. Under it [name]
  * Label 600 and [price] Label Muted (with a struck [compareAt]); [stockLabel] pill bottom-left
- * ("Only M left", 24 tall, black 70%); [tag] pill top-left ("Unlocks Partner"); save toggle
+ * ("Only M left", 24 tall, black 70%); [tag] pill top-left; save toggle
  * top-right when [isSaved] is non-null.
  */
 @Composable
@@ -318,7 +362,7 @@ fun RvProductCard(
                 fallback = MatteFallback,
             )
             // 8 in: a 24-tall pill's round end sits inside the 24 corner, and on a 156-wide tile
-            // "Unlocks Partner" still clears the save circle.
+            // a long tag still clears the save circle.
             tag?.let { ImagePill(it, Modifier.align(Alignment.TopStart).padding(RvSpace.s)) }
             stockLabel?.let { ImagePill(it, Modifier.align(Alignment.BottomStart).padding(RvSpace.s)) }
             if (isSaved != null && onToggleSave != null) {

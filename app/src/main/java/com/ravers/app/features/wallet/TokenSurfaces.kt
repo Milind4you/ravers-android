@@ -154,7 +154,7 @@ fun PassTokensRow(kicks: EventKicks, onPay: () -> Unit, onLoad: () -> Unit, modi
             RvButton("Pay", onPay, Modifier.weight(0.8f), variant = RvButtonVariant.Secondary, leadingSymbol = "qrcode", size = RvButtonSize.Small, height = RvSpace.touch)
         }
         if (tokenLoadsShown(LocalSession.current.gatewayConfig)) {
-            RvButton("Load", onLoad, Modifier.weight(0.8f), variant = if (kicks.canPay) RvButtonVariant.Ghost else RvButtonVariant.Secondary, leadingSymbol = "plus", size = RvButtonSize.Small, height = RvSpace.touch)
+            RvButton("Load", onLoad, Modifier.weight(0.8f), variant = if (kicks.canPay) RvButtonVariant.Outline else RvButtonVariant.Secondary, leadingSymbol = "plus", size = RvButtonSize.Small, height = RvSpace.touch)
         }
     }
 }

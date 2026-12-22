@@ -189,17 +189,20 @@ fun SocialMessageBubble(line: ChatLine, showSender: Boolean = false, onRetry: ((
                 SelectionContainer { Text(line.text, style = RvType.body, color = textColor) }
             }
             Text(
-                when (line.state) {
-                    SendState.Sending -> "Sending…"
-                    SendState.Failed -> "Not sent · tap to retry"
-                    null -> Fmt.time(line.sentAt)
-                },
+                lineStatus(line),
                 style = RvType.monoS,
                 color = metaColor,
                 modifier = Modifier.align(if (mine) Alignment.End else Alignment.Start),
             )
         }
     }
+}
+
+/** The small line under a message: when it was sent and how far it got. */
+internal fun lineStatus(line: ChatLine): String = when (line.state) {
+    SendState.Sending -> "Sending…"
+    SendState.Failed -> "Not sent · tap to retry"
+    null -> listOfNotNull(Fmt.time(line.sentAt), line.transfer?.label(line.isMine) ?: line.delivery?.label(line.isMine)).joinToString(" · ")
 }
 
 /** Frosted composer bar. Sends never disable typing; only a locked chat does. */
@@ -211,6 +214,10 @@ fun SocialChatComposer(
     modifier: Modifier = Modifier,
     hazeState: dev.chrisbanes.haze.HazeState? = null,
     lockedHint: String = "Chat is locked",
+    /** Group chats: a button before the text field, a row above it, or something in place of both. */
+    leading: (@Composable () -> Unit)? = null,
+    above: (@Composable () -> Unit)? = null,
+    instead: (@Composable () -> Unit)? = null,
     onSend: () -> Unit,
 ) {
     val tooLong = draft.length > 2000
@@ -221,9 +228,11 @@ fun SocialChatComposer(
             verticalArrangement = Arrangement.spacedBy(RvSpace.xs),
         ) {
             if (tooLong) {
-                Text("${draft.length} / 2,000 · Messages can contain up to 2,000 characters.", style = RvType.caption, color = Rv.RedText)
+                Text("${draft.length} of 2,000 · Messages can contain up to 2,000 characters.", style = RvType.caption, color = Rv.RedText)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.Bottom) {
+            above?.invoke()
+            if (instead != null) instead() else Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s), verticalAlignment = Alignment.Bottom) {
+                leading?.invoke()
                 Box(
                     Modifier
                         .weight(1f)
@@ -275,6 +284,7 @@ internal fun ChatThread(
     showSenders: Boolean,
     emptyContent: (@Composable () -> Unit)?,
     onRetry: (ChatLine) -> Unit,
+    bubble: @Composable (ChatLine) -> Unit = { line -> SocialMessageBubble(line, showSender = showSenders, onRetry = { onRetry(line) }) },
     composer: @Composable (Modifier, dev.chrisbanes.haze.HazeState) -> Unit,
 ) {
     val haze = rememberRvHaze()
@@ -299,7 +309,7 @@ internal fun ChatThread(
             verticalArrangement = Arrangement.spacedBy(RvSpace.s, Alignment.Bottom),
         ) {
             items(lines.asReversed(), key = { it.id }) { line ->
-                SocialMessageBubble(line, showSender = showSenders, onRetry = { onRetry(line) })
+                bubble(line)
             }
             if (lines.isEmpty() && emptyContent != null) item(key = "empty") { emptyContent() }
         }
@@ -507,15 +517,22 @@ fun MatchesInboxView() {
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = RvSpace.gutter, vertical = RvSpace.s),
                 ) {
-                    store.errorMessage?.let { error ->
-                        item(key = "error") {
-                            RvBanner(error, Modifier.padding(bottom = RvSpace.m), actionTitle = "Retry", onAction = {
-                                refreshing = true
-                                scope.launch {
-                                    store.refresh()
-                                    refreshing = false
-                                }
-                            })
+                    // One line of the list, always there: a list keeps its top line in place, so a notice added later as a
+                    // line of its own above the count would sit out of sight.
+                    item(key = "top") {
+                        Column {
+                            store.errorMessage?.let { error ->
+                                RvBanner(error, Modifier.padding(bottom = RvSpace.m), actionTitle = "Retry", onAction = {
+                                    refreshing = true
+                                    scope.launch {
+                                        store.refresh()
+                                        refreshing = false
+                                    }
+                                })
+                            }
+                            if (store.records.isNotEmpty()) {
+                                RvSectionHeader("${store.records.size} ${if (store.records.size == 1) "match" else "matches"}")
+                            }
                         }
                     }
                     when {
@@ -530,16 +547,11 @@ fun MatchesInboxView() {
                                 onAction = { nav.pop() },
                             )
                         }
-                        else -> {
-                            item(key = "header") {
-                                RvSectionHeader("${store.records.size} ${if (store.records.size == 1) "match" else "matches"}")
-                            }
-                            items(store.records, key = { it.id }) { pair ->
-                                InboxRow(
-                                    pair.raver, store.lastLine(pair.raver), pair.chatUnlocksAt,
-                                    showDivider = pair.id != store.records.lastOrNull()?.id,
-                                ) { nav.push(Route.Chat(pair.raver)) }
-                            }
+                        else -> items(store.records, key = { it.id }) { pair ->
+                            InboxRow(
+                                pair.raver, store.lastLine(pair.raver), pair.chatUnlocksAt,
+                                showDivider = pair.id != store.records.lastOrNull()?.id,
+                            ) { nav.push(Route.Chat(pair.raver)) }
                         }
                     }
                 }

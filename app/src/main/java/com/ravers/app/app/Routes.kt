@@ -30,7 +30,12 @@ import com.ravers.app.features.wallet.WalletPayEntry
 
 /** Every pushed destination (the iOS `navigationDestination`s). */
 sealed interface Route {
-    data class ProductDetail(val product: Product, val related: List<Product>) : Route
+    /** [imageKey] names the picture that was tapped, which opens into the page's own. */
+    data class ProductDetail(
+        val product: Product,
+        val related: List<Product>,
+        val imageKey: String = "product-image-${product.id}",
+    ) : Route
     data class Vault(val initialTab: VaultTab = VaultTab.Passes) : Route
     data class EventDetail(val event: Event) : Route
     data class EventChat(val event: Event) : Route
@@ -55,17 +60,28 @@ sealed interface Route {
     data class OrganizerCheckIn(val eid: Int) : Route
     /** Ticket sales at party [eid]: totals, sales by day, by pass type and the latest orders. */
     data class OrganizerSales(val eid: Int) : Route
+    /** Payments something went wrong with (super admins only). */
+    data object OrganizerAlerts : Route
     /** The party editor (super admins only): party [id], or a new party when null. */
     data class PartyEditor(val id: String?) : Route
 
     /** All rides (carpools and trips) for party [partyId]; [kind] is the mode the offer form starts on. */
     data class CommunityRides(val partyId: String, val kind: RideKind) : Route
-    /** A ride's chat: group [groupId], titled [title]. */
-    data class GroupChat(val groupId: String, val title: String) : Route
+    /** Spare tickets people listed for party [partyId]. */
+    data class CommunityTickets(val partyId: String) : Route
+    /** Lost and found posts around party [partyId]'s city. */
+    data class CommunityLostFound(val partyId: String) : Route
+    /** Open crews for party [partyId]: join one or start one. */
+    data class Crews(val partyId: String) : Route
+    /** A ride, ticket or crew chat: group [groupId], titled [title]. [kind] is the server's word for it. */
+    data class GroupChat(val groupId: String, val title: String, val kind: String = "") : Route
     /** A friends group's page. */
     data class FriendGroup(val groupId: String) : Route
     /** Join a friends group by invite [code] (null opens the empty join form). */
     data class JoinGroup(val code: String?) : Route
+
+    /** Offline chat: the switch, battery help, limits and my phones. */
+    data object OfflineChat : Route
 
     companion object {
         /** `Route.Vault` with the default tab, for `nav.push(Route.Vault)`. */
@@ -76,7 +92,7 @@ sealed interface Route {
 @Composable
 fun RouteContent(route: Route) {
     when (route) {
-        is Route.ProductDetail -> ProductDetailView(route.product, route.related)
+        is Route.ProductDetail -> ProductDetailView(route.product, route.related, route.imageKey)
         is Route.Vault -> VaultView(initialTab = route.initialTab, pushed = true)
         is Route.EventDetail -> EventDetailView(route.event)
         is Route.EventChat -> EventChatView(route.event)
@@ -94,10 +110,15 @@ fun RouteContent(route: Route) {
         is Route.OrganizerTake -> AdminReceiveView(route.eid)
         is Route.OrganizerCheckIn -> com.ravers.app.features.organizer.CheckInView(route.eid)
         is Route.OrganizerSales -> com.ravers.app.features.organizer.SalesView(route.eid)
+        Route.OrganizerAlerts -> com.ravers.app.features.organizer.PaymentAlertsView()
         is Route.PartyEditor -> PartyEditorView(route.id)
         is Route.CommunityRides -> RidesView(route.partyId, route.kind)
-        is Route.GroupChat -> GroupChatView(route.groupId, route.title)
+        is Route.CommunityTickets -> com.ravers.app.features.community.ExtraTicketsView(route.partyId)
+        is Route.CommunityLostFound -> com.ravers.app.features.community.LostFoundView(route.partyId)
+        is Route.Crews -> com.ravers.app.features.planner.CrewsView(route.partyId)
+        is Route.GroupChat -> GroupChatView(route.groupId, route.title, route.kind)
         is Route.FriendGroup -> FriendGroupView(route.groupId)
         is Route.JoinGroup -> JoinGroupView(route.code)
+        Route.OfflineChat -> com.ravers.app.features.community.offline.OfflineChatView()
     }
 }

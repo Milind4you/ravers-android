@@ -109,22 +109,18 @@ fun djsFrom(events: List<Event>): List<Dj> {
 // ───────────────────────── DJ rail ─────────────────────────
 
 /**
- * A rail of 60dp monogram circles under the genre chips. Tapping a circle opens
- * the DJ's profile.
+ * A rail of 60dp monogram circles under the genre chips. Tapping a circle opens the DJ's profile.
  */
 @Composable
 fun DjRow(djs: List<Dj>, onOpen: (Dj) -> Unit, modifier: Modifier = Modifier) {
     if (djs.isEmpty()) return
-    val state = rememberLazyListState()
-    Column(modifier.fillMaxWidth()) {
-        LazyRow(
-            Modifier.fillMaxWidth().trailingFade(),
-            state = state,
-            contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter),
-            horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-        ) {
-            items(djs, key = { it.id }) { dj -> DjCircle(dj) { onOpen(dj) } }
-        }
+    LazyRow(
+        modifier.fillMaxWidth().trailingFade(),
+        state = rememberLazyListState(),
+        contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter),
+        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+    ) {
+        items(djs, key = { it.id }) { dj -> DjCircle(dj) { onOpen(dj) } }
     }
 }
 

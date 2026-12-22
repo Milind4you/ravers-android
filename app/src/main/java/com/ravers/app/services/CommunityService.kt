@@ -40,6 +40,8 @@ enum class CommunityOp {
     Feed, Post, Delete, Like, Report, Hide, Hidden, Moderator,
     Rides, OfferRide, RequestSeat, AnswerSeat, CloseRide, RideRequests,
     MyGroups, Group, CreateSquad, Join, Leave, Messages, Send,
+    Listings, ListTicket, SetListing, ContactSeller, LostFound,
+    Crews, JoinCrew, StartCrew,
 }
 
 /** Turns the server's `code` into the app's code. A missing code is [UNKNOWN]; most codes pass through. */
@@ -48,6 +50,7 @@ fun failureCode(op: CommunityOp, serverCode: String?): String = when {
     op == CommunityOp.Join && serverCode == "NOT_FOUND" -> "INVITE_INVALID"
     op == CommunityOp.Join && serverCode == "PARTY_CLOSED" -> "INVITE_EXPIRED"
     op == CommunityOp.Join && serverCode == "FULL" -> "GROUP_FULL"
+    op == CommunityOp.JoinCrew && serverCode == "FULL" -> "CREW_FULL"
     op == CommunityOp.AnswerSeat && serverCode == "FULL" -> "RIDE_FULL"
     op == CommunityOp.RequestSeat && serverCode == "CLOSED" -> "RIDE_CLOSED"
     else -> serverCode
@@ -70,9 +73,11 @@ fun communityMessage(code: String): String = when (code) {
     "INVITE_INVALID" -> "That code doesn't match a group."
     "INVITE_EXPIRED" -> "This party is over, so the invite has expired."
     "GROUP_FULL" -> "This group already has 30 people."
+    "CREW_FULL" -> "This crew is full."
     "RIDE_FULL" -> "This ride is full."
     "RIDE_CLOSED" -> "This ride has closed."
     "OWN_RIDE" -> "This is your ride."
+    "OWN_LISTING" -> "This is your listing."
     "OWN_POST" -> "You can't report your own post."
     "NOT_MEMBER" -> "You're not in this group."
     "NOT_ADMIN" -> "Only this party's organizers can do that."
@@ -351,7 +356,19 @@ class CommunityService : CommunityServicing {
             put("p_before", before?.toString())
         }) { body, avatar ->
             CommunityResult.Ok(decodeList<GroupMessage>(body).map { it.copy(sender = it.sender.url(avatar)) })
+        }.withVoice(groupId, before)
+
+    /** Voice notes live in their own list, so older apps never meet a kind they don't know. Without them the chat still opens. */
+    private suspend fun CommunityResult<List<GroupMessage>>.withVoice(groupId: String, before: Instant?): CommunityResult<List<GroupMessage>> {
+        if (this !is CommunityResult.Ok) return this
+        val voice = call(CommunityOp.Messages, "community_group_voice", buildJsonObject {
+            put("p_group", groupId)
+            put("p_before", before?.toString())
+        }) { body, avatar ->
+            CommunityResult.Ok(decodeList<GroupMessage>(body).map { it.copy(sender = it.sender.url(avatar)) })
         }
+        return if (voice is CommunityResult.Ok) CommunityResult.Ok(value + voice.value) else this
+    }
 
     override suspend fun send(groupId: String, id: String, body: String) =
         call(CommunityOp.Send, "community_send", buildJsonObject {

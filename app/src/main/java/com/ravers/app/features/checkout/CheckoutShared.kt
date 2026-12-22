@@ -1,5 +1,6 @@
 package com.ravers.app.features.checkout
 
+import com.ravers.app.core.components.RvAutofill
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.runtime.mutableStateListOf
@@ -324,9 +325,11 @@ fun CheckoutField(
     error: String? = null,
     helper: String? = null,
     warning: String? = null,
+    autofill: RvAutofill? = null,
     onChange: (String) -> Unit,
 ) {
     RvTextField(
+        autofill = autofill,
         value = text,
         onValueChange = onChange,
         modifier = modifier,
@@ -767,7 +770,7 @@ fun PaymentPreferenceEditor(method: PaymentMethod?, onDismiss: () -> Unit) {
                                 store.save(draft)
                                 onDismiss()
                             } catch (e: Exception) {
-                                errorMessage = e.message ?: "Couldn't save this payment preference. Please retry."
+                                errorMessage = plainError(e, "Couldn't save this payment preference. Please retry.")
                             } finally {
                                 isSaving = false
                             }

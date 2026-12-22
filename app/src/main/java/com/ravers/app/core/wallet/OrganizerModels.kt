@@ -119,6 +119,54 @@ data class PartyPassRow(
         }
 }
 
+/** `public.payment_alerts()` (202612200035): payments something went wrong with, one each (super admin only). */
+@Serializable
+data class PaymentAlertList(
+    val ok: Boolean,
+    val alerts: List<PaymentAlert> = emptyList(),
+    val code: String? = null,
+)
+
+/**
+ * One payment. [kind] is what went wrong, [refund] what Cashfree said about sending it back (`refused` or
+ * `cancelled`) and [retrying] whether the server will ask again. [amount] is in rupees; [paidAmount] is what came
+ * in when that was something else, in [currency] (rupees when null). [items] is null once the pass or order is gone.
+ */
+@Serializable
+data class PaymentAlert(
+    val id: Long,
+    val kind: String,
+    /** `needs_you`, `on_its_way` (the server is sending it back), `returned` or `sorted` (a person did it). */
+    val state: String,
+    val refund: String? = null,
+    val retrying: Boolean = false,
+    /** `ticket`, `order` or `topup`. */
+    val bought: String = "",
+    val items: List<PaymentAlertItem>? = null,
+    val party: String? = null,
+    val amount: Long = 0,
+    @SerialName("paid_amount") val paidAmount: Double? = null,
+    val currency: String? = null,
+    /** The order number in the Cashfree dashboard. */
+    @SerialName("gateway_order_id") val gatewayOrderId: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    /** When it was returned or sorted. */
+    @SerialName("closed_at") val closedAt: String? = null,
+) {
+    /** A state this app doesn't know needs a person too, so nothing is overlooked. */
+    val needsYou: Boolean get() = state != "on_its_way" && state != "returned" && state != "sorted"
+}
+
+@Serializable
+data class PaymentAlertItem(val name: String? = null, val size: String? = null, val quantity: Int = 1)
+
+/** `public.payment_alert_set(p_id, p_sorted)` arguments (super admin only). */
+@Serializable
+data class PaymentAlertSetRequest(
+    @SerialName("p_id") val id: Long,
+    @SerialName("p_sorted") val sorted: Boolean,
+)
+
 /** `public.ticket_check_in(p_code, p_eid)` / `party_check_in_stats(p_eid)` replies (202611260021). */
 @Serializable
 data class CheckInReply(

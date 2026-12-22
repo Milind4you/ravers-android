@@ -112,6 +112,7 @@ internal fun buttonColors(variant: RvButtonVariant, pressed: Boolean): ButtonCol
  *   [disabledReason] to show the reason line (Info 14 + Caption Muted) under it; it is also spoken.
  * - Loading: keeps its fill, shows a 16dp spinner + [loadingTitle] (or [title]) and blocks taps,
  *   so a fast double tap can never submit twice.
+ * - Haptics: the filled looks (Primary, Secondary) give a firm tap; the quiet ones stay silent.
  * - Keyboard focus: 2dp bone ring with a black gap (from [pressable]).
  *
  * [height] is a minimum height for Regular (labels may wrap to two lines at large font scales).
@@ -139,6 +140,8 @@ fun RvButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val disabled = !enabled && !loading
+    val haptics = rememberHaptics()
+    val firm = variant == RvButtonVariant.Primary || variant == RvButtonVariant.Secondary
 
     val colors = buttonColors(variant, pressed)
     val fillTarget = if (disabled) Color.Transparent else colors.fill
@@ -159,7 +162,10 @@ fun RvButton(
                 // The click sits outside the clear: a clear drops the semantics of every modifier
                 // inside it, so the other order loses the button's click action for TalkBack,
                 // Switch Access and Voice Access.
-                .pressable(enabled = enabled && !loading, pressedScale = PRESS_SCALE, focusShape = shape, interactionSource = interaction, onClick = onClick)
+                .pressable(enabled = enabled && !loading, pressedScale = PRESS_SCALE, focusShape = shape, interactionSource = interaction) {
+                    if (firm) haptics.press()
+                    onClick()
+                }
                 .clearAndSetSemantics {
                     this.contentDescription = contentDescription ?: title
                     role = Role.Button

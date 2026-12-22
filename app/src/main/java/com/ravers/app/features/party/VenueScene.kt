@@ -28,6 +28,7 @@ import com.ravers.app.core.model.PartyJson
 import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.checkout.withPassGst
 import org.json.JSONObject
 
 /**
@@ -57,7 +58,7 @@ internal fun VenueScene(
         JSONObject().apply {
             plan.zones.forEach { z ->
                 val o = offers[z.id] ?: return@forEach
-                put(z.id, JSONObject().put("price", Fmt.rupees(o.price)).put("left", left[z.id] ?: JSONObject.NULL))
+                put(z.id, JSONObject().put("price", Fmt.rupees(withPassGst(o.price))).put("left", left[z.id] ?: JSONObject.NULL))
             }
         }.toString()
     }

@@ -411,20 +411,19 @@ fun TokensCard(
         }
         Spacer(Modifier.height(RvSpace.l))
         val loadEnabled = !readiness.frozen && loadsOn
+        // Until bar pay is set up on this phone, the set-up card right below holds the one main action.
+        val payReady = store.keyState == WalletKeyState.Registered
         Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-            RvButton("Pay", onPay, Modifier.weight(1f), variant = payVariant, enabled = readiness.isReady, leadingSymbol = "qrcode")
+            if (payReady) RvButton("Pay", onPay, Modifier.weight(1f), variant = payVariant, enabled = readiness.isReady, leadingSymbol = "qrcode")
             // One bone pill per card: when Pay is already the bone one, Load steps down to Outline.
             val loadVariant = if (payVariant == RvButtonVariant.Secondary) RvButtonVariant.Outline else RvButtonVariant.Secondary
             RvButton("Load", onLoad, Modifier.weight(1f), variant = loadVariant, enabled = loadEnabled)
         }
         // One reason line under the pair, full width, so both buttons stay level.
-        val payReason = readiness.reason?.takeIf { !readiness.isReady }?.let { reason ->
-            if (reason == NotReadyReason.KeyNotRegistered) "Pay shows a code at the bar. Set up bar pay on this phone first."
-            else WalletMessages.forReason(reason)
-        }
+        val payReason = readiness.reason?.takeIf { payReady && !readiness.isReady }?.let { WalletMessages.forReason(it) }
         val loadReason = when {
             loadEnabled -> null
-            readiness.frozen -> null // the pay reason already says the wallet is blocked
+            readiness.frozen -> null // the banner above already says the wallet is blocked
             else -> "Loading tokens isn't available right now."
         }
         listOfNotNull(payReason, loadReason).forEach { reason ->

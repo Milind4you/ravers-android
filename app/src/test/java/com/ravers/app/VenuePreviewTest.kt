@@ -4,7 +4,7 @@ import com.ravers.app.core.model.Pass
 import com.ravers.app.features.party.PartyViewModel
 import com.ravers.app.features.party.StageCamera
 import com.ravers.app.features.party.V3
-import com.ravers.app.features.party.PartyRepository
+import com.ravers.app.features.party.WarehouseRoom
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -13,23 +13,23 @@ import org.junit.Test
 import kotlin.math.abs
 
 class VenuePreviewTest {
+    // The curated parties are saved on the server with the warehouse room as their plan.
+    private val plan = WarehouseRoom
+
     @Test fun everyCatalogTicketHasAZoneOnTheMap() {
         PartyViewModel().events.forEach { event ->
-            val plan = PartyRepository.plan(event.id)
             val zones = event.passes.map { plan.zoneFor(it).id }.toSet()
             assertEquals("${event.id} sells every zone", plan.zones.map { it.id }.toSet(), zones)
         }
     }
 
     @Test fun oldPhaseTicketsStandOnTheMainFloor() {
-        val plan = PartyRepository.plan("evt-void-frequency")
         assertEquals("floor", plan.zoneFor(Pass("p1", "Phase 1", "Entry", 799)).id)
         assertEquals("floor", plan.zoneFor(Pass("p2", "Phase 2", "Entry", 999)).id)
         assertEquals("floor", plan.zoneFor(Pass("unknown", "?", null, 1)).id)
     }
 
     @Test fun zonesSitInsideTheRoomAndInFrontOfTheStage() {
-        val plan = PartyRepository.plan("evt-void-frequency")
         plan.zones.forEach { z ->
             assertTrue(z.area.x0 >= plan.minX && z.area.x1 <= plan.maxX)
             assertTrue(z.area.z0 > plan.stage.z1 && z.area.z1 <= plan.maxZ)

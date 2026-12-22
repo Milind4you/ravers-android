@@ -6,8 +6,36 @@
          Flag-off builds strip these again via src/walletOff/AndroidManifest.xml. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Approximate city, asked when the user taps "Auto detect my location". The exact place (ACCESS_FINE_LOCATION
+         below) is asked only when the user shares a location pin in a group chat. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Speaking to the AI planner and voice notes in group chats, asked on the first use of each. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Offline friends group chat over the RAVERS Bluetooth mesh (:mesh). Asked only when a group chat is open
+         with no internet. Android 12+ scans without location (neverForLocation); Android 8 to 11 need fine
+         location to scan. The mesh runs in a connectedDevice foreground service with a visible notification. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+
+    <!-- Lets the app find the phone's speech input and voice (Android 11+). -->
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
 
     <application
         android:name=".RaversApplication"
@@ -35,5 +63,19 @@
                 <data android:scheme="raverse" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".features.community.offline.OfflineMeshService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+        <!-- Lets the app you share a group photo with open that one photo. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.photos"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_photos" />
+        </provider>
     </application>
 </manifest>

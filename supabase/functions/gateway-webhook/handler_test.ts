@@ -270,3 +270,239 @@ Deno.test("webhook (cashfree): an invalid payment for an unknown order is still 
   assertEquals(res.status, 200);
   assertEquals(await bodyOf(res), { status: "refused", code: "NOT_FOUND", ok: true });
 });
+
+// ---------------------------------------------------------------------------------------------
+// POST /check: the server asks Cashfree itself about unpaid orders (the database job calls it)
+
+const CHECK_KEY = "fake_check_key_for_tests";
+
+/** What our tiny Cashfree says about an order: its status, or an HTTP error status. */
+type CfSays = "PAID" | "PAID_NO_PAYMENT" | "ACTIVE" | "EXPIRED" | "TERMINATED" | number;
+
+/**
+ * A refund that is due, and what our tiny Cashfree answers when it is asked for (post) or looked up (get): its
+ * refund_status, an HTTP error status, or nothing (the connection breaks).
+ */
+interface DueRefund {
+  sent?: boolean;
+  post?: string | number;
+  get?: string | number;
+}
+
+function checkSetup(
+  orders: Record<string, CfSays>,
+  handlers: Record<string, (a: Record<string, unknown>) => unknown> = {},
+  env: Record<string, string | undefined> = CF_ENV,
+  refunds: Record<string, DueRefund> = {},
+) {
+  const db = new FakeDb({
+    claim_gateway_checks: (a) =>
+      a.p_key === CHECK_KEY
+        ? {
+          ok: true,
+          orders: Object.keys(orders),
+          refunds: Object.entries(refunds).map(([order_id, r]) => ({ order_id, amount: 998, sent: r.sent ?? false })),
+        }
+        : { ok: false, code: "UNAUTHENTICATED" },
+    gateway_check_done: () => ({ ok: true }),
+    gateway_refund_result: () => ({ ok: true, replay: false }),
+    credit_gateway_order: () => ({ ...PAID, kind: "ticket", balance: undefined }),
+    gateway_amount_alert: () => ({ ok: false, code: "AMOUNT_MISMATCH" }),
+    ...handlers,
+  });
+  const deps = makeDeps(db, new FakeAuth(), env, NOW);
+  const asked: string[] = [];
+  const posted: unknown[] = [];
+  let noTimeLimit = 0;
+  let running = 0;
+  let mostAtOnce = 0;
+  deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    asked.push(path);
+    if (!(init?.signal instanceof AbortSignal)) noTimeLimit++;
+    mostAtOnce = Math.max(mostAtOnce, ++running);
+    await new Promise((r) => setTimeout(r, 0));
+    running--;
+    const [, id, payments] = path.match(/^\/pg\/orders\/([^/]+)(\/payments)?$/) ?? [];
+    const says = orders[id];
+    const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+    const [, refundOf, refundId] = path.match(/^\/pg\/orders\/([^/]+)\/refunds(?:\/([^/]+))?$/) ?? [];
+    if (refundOf) {
+      if (init?.method === "POST") posted.push([refundOf, JSON.parse(String(init.body))]);
+      const answer = init?.method === "POST" ? refunds[refundOf].post : refundId && refunds[refundOf].get;
+      if (answer === undefined) throw new TypeError("connection reset");
+      return typeof answer === "number" ? reply(answer, {}) : reply(200, { refund_status: answer });
+    }
+    if (typeof says === "number") return reply(says, {});
+    if (payments) return reply(200, says === "PAID" ? [{ cf_payment_id: `pay_${id}`, payment_status: "SUCCESS", payment_group: "upi" }] : []);
+    return reply(200, { order_status: says === "PAID_NO_PAYMENT" ? "PAID" : says, order_amount: 998, order_currency: "INR" });
+  }) as typeof fetch;
+  const check = async (key: string | null = CHECK_KEY, method = "POST") => {
+    const res = await handle(
+      new Request("http://edge.local/functions/v1/gateway-webhook/check", { method, headers: key === null ? {} : { "x-check-key": key } }),
+      deps,
+    );
+    return { status: res.status, body: await bodyOf(res) };
+  };
+  const doneIds = () => db.called("gateway_check_done").map((c) => c.args.p_gateway_order_id);
+  const results = () => Object.fromEntries(db.called("gateway_refund_result").map((c) => [c.args.p_gateway_order_id, c.args.p_status]).sort());
+  return { db, check, asked, posted, doneIds, results, stats: () => ({ noTimeLimit, mostAtOnce }) };
+}
+
+Deno.test("check: a payment nobody told us about is credited like a webhook, then marked checked", async () => {
+  const { db, check, doneIds } = checkSetup({ missed: "PAID" });
+  const r = await check();
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(r.body, { checked: 1, paid: 1, refunded: 0, errors: 0, ok: true });
+  assertEquals(db.called("credit_gateway_order").map((c) => c.args), [
+    { p_gateway_order_id: "missed", p_payment_id: "pay_missed", p_amount: 998, p_method: "upi" },
+  ]);
+  assertEquals(doneIds(), ["missed"]);
+});
+
+Deno.test("check: a wrong or missing key is 401; Cashfree is not asked and nothing is credited", async () => {
+  for (const key of [null, "", "nope"]) {
+    const { db, check, asked } = checkSetup({ missed: "PAID" });
+    const r = await check(key);
+    assertEquals(r.status, 401, String(key));
+    assertMatch(r.body, { ok: false, code: "UNAUTHENTICATED" });
+    assertEquals(asked.length, 0);
+    assertEquals(db.calls.map((c) => c.name), ["claim_gateway_checks"]);
+  }
+});
+
+Deno.test("check: unpaid, closed, unknown at Cashfree, or paid with no payment yet: not credited, marked checked", async () => {
+  const { db, check, doneIds } = checkSetup({ open: "ACTIVE", late: "EXPIRED", closed: "TERMINATED", unknown: 404, odd: "PAID_NO_PAYMENT" });
+  assertEquals((await check()).body, { checked: 5, paid: 0, refunded: 0, errors: 0, ok: true });
+  assertEquals(db.called("credit_gateway_order").length, 0);
+  assertEquals(doneIds().sort(), ["closed", "late", "odd", "open", "unknown"]);
+});
+
+Deno.test("check: one order failing does not stop the others, and is left for the next run", async () => {
+  const { check, doneIds } = checkSetup({ a: "PAID", down: 500, b: "PAID", dbdown: "PAID", c: "ACTIVE" }, {
+    credit_gateway_order: (a) => {
+      if (a.p_gateway_order_id === "dbdown") throw new Error("connection reset");
+      return { ...PAID, kind: "ticket", balance: undefined };
+    },
+  });
+  const r = await check();
+  assertEquals(r.status, 200);
+  assertEquals(r.body, { checked: 3, paid: 2, refunded: 0, errors: 2, ok: true });
+  assertEquals(doneIds().sort(), ["a", "b", "c"], "the two that failed are not marked checked");
+});
+
+Deno.test("check: a payment the database refuses (wrong amount) is not counted as paid", async () => {
+  const { check, doneIds } = checkSetup({ short: "PAID" }, { credit_gateway_order: () => ({ ok: false, code: "AMOUNT_MISMATCH" }) });
+  assertEquals((await check()).body, { checked: 1, paid: 0, refunded: 0, errors: 0, ok: true });
+  assertEquals(doneIds(), ["short"]);
+});
+
+Deno.test("check: every order in a big batch is asked, 10 at a time at most, each call with a time limit", async () => {
+  const ids = Array.from({ length: 34 }, (_, i) => `o${i}`);
+  const { db, check, doneIds, stats } = checkSetup(Object.fromEntries(ids.map((id) => [id, "PAID" as const])));
+  assertEquals((await check()).body, { checked: 34, paid: 34, refunded: 0, errors: 0, ok: true });
+  assertEquals(doneIds().length, 34);
+  assertEquals(stats(), { noTimeLimit: 0, mostAtOnce: 10 });
+  assertEquals(db.called("claim_gateway_checks")[0].args, { p_key: CHECK_KEY, p_limit: 50 });
+});
+
+Deno.test("check: nothing due is 200 and asks nobody", async () => {
+  const { check, asked } = checkSetup({});
+  assertEquals((await check()).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true });
+  assertEquals(asked.length, 0);
+});
+
+Deno.test("check: payments off or in dummy mode -> 503, no order taken; GET -> 405", async () => {
+  for (const env of [{}, ENV, { ...CF_ENV, CASHFREE_SECRET_KEY: undefined }]) {
+    const { db, check } = checkSetup({ missed: "PAID" }, {}, env);
+    assertEquals((await check()).status, 503, JSON.stringify(env));
+    assertEquals(db.calls.length, 0);
+  }
+  assertEquals((await checkSetup({}).check(CHECK_KEY, "GET")).status, 405);
+});
+
+Deno.test("check: the key is never logged", async () => {
+  const lines: string[] = [];
+  const prev = setLogSink((_l, line) => lines.push(line));
+  try {
+    await checkSetup({ a: "PAID", down: 500 }).check();
+    await checkSetup({ a: "PAID" }).check("a_wrong_key_for_tests");
+  } finally {
+    setLogSink(prev);
+  }
+  assertEquals(lines.some((l) => l.includes("gateway_check_failed") && l.includes("down")), true, "a failed check is logged with its order");
+  for (const l of lines) assertEquals(l.includes("key_for_tests"), false, l);
+});
+
+// ---------------------------------------------------------------------------------------------
+// POST /check: payments that bought nothing go back to the bank
+
+Deno.test("check: an extra payment is sent back in full, and Cashfree's answer is written down", async () => {
+  const { check, posted, results } = checkSetup({}, {}, CF_ENV, { twice: { post: "PENDING" } });
+  const r = await check();
+  assertEquals(r.status, 200, JSON.stringify(r.body));
+  assertEquals(r.body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true }, "on its way is not back yet");
+  assertEquals(posted, [["twice", { refund_amount: 998, refund_id: "refundtwice", refund_note: "Extra payment returned", refund_speed: "STANDARD" }]]);
+  assertEquals(results(), { twice: "pending" });
+});
+
+Deno.test("check: a refund Cashfree already took on is only asked about", async () => {
+  const { check, posted, results } = checkSetup({}, {}, CF_ENV, { twice: { sent: true, get: "SUCCESS" } });
+  assertEquals((await check()).body, { checked: 0, paid: 0, refunded: 1, errors: 0, ok: true });
+  assertEquals(posted, [], "never asked for a second time");
+  assertEquals(results(), { twice: "done" });
+});
+
+Deno.test("check: a refund Cashfree stops or turns down is written down for a person", async () => {
+  const { check, results } = checkSetup({}, {}, CF_ENV, { stopped: { sent: true, get: "CANCELLED" }, no: { post: 400, get: 404 }, gone: { sent: true, get: 404 } });
+  assertEquals((await check()).body, { checked: 0, paid: 0, refunded: 0, errors: 0, ok: true });
+  assertEquals(results(), { gone: "refused", no: "refused", stopped: "cancelled" });
+});
+
+Deno.test("check: a refund with no answer is left for the next run and does not stop the others", async () => {
+  const { check, results, doneIds } = checkSetup({ a: "PAID", b: "ACTIVE" }, {
+    gateway_refund_result: (a) => {
+      if (a.p_gateway_order_id === "dbdown") throw new Error("connection reset");
+      return a.p_gateway_order_id === "dbno" ? { ok: false, code: "NOT_FOUND" } : { ok: true, replay: false };
+    },
+  }, CF_ENV, { silent: {}, busy: { post: 429 }, down: { post: 500 }, lost: { sent: true }, dbdown: { post: "SUCCESS" }, dbno: { post: "SUCCESS" }, fine: { post: "SUCCESS" } });
+  const r = await check();
+  assertEquals(r.status, 200);
+  assertEquals(r.body, { checked: 2, paid: 1, refunded: 1, errors: 6, ok: true });
+  assertEquals(results(), { dbdown: "done", dbno: "done", fine: "done" }, "nothing is written down for the silent ones");
+  assertEquals(doneIds().sort(), ["a", "b"]);
+});
+
+Deno.test("check: orders and refunds together are still asked 10 at a time, each call with a time limit", async () => {
+  const orders = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`o${i}`, i === 0 ? 500 : "PAID" as const]));
+  const refunds = Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`r${i}`, { post: i === 0 ? 500 : "SUCCESS" }]));
+  const { check, stats } = checkSetup(orders, {}, CF_ENV, refunds);
+  assertEquals((await check()).body, { checked: 11, paid: 11, refunded: 24, errors: 2, ok: true }, "a failure does not end the queue");
+  assertEquals(stats(), { noTimeLimit: 0, mostAtOnce: 10 });
+});
+
+Deno.test("check: a database without refunds (before 202612200034, or after its undo) still works", async () => {
+  const { check } = checkSetup({ a: "PAID" }, { claim_gateway_checks: () => ({ ok: true, orders: ["a"] }) });
+  assertEquals((await check()).body, { checked: 1, paid: 1, refunded: 0, errors: 0, ok: true });
+});
+
+Deno.test("check: a wrong key sends nothing back", async () => {
+  const { check, asked, results } = checkSetup({}, {}, CF_ENV, { twice: { post: "PENDING" } });
+  assertEquals((await check("nope")).status, 401);
+  assertEquals([asked, results()], [[], {}]);
+});
+
+Deno.test("check: every refund step is logged with its order and answer", async () => {
+  const lines: string[] = [];
+  const prev = setLogSink((_l, line) => lines.push(line));
+  try {
+    await checkSetup({}, {}, CF_ENV, { fine: { post: "PENDING" }, no: { post: 422, get: 404 }, down: { post: 500 } }).check();
+  } finally {
+    setLogSink(prev);
+  }
+  const has = (...words: string[]) => lines.some((l) => words.every((w) => l.includes(w)));
+  assertEquals(has("gateway_refund", "fine", "pending"), true, "sent");
+  assertEquals(has("gateway_refund", "no", "refused", "422"), true, "turned down, with Cashfree's status");
+  assertEquals(has("gateway_check_failed", "down"), true, "no answer");
+  for (const l of lines) assertEquals(l.includes("key_for_tests") || l.includes(CF_SECRET), false, l);
+});

@@ -68,14 +68,14 @@ import java.time.ZoneId
 
 private const val MAX_DETAILS = 1000
 
-/** Tomorrow at 22:00 in the device's time zone: a sensible, publishable default. */
+/** Tomorrow at 22:00 in the device's time zone: a sensible default that can be saved as it is. */
 private fun defaultRaveDate(): Instant {
     val zone = ZoneId.systemDefault()
     val tomorrow = LocalDate.now(zone).plusDays(1).atTime(LocalTime.of(22, 0)).atZone(zone)
     return Instant.fromEpochMilliseconds(tomorrow.toInstant().toEpochMilli())
 }
 
-/** Why PUBLISH is disabled, in the order the form reads. Empty when the draft can be published. */
+/** Why Save is disabled, in the order the form reads. Empty when the rave can be saved. */
 private fun publishProblems(name: String, venue: String, date: Instant, details: String): List<String> = buildList {
     val n = name.trim().length
     val v = venue.trim().length
@@ -204,21 +204,21 @@ private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: 
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(RvSpace.xl),
     ) {
-        // A LIVE eyebrow while the rave shows in Party, then the Display M heading in Title case.
+        // Nobody else can see a hosted rave yet, so the screen says so before and after saving.
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.xs)) {
             if (isLive) {
-                RvEyebrow("Live in Party")
+                RvEyebrow("Only you can see this", dot = true)
                 Spacer(Modifier.height(RvSpace.xs))
             }
             Text(
-                if (isLive) "Your Rave Is Live" else "Bring Your Crowd Together",
+                if (isLive) "Your Rave Is Saved" else "Plan Your Own Rave",
                 style = RvType.displayM,
                 color = Rv.Text,
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                if (isLive) "Update the details and publish again, or unpublish to take it down."
-                else "Publish your party for ravers to discover in the Party tab.",
+                if (isLive) "It shows in your own Party tab. Other ravers can't find it or book it yet."
+                else "Save your party here and it shows in your own Party tab. Other ravers can't find it or book it yet.",
                 style = RvType.label,
                 color = Rv.TextMuted,
             )
@@ -250,19 +250,19 @@ private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: 
             LabeledField(
                 "About the rave", details, "Tell ravers what to expect", { details = it },
                 singleLine = false, enabled = !busy,
-                hint = "${details.trim().length} / 1,000",
-                error = if (details.trim().length > MAX_DETAILS) "${details.trim().length} / 1,000. Trim it down to publish." else null,
+                hint = "${details.trim().length} of 1,000",
+                error = if (details.trim().length > MAX_DETAILS) "${details.trim().length} of 1,000. Trim it down to save." else null,
             )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             RvButton(
-                if (isLive) "Publish changes" else "Publish rave",
+                if (isLive) "Save changes" else "Save rave",
                 onClick = { publish() },
                 enabled = problems.isEmpty() && !busy,
                 loading = publishing,
-                loadingTitle = "Publishing…",
-                // Explains a disabled Publish instead of leaving it silently greyed out.
+                loadingTitle = "Saving…",
+                // Explains a disabled Save instead of leaving it silently greyed out.
                 disabledReason = if (!busy && problems.isNotEmpty()) problems.first() else null,
             )
             // Any further reasons, so every missing piece is listed (the first sits under the button). Drawn like the
@@ -283,7 +283,7 @@ private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: 
             }
             if (isLive) {
                 RvButton(
-                    "Unpublish",
+                    "Remove rave",
                     onClick = { confirmUnpublish = true },
                     variant = RvButtonVariant.Destructive,
                     enabled = !busy,
@@ -295,9 +295,9 @@ private fun HostRaveForm(profile: UserProfile, model: ProfileViewModel, onDone: 
 
     if (confirmUnpublish) {
         RvConfirmDialog(
-            title = "Unpublish rave?",
-            message = "\"${profile.hostedRaveName}\" will disappear from the Party tab straight away. Your details stay here so you can publish again later.",
-            confirmTitle = "Unpublish",
+            title = "Remove rave?",
+            message = "\"${profile.hostedRaveName}\" will leave your Party tab. Your details stay here, so you can save it again later.",
+            confirmTitle = "Remove",
             onConfirm = { unpublish() },
             onDismiss = { if (!unpublishing) confirmUnpublish = false },
             loading = unpublishing,

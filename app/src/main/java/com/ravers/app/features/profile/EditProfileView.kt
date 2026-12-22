@@ -1,5 +1,6 @@
 package com.ravers.app.features.profile
 
+import com.ravers.app.core.components.RvAutofill
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -90,7 +91,7 @@ private const val MAX_PHOTO_EDGE = 1600
  * bounds first, then a power-of-two `inSampleSize`, a final scale to ≤1600 px,
  * EXIF rotation applied, re-encoded as JPEG. Runs on [Dispatchers.Default].
  */
-private suspend fun loadDownsampledPhoto(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
+internal suspend fun loadDownsampledPhoto(context: Context, uri: Uri): ByteArray? = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
     // Android 9+: ImageDecoder reads HEIC / HEIF and very large photos, applies EXIF rotation itself and
     // downsamples while decoding. Software allocation so the bitmap can be compressed afterwards.
@@ -324,12 +325,12 @@ private fun EditForm(
                 icon = Icons.Filled.AlternateEmail, enabled = !saving,
                 hint = "3 to 24 characters: letters, numbers, dots or underscores.")
             LabeledField("Email", draft.email, "you@email.com", { onChange(draft.copy(email = it)) },
-                icon = RvIcons.of("envelope"), keyboard = KeyboardType.Email, enabled = !saving,
+                icon = RvIcons.of("envelope"), keyboard = KeyboardType.Email, enabled = !saving, autofill = RvAutofill.Email,
                 hint = "Pass confirmations and receipts go here.")
             LabeledField("City", draft.city, "Your city", { onChange(draft.copy(city = it)) },
-                icon = RvIcons.of("location"), capitalization = KeyboardCapitalization.Words, enabled = !saving)
+                icon = RvIcons.of("location"), capitalization = KeyboardCapitalization.Words, enabled = !saving, autofill = RvAutofill.City)
             LabeledField("Phone number", draft.phone, "+91 00000 00000", { onChange(draft.copy(phone = it)) },
-                icon = RvIcons.of("phone"), keyboard = KeyboardType.Phone, enabled = !saving)
+                icon = RvIcons.of("phone"), keyboard = KeyboardType.Phone, enabled = !saving, autofill = RvAutofill.Phone)
         }
 
         RvSectionHeader("Profile photos", subtitle = "Add two clear photos. Both are required to appear in Partner matching.")

@@ -6,7 +6,7 @@ Three Supabase Edge Functions (Deno 2) implement `docs/wallet/CONTRACT.md` secti
 |---|---|---|
 | `wallet` | user JWT + wallet flag | `POST /wallet/keys`, `GET /wallet`, `GET /wallet/events`, `POST /wallet/topups`, `POST /wallet/topups/{id}/complete`; admin only (403 `NOT_ADMIN` otherwise): `POST /wallet/admin/receive`, `GET /wallet/admin/receipts`. User JWT only (no wallet flag): `GET /wallet/config`, `POST /checkout/orders/{id}/pay`, `POST /checkout/tickets/{id}/pay`, `POST /checkout/{gateway_order_id}/confirm` |
 | `till` | user JWT + wallet flag + till signature (not on register) | `POST /tills/register`, `GET /tills/sync`, `POST /payments/redeem`, `GET /tills/payments?limit=`, `POST /payments/{id}/refund`, `POST /wallets/{id}/freeze`, `POST /wallets/{id}/unfreeze`, `GET /events/{eid}/settlement`, `POST /events/{eid}/close` |
-| `gateway-webhook` | Cashfree `x-webhook-signature` (secret key) or dummy HMAC (`x-gateway-signature`), **no JWT** | `POST /` |
+| `gateway-webhook` | Cashfree `x-webhook-signature` (secret key) or dummy HMAC (`x-gateway-signature`), **no JWT**; the Vault key `gateway_check_key` in `x-check-key` on `/check` | `POST /`, `POST /check` |
 
 Each `index.ts` only wires `Deno.serve` to `handle(req, deps)` in `handler.ts`, where
 `deps = { db: { rpc(name, args) }, auth: { userFromJwt(token) }, env, now() }` and `now()` is in milliseconds.
@@ -87,6 +87,26 @@ In production, `db.rpc(name, args)` calls `public.wallet_svc_<name>` through the
   - `GET /wallet/config` → `{gateway_mode, token_loads_enabled}` (the app hides the test-mode copy outside dummy).
   - `complete` (dummy only) credits with `dummy_pay_<topup_id>` through `credit_gateway_order`. Someone else's
     top-up reads as 404.
+- **Payment check (`POST /check`):** for a payment that both the phone and the webhook missed. The database job
+  `wallet_check_gateway_orders` (`202612200033_payment_recheck.sql`, every 5 minutes) calls it only while an unpaid
+  Cashfree order is due: on every run in the order's first hour, then 3 hours and 1 day after it was opened. It asks
+  Cashfree and credits a paid order through `credit_gateway_order`. An order it could not check stays due.
+- **Extra payments go back to the bank (`202612200034_bank_refunds.sql`):** when a buyer pays twice, or an order was
+  cancelled before its payment arrived, `credit_gateway_order` marks that payment `needs_refund`. If our records show
+  that it bought nothing, `/check` has Cashfree return all of it to the card, bank account or UPI ID it came from.
+  - Each payment has one refund id (`refund` + the order id without dashes). Cashfree refuses the same id again and more
+    than was paid, so asking again is safe. No answer: it is asked again every 5 minutes in the first hour after the
+    payment, every hour in the first day, then every day for 6 months.
+  - `wallet.gateway_orders.refund_status` is `pending`, `done` or `cancelled`. Only `done` takes the money out of the
+    books (ledger kind `refund`).
+  - Super admins see what needs a person in the app: Organizer, Payment alerts (`202612200035_payment_alerts.sql`). It
+    lists `wallet.alerts`. Two kinds come from refunds: `gateway_refund_failed` (Cashfree said no or stopped the
+    refund), and `gateway_payment_unapplied` for a payment whose `refund_status` and `refund_check_at` are both empty.
+    The second one is an order or pass that was marked paid, confirmed or shipped by hand: the payment can be the real
+    one, so it is never sent back by itself.
+  - "Mark as sorted" never sends money. For a refund that Cashfree refused it empties `refund_check_at`, so the server
+    stops asking and a buyer who was paid back another way isn't paid twice. Undo has it ask again.
+  - A payment that arrives after a party sold out or was cancelled still becomes Rave Tokens.
 - **Webhook:**
   - The signature is checked over the raw bytes before parsing; a mismatch (or a Cashfree timestamp more than 5
     minutes off) is 401. `GATEWAY_WEBHOOK_SECRET` is needed in dummy mode only.

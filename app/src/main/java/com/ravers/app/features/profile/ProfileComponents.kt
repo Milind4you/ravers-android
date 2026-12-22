@@ -1,5 +1,6 @@
 package com.ravers.app.features.profile
 
+import com.ravers.app.core.components.RvAutofill
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -127,11 +128,13 @@ internal fun LabeledField(
     enabled: Boolean = true,
     hint: String? = null,
     error: String? = null,
+    autofill: RvAutofill? = null,
 ) {
     RvTextField(
         value = value,
         onValueChange = onChange,
         modifier = modifier.fillMaxWidth(),
+        autofill = autofill,
         label = label,
         placeholder = placeholder,
         helper = hint,

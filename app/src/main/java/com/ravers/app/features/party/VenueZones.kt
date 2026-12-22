@@ -109,8 +109,8 @@ object VenueZoneColors {
 }
 
 /**
- * One warehouse-style room: stage, front pit, main floor, raised VIP deck. The plan for a party that has
- * none (see `PartyRepository.plan`), and the seeded plan of the curated parties.
+ * One warehouse-style room: stage, front pit, main floor, raised VIP deck. The sample the party editor starts a
+ * new map from, and the seeded plan of the curated parties. A party without a saved plan shows no map.
  */
 internal val WarehouseRoom = VenuePlan(
     minX = -20f, maxX = 20f, minZ = -7f, maxZ = 32f,

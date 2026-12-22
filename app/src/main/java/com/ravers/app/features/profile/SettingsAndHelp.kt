@@ -29,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -82,7 +83,7 @@ import io.github.jan.supabase.exceptions.HttpRequestException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private const val SUPPORT_EMAIL = "support@theravers.app"
+internal const val SUPPORT_EMAIL = "support@theravers.app"
 /** Hosted privacy policy (Play Console needs the same URL). Host docs/legal/privacy-policy.html here. */
 const val PRIVACY_URL = "https://theravers.app/privacy"
 /** Hosted account-deletion page (Play Console "Delete account URL"). Host docs/legal/delete-account.html here. */
@@ -93,7 +94,7 @@ const val DELETE_ACCOUNT_URL = "https://theravers.app/delete-account"
  * mailto URI and as extras, since mail apps honour one or the other.
  * Returns false when no email app is installed.
  */
-private fun emailSupport(context: Context, subject: String, body: String = ""): Boolean {
+internal fun emailSupport(context: Context, subject: String, body: String = ""): Boolean {
     val uri = Uri.parse("mailto:$SUPPORT_EMAIL?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}")
     val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
         putExtra(Intent.EXTRA_EMAIL, arrayOf(SUPPORT_EMAIL))
@@ -108,7 +109,7 @@ private fun emailSupport(context: Context, subject: String, body: String = ""): 
     }
 }
 
-private const val NO_EMAIL_APP = "No email app is set up on this phone. Write to $SUPPORT_EMAIL from any email account."
+internal const val NO_EMAIL_APP = "No email app is set up on this phone. Write to $SUPPORT_EMAIL from any email account."
 
 @Composable
 private fun SubpageScaffold(title: String, content: @Composable ColumnScope.() -> Unit) {
@@ -228,6 +229,10 @@ fun AccountSettingsView() {
                     nav.push(Route.EditProfile)
                 }
                 MenuDivider()
+                MenuRow(null, "Offline chat", "Group chat over Bluetooth, and your phones", icon = Icons.Outlined.Bluetooth) {
+                    nav.push(Route.OfflineChat)
+                }
+                MenuDivider()
                 MenuRow(null, "Download my data", "Email us to request a copy of your data", icon = Icons.Outlined.Download) {
                     val email = model.accountEmail ?: "(not available)"
                     val sent = emailSupport(
@@ -327,12 +332,16 @@ private fun PaymentRow(method: PaymentMethod, enabled: Boolean, onEdit: () -> Un
     }
 }
 
+/** The refund answer, shown in Help and next to Pay on the pass checkout. */
+internal const val REFUND_HELP =
+    "Refunds depend on the party's organiser and are handled case by case. Email $SUPPORT_EMAIL with your pass code and we'll help."
+
 private val faqs = listOf(
     "Where is my ticket?" to
         "Every pass you hold lives in Vault, under Passes. Open a pass there to show its QR code at the door. No printout needed. " +
         "Upcoming passes also appear on your Profile.",
     "Can I get a refund?" to
-        "Refunds depend on the party's organiser and are handled case by case. Email $SUPPORT_EMAIL with your pass code and we'll help.",
+        REFUND_HELP,
     "How do I change my phone number or email?" to
         "Go to Profile, tap Edit profile, update your contact details and save.",
     "A payment failed. What now?" to
@@ -342,7 +351,7 @@ private val faqs = listOf(
 private val termsText = """
 By creating an account and using RAVERS.IN you agree to these terms.
 1. Passes & Entry. A pass grants entry to a single event for a single person, subject to the venue's age and conduct rules. Management reserves the right to refuse entry. Passes are non-transferable once scanned.
-2. Payments. All charges are processed by our payment partners. Prices include applicable taxes unless stated. You are responsible for keeping your payment details accurate.
+2. Payments. All charges are processed by our payment partners. Pass prices include 18% GST, and checkout shows the GST on its own line before you pay. Other prices include applicable taxes unless stated. You are responsible for keeping your payment details accurate.
 3. Conduct. We run a zero-tolerance policy on harassment and unsafe behaviour. Breaching venue or community rules may result in removal without refund and suspension of your account.
 4. Content & Privacy. Photos and video may be captured at events for promotion. Your personal data is handled per our Privacy Policy.
 5. Changes. Events may be rescheduled or cancelled. In the event of a cancellation you will be offered a credit or refund to the original payment method.

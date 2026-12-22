@@ -65,6 +65,8 @@ data class Event(
     val goingCount: Int? = null,
     val heldPass: HeldPass? = null,
     val chatPreview: ChatPreview? = null,
+    /** The street address the organiser typed, or null until they add one. */
+    val address: String? = null,
 )
 
 /**
@@ -203,14 +205,19 @@ data class Ticket(
     @SerialName("payment_method_id") val paymentMethodID: String? = null,
     /** When the door checked this pass in (status Used). */
     @SerialName("used_at") val usedAt: String? = null,
+    /** GST paid on top of [total], set by the server. 0 on bookings made before GST was added. */
+    val gst: Int = 0,
 ) {
     /** "ADMITS 3 PEOPLE": how many people this pass's QR lets in. */
     val admitsLabel: String get() = if (quantity == 1) "ADMITS 1 PERSON" else "ADMITS $quantity PEOPLE"
-    /** A booking whose (simulated) payment went through in test mode; the server still holds it as pending. */
-    val isTestPaid: Boolean get() = PaymentMode.TEST && paymentStatus == "pending" && status == "Pending"
-    val isActive: Boolean get() = (paymentStatus == "paid" && status == "Confirmed") || isTestPaid
+    val isPaid: Boolean get() = paymentStatus == "paid"
+    /** Money was taken at some point. Anything else is an unfinished checkout, which the app never shows. */
+    val wasPaid: Boolean get() = isPaid || paymentStatus == "refunded"
+    /** What the door scans, or null until the pass is paid: the only source for a pass QR. */
+    val qr: String? get() = if (isPaid) code ?: id else null
+    val isActive: Boolean get() = isPaid && status == "Confirmed"
     val grantsEventChat: Boolean get() = paymentStatus == "paid" && (status == "Confirmed" || status == "Used")
-    val statusLabel: String get() = if (paymentStatus == "pending") (if (PaymentMode.TEST) "Test payment" else "Payment pending") else status
+    val statusLabel: String get() = status
     val paidWithTokens: Boolean get() = paymentMethod == "tokens"
 }
 

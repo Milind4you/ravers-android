@@ -8,8 +8,9 @@ import io.github.jan.supabase.auth.exception.AuthRestException
 import io.github.jan.supabase.auth.providers.builtin.OTP
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.exceptions.RestException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 
 /** The id always belongs to a real Supabase session, never to the entered email. */
 sealed interface AuthState {
@@ -76,37 +77,38 @@ class AuthService : AuthServicing {
     }
 
     override suspend fun signOut() {
-        SupabaseProvider.client().auth.signOut(SignOutScope.LOCAL)
+        val auth = SupabaseProvider.client().auth
+        try {
+            auth.signOut(SignOutScope.LOCAL)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The server couldn't be told. The sign-in saved on this phone still has to go.
+            auth.clearSession()
+        }
     }
 
     override fun authStateChanges(): Flow<AuthState> {
         val auth = SupabaseProvider.client().auth
-        return flow {
-            auth.sessionStatus.collect { status ->
+        return authStates(
+            signIn = auth.sessionStatus.map { status ->
                 when (status) {
                     is SessionStatus.Authenticated -> {
                         val user = status.session.user ?: auth.currentUserOrNull()
-                        if (user == null || !SupabaseProvider.isVerifiedEmailUser(user)) {
-                            emit(AuthState.SignedOut)
-                            return@collect
-                        }
-                        try {
-                            // Also repair interrupted saves before restoring Home.
-                            ProfileService().prepareProfile(user)
-                            // A sign-out may have happened while the save was awaiting.
-                            if (auth.currentUserOrNull()?.id == user.id) emit(AuthState.SignedIn(user.id))
-                        } catch (e: Exception) {
-                            if (auth.currentUserOrNull()?.id == user.id) {
-                                emit(AuthState.Failed(e.message ?: "Couldn't restore your profile."))
-                            }
-                        }
+                        SavedSignIn.Ready(user?.takeIf(SupabaseProvider::isVerifiedEmailUser)?.id, status.isNew)
                     }
-                    is SessionStatus.NotAuthenticated -> emit(AuthState.SignedOut)
-                    is SessionStatus.RefreshFailure -> Unit // the SDK retries; keep current state
-                    is SessionStatus.Initializing -> Unit
+                    is SessionStatus.NotAuthenticated -> SavedSignIn.None
+                    is SessionStatus.RefreshFailure -> SavedSignIn.NoConnection
+                    is SessionStatus.Initializing -> SavedSignIn.Waiting
                 }
-            }
-        }
+            },
+            storedUser = {
+                runCatching { auth.sessionManager.loadSession() }.getOrNull()?.user
+                    ?.takeIf(SupabaseProvider::isVerifiedEmailUser)?.id
+            },
+            prepare = { auth.currentUserOrNull()?.let { ProfileService().prepareProfile(it) } },
+            isCurrent = { auth.currentUserOrNull()?.id == it },
+        )
     }
 
     private fun mapped(error: Exception): Exception {

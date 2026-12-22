@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -213,6 +214,24 @@ fun RvBanner(message: String, modifier: Modifier = Modifier, symbol: String = "e
         Text(message, style = RvType.labelRegular, color = Rv.TextMuted, modifier = Modifier.weight(1f))
         if (actionTitle != null && onAction != null) TextAction(actionTitle, onAction)
     }
+}
+
+/**
+ * [RvBanner] for a screen whose contents are a list: goes above the list, lined up with it. As the list's own first line
+ * it would sit out of sight, because a list keeps the line it already shows at the top in place.
+ */
+@Composable
+fun ColumnScope.RvBannerAboveList(message: String, symbol: String = "exclamationmark.triangle", actionTitle: String = "Retry", onAction: () -> Unit) {
+    RvBanner(
+        message,
+        Modifier
+            .align(Alignment.CenterHorizontally)
+            .widthIn(max = 560.dp)
+            .padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.xs, bottom = RvSpace.m),
+        symbol = symbol,
+        actionTitle = actionTitle,
+        onAction = onAction,
+    )
 }
 
 /**

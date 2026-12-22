@@ -22,6 +22,8 @@ class AuthViewModel(
     private val scope: CoroutineScope,
     private val service: AuthServicing = AuthService(),
     private val now: () -> Long = { System.currentTimeMillis() },
+    /** Runs while still signed in, before the sign-in goes: clears offline chat from this phone. */
+    private val beforeSignOut: suspend () -> Unit = {},
 ) {
     enum class Step { Launching, Email, Code, SignedIn }
 
@@ -195,7 +197,8 @@ class AuthViewModel(
         if (isLoading) return
         isSigningOut = true
         scope.launch {
-            // The SDK clears local credentials before attempting server revocation.
+            runCatching { beforeSignOut() }
+            // Removes the sign-in saved on this phone even when the server can't be reached.
             runCatching { service.signOut() }
             com.ravers.app.services.DjApplicationService.reset()
             userID = null
@@ -212,11 +215,10 @@ class AuthViewModel(
     private fun message(error: Throwable): String {
         val cause = (error as? HttpRequestException)?.cause ?: error
         return when (cause) {
-            is UnknownHostException -> "The sign-in server address couldn't be found. Please try again later."
-            is ConnectException -> "The sign-in server is unavailable. Please try again shortly."
-            is SocketTimeoutException -> "The sign-in request timed out. Please try again."
-            is SSLException -> "A secure connection to the sign-in server couldn't be established. Please try again later."
-            else -> if (error is HttpRequestException) "Couldn't reach the sign-in server. Please try again."
+            is UnknownHostException, is ConnectException -> "Can't reach RAVERS.IN. Check your internet and try again."
+            is SocketTimeoutException -> "This is taking too long. Check your internet and try again."
+            is SSLException -> "Couldn't connect safely. Check your phone's date and time, or try another network."
+            else -> if (error is HttpRequestException) "Can't reach RAVERS.IN. Check your internet and try again."
             else error.message ?: "Sign-in is temporarily unavailable. Please try again."
         }
     }

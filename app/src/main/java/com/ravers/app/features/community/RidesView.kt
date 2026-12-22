@@ -47,6 +47,7 @@ import com.ravers.app.app.Route
 import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvToastKind
 import com.ravers.app.core.components.RvBanner
+import com.ravers.app.core.components.RvBannerAboveList
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
@@ -134,17 +135,13 @@ fun RidesView(partyId: String, initialKind: RideKind) {
 
     Column(Modifier.fillMaxSize().background(Rv.Background)) {
         RvTopBar(onBack = { nav.pop() }, title = "Rides")
+        store.error?.let { RvBannerAboveList(it, onAction = { scope.launch { store.refresh() } }) }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 Modifier.widthIn(max = 560.dp).fillMaxSize(),
                 contentPadding = PaddingValues(top = RvSpace.xs, bottom = RvSpace.xxl),
                 verticalArrangement = Arrangement.spacedBy(RvSpace.l),
             ) {
-                store.error?.let { message ->
-                    item(key = "error", contentType = "banner") {
-                        RvBanner(message, gutter, actionTitle = "Retry", onAction = { scope.launch { store.refresh() } })
-                    }
-                }
                 item(key = "intro", contentType = "intro") {
                     Row(gutter, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
                         Text(

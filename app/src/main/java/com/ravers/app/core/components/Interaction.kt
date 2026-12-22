@@ -108,6 +108,9 @@ class RvHaptics(private val view: View) {
     /** Light tick: toggles, chip selection, swipe threshold crossed. */
     fun tick() = view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
 
+    /** Firmer tap: the main red and white buttons. */
+    fun press() = view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+
     /** Success: added to Vault, booking confirmed, it's a match. */
     fun confirm() = view.performHapticFeedback(
         if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.LONG_PRESS,

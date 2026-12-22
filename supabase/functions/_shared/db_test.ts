@@ -11,6 +11,8 @@ const MIGRATIONS = [
   "202611170007_organizer_roles.sql",
   "202611220012_gateway_orders.sql",
   "202611220013_gateway_checkout.sql",
+  "202612200033_payment_recheck.sql",
+  "202612200034_bank_refunds.sql",
 ].map((f) => new URL(`../../migrations/${f}`, import.meta.url));
 
 Deno.test("db: RPC_SIGNATURES match public.wallet_svc_* in the migration exactly (names, order, types)", async () => {

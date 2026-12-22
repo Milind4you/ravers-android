@@ -31,10 +31,16 @@ import com.ravers.app.features.organizer.PartyEditorStores
 import com.ravers.app.services.PartyEditing
 import com.ravers.app.services.PartyEditorService
 import com.ravers.app.features.till.TillStore
+import com.ravers.app.features.planner.PlannerStore
+import com.ravers.app.features.planner.appPlannerBrain
 import com.ravers.app.features.vault.VaultStore
 import com.ravers.app.features.vault.VaultTab
 import com.ravers.app.features.wallet.WalletStore
 import com.ravers.app.features.wallet.removePayShortcut
+import com.ravers.app.features.community.offline.OfflineGroupRepository
+import com.ravers.app.features.community.offline.OfflineChatControl
+import com.ravers.app.features.community.offline.OfflineMeshService
+import com.ravers.app.features.community.offline.OfflineNotifier
 import com.ravers.app.features.wishlist.WishlistStore
 import com.ravers.app.services.FilePurchaseHistoryCache
 import kotlinx.coroutines.CoroutineScope
@@ -47,7 +53,12 @@ import kotlinx.coroutines.cancel
  * selected tab and every tab's navigation stack.
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
-    val auth = AuthViewModel(viewModelScope)
+    val auth = AuthViewModel(viewModelScope, beforeSignOut = {
+        OfflineChatControl.get(app).setKeepOn(false)
+        OfflineMeshService.stop(app)
+        OfflineNotifier.clearAll(app)
+        OfflineGroupRepository.get(app).signOut()
+    })
 
     /** The signed-in user's stores. Rebuilt when the user changes, torn down on sign-out. */
     var session: AppSession? by mutableStateOf(null)
@@ -62,7 +73,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Called by MainActivity for the shortcut's open-Pay extra. */
     fun requestPay() {
         val current = session
-        if (current != null) current.pendingPay = true else pendingPay = true
+        if (current != null && current.guest == null) current.pendingPay = true else pendingPay = true
+        current?.guest?.ask()
     }
 
     /** A friends-group invite code from a `raverse://group/<code>` link that arrived before a session existed. */
@@ -71,28 +83,46 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Called by MainActivity for a `raverse://group/<code>` link. RootView opens the join screen. */
     fun requestJoinGroup(code: String) {
         val current = session
-        if (current != null) current.pendingGroupCode = code else pendingGroupCode = code
+        if (current != null && current.guest == null) current.pendingGroupCode = code else pendingGroupCode = code
+        current?.guest?.ask()
     }
 
+    /** The group from a tapped "new offline message" notification that arrived before a session existed. */
+    private var pendingOpenGroup: String? = null
+
+    /** Called by MainActivity for a tapped notification. RootView opens the chat. */
+    fun requestOpenGroup(groupId: String) {
+        val current = session
+        if (current != null && current.guest == null) current.pendingOpenGroup = groupId else pendingOpenGroup = groupId
+    }
+
+    /**
+     * The session for [userID], or for [GUEST_ID] while signed out. Signing in takes over what the guest was
+     * looking at and had saved. Signing out starts a fresh guest session.
+     */
     fun sessionFor(userID: String): AppSession {
-        session?.let { if (it.userID == userID) return it }
-        session?.close()
+        val previous = session
+        if (previous?.userID == userID) return previous
+        previous?.close()
         return AppSession(userID, getApplication(), CoroutineScope(viewModelScope.coroutineContext + SupervisorJob(viewModelScope.coroutineContext[kotlinx.coroutines.Job])))
             .also {
-                it.pendingPay = pendingPay
-                pendingPay = false
-                it.pendingGroupCode = pendingGroupCode
-                pendingGroupCode = null
+                val guest = it.guest
+                if (guest != null) {
+                    // A shortcut or invite link needs an account: ask now, and keep it for the session after.
+                    if (pendingPay || pendingGroupCode != null) guest.ask()
+                    // The pay shortcut belongs to the signed-in user's wallet.
+                    if (previous != null) runCatching { removePayShortcut(getApplication()) }
+                } else {
+                    it.pendingPay = pendingPay
+                    pendingPay = false
+                    it.pendingGroupCode = pendingGroupCode
+                    pendingGroupCode = null
+                    it.pendingOpenGroup = pendingOpenGroup
+                    pendingOpenGroup = null
+                    if (previous?.guest != null) it.takeOver(previous)
+                }
                 session = it
             }
-    }
-
-    fun endSession() {
-        val ended = session ?: return
-        ended.close()
-        session = null
-        // The pay shortcut belongs to the signed-in user's wallet.
-        runCatching { removePayShortcut(getApplication()) }
     }
 
     override fun onCleared() {
@@ -122,6 +152,15 @@ private fun paymentsFileName(userID: String) = "ravers_payments_${userID.lowerca
 class AppSession(val userID: String, context: Context, val scope: CoroutineScope) {
     private val appContext = context.applicationContext
     private val prefs = LocalPrefs(context, userID)
+
+    /** Set while nobody is signed in: what needs an account goes through it and asks for a sign-in. */
+    val guest: GuestGate? = if (userID == GUEST_ID) GuestGate() else null
+
+    /** True when signed out, and then the sign-in screen opens. Call it before anything that needs an account. */
+    fun needsSignIn(): Boolean {
+        guest?.ask() ?: return false
+        return true
+    }
     val localPrefs: LocalPrefs get() = prefs
 
     val vault = VaultStore(userID, cache = FilePurchaseHistoryCache(context))
@@ -130,6 +169,8 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     val matches = MatchStore(userID, scope, defaults = context.getSharedPreferences("raverse", Context.MODE_PRIVATE))
     val community = CommunityStore(CommunityService(), scope)
     val payments = PaymentMethodStore(userID)
+    /** The AI party planner's chat. */
+    val planner = PlannerStore(appPlannerBrain(), scope)
     val profile = ProfileViewModel(scope)
     /** 18+ gate: a confirmed adult is remembered here so the app opens offline. */
     val ageGate = AgeGateStore(
@@ -184,17 +225,44 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     fun openPartyEditorKeys(): Set<String> =
         navigators.values.flatMap { it.stack }.filterIsInstance<Route.PartyEditor>().map { PartyEditorStores.keyFor(it.id) }.toSet()
 
-    /** The app opens on Party. */
-    var selectedTab by mutableStateOf(AppTab.Party)
+    private var openTab by mutableStateOf(AppTab.Party)
+    /** The app opens on Party. Signed out, picking a tab that needs an account asks for a sign-in instead. */
+    var selectedTab: AppTab
+        get() = openTab
+        set(tab) {
+            if (guest != null && !guestCanOpen(tab)) guest.ask { it.selectedTab = tab } else openTab = tab
+        }
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
     var requestedVaultTab by mutableStateOf<VaultTab?>(null)
     /** Open Pay requested by the app-icon shortcut; RootView pushes Route.WalletPay and clears it. */
     var pendingPay by mutableStateOf(false)
     /** A group invite code from a deep link; RootView pushes Route.JoinGroup and clears it. */
     var pendingGroupCode by mutableStateOf<String?>(null)
-    val navigators: Map<AppTab, Navigator> = AppTab.entries.associateWith { Navigator() }
+    /** A group whose notification was tapped; RootView opens its chat and clears it. */
+    var pendingOpenGroup by mutableStateOf<String?>(null)
+    val navigators: Map<AppTab, Navigator> = AppTab.entries.associateWith {
+        Navigator { route ->
+            val open = guest == null || guestCanOpen(route)
+            if (!open) guest?.ask { it.navigators.getValue(it.selectedTab).push(route) }
+            open
+        }
+    }
+
+    /** Right after a sign-in: the tab, open pages and saves from [signedOut], then what they were trying to open. */
+    fun takeOver(signedOut: AppSession) {
+        selectedTab = signedOut.selectedTab
+        signedOut.navigators.forEach { (tab, nav) -> nav.stack.forEach(navigators.getValue(tab)::push) }
+        signedOut.bookmarks.ids.filterNot(bookmarks::isSaved).forEach(bookmarks::toggle)
+        signedOut.wishlist.products.filterNot(wishlist::contains).reversed().forEach(wishlist::toggle)
+        signedOut.prefs.clearUser()
+        signedOut.guest?.resumeOn(this)
+    }
 
     fun showVault(tab: VaultTab) {
+        if (guest != null) {
+            guest.ask { it.showVault(tab) }
+            return
+        }
         requestedVaultTab = tab
         navigators.getValue(AppTab.Vault).popToRoot()
         selectedTab = AppTab.Vault

@@ -1,5 +1,8 @@
 package com.ravers.app.features.partner
 
+import com.ravers.app.features.party.heldPassEvent
+import com.ravers.app.features.party.PartyRepository
+import androidx.compose.runtime.collectAsState
 import com.ravers.app.core.components.LocalTabBarInset
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -76,7 +79,6 @@ import com.ravers.app.app.Route
 import com.ravers.app.core.components.Chip
 import com.ravers.app.core.components.CircleIconButton
 import com.ravers.app.core.components.FullScreenCover
-import com.ravers.app.core.components.PartnerKeyTag
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonVariant
@@ -177,7 +179,10 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
     // Swipe or Community. Until you pick one it follows your passes (Community when you hold one for an
     // upcoming party), so passes that load a moment later still move it. Your pick is saved, so coming
     // back from a pushed screen lands on the same one.
-    val tickets = LocalVault.current.tickets
+    val partyFeed by PartyRepository.allEvents.collectAsState()
+    val booked = LocalVault.current.tickets
+    // Judged on the party as it is now: it may have moved since the pass was booked.
+    val tickets = remember(booked, partyFeed) { booked.map { it.copy(event = heldPassEvent(it, partyFeed)) } }
     val passDefault = remember(tickets) { PartnerSection.default(hasUpcomingPass(tickets, Clock.System.now())) }
     var picked by rememberSaveable { mutableStateOf<Int?>(null) }
     val section = picked ?: passDefault
@@ -195,7 +200,7 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
         val deckHeight = (viewport - with(density) { (headerPx + notesPx).toDp() } - RvSpace.s).coerceIn(440.dp, 620.dp)
         Column(Modifier.fillMaxSize()) {
           Column(Modifier.fillMaxWidth().onSizeChanged { headerPx = it.height }) {
-            RvRootTopBar("Partner") {
+            RvRootTopBar("Partner", logo = true) {
                 CrewPill(store.crewCount) { nav.push(Route.MatchesInbox) }
                 RvHeaderIconButton(RvIcons.Profile, "Your profile", onClick = goToProfile)
             }
@@ -244,7 +249,8 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
             }
             SwipeDeck(
                 store,
-                Modifier.height(deckHeight).fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.m),
+                Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter, vertical = RvSpace.m),
+                height = deckHeight,
                 onViewMatches = { nav.push(Route.MatchesInbox) },
             )
             Row(
@@ -295,8 +301,32 @@ private class DeckState {
 
 private val StampStyle = RvType.displayM
 
+/** No one left to swipe: centred title, line and the two ways on. */
 @Composable
-private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -> Unit) {
+private fun AllCaughtUp(scanning: Boolean, onScan: () -> Unit, onViewMatches: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .border(1.dp, Rv.Hairline12, RvRadius.shapeCard)
+            .padding(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.xxl, bottom = RvSpace.l),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            "You're All Caught Up",
+            style = RvType.displayM, color = Rv.Text, textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            "Scan again for ravers who just joined, or explore your matches.",
+            style = RvType.labelRegular, color = Rv.TextMuted, textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = RvSpace.m, bottom = RvSpace.xl).widthIn(max = 300.dp),
+        )
+        RvButton("Scan for nearby ravers", { if (!scanning) onScan() }, loading = scanning, loadingTitle = "Scanning…")
+        RvButton("View matches", onViewMatches, Modifier.padding(top = RvSpace.s), variant = RvButtonVariant.Ghost)
+    }
+}
+
+@Composable
+private fun SwipeDeck(store: MatchStore, modifier: Modifier, height: Dp, onViewMatches: () -> Unit) {
     val scope = rememberCoroutineScope()
     val deck = remember { DeckState() }
     val haptics = rememberHaptics()
@@ -353,7 +383,13 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
         }
     }
 
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+    // Nobody left: a card only as tall as what it says, so there is no empty box.
+    if (store.candidates.isEmpty() && store.hasCompletedFirstLoad) {
+        AllCaughtUp(store.isLoading, onScan = { scope.launch { store.refresh() } }, onViewMatches, modifier)
+        return
+    }
+
+    Column(Modifier.height(height).then(modifier), verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
         Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { widthPx = it.width.toFloat() }) {
             val visible = store.candidates.take(2)
             if (visible.isNotEmpty()) {
@@ -362,33 +398,7 @@ private fun SwipeDeck(store: MatchStore, modifier: Modifier, onViewMatches: () -
                 DeckEdge(Modifier.matchParentSize().padding(horizontal = RvSpace.m).offset(y = RvSpace.s))
             }
             when {
-                visible.isEmpty() && !store.hasCompletedFirstLoad -> DeckCardSkeleton(Modifier.fillMaxSize())
-                visible.isEmpty() -> Column(
-                    Modifier
-                        .fillMaxSize()
-                        .clip(RvRadius.shapeCard)
-                        .background(Rv.Background)
-                        .border(1.dp, Rv.Hairline12, RvRadius.shapeCard)
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = RvSpace.l),
-                    verticalArrangement = Arrangement.spacedBy(RvSpace.s, Alignment.CenterVertically),
-                ) {
-                    RvEmptyState(
-                        "waveform", "You're all caught up", "Scan again for ravers who just joined, or explore your matches.",
-                    )
-                    RvButton(
-                        "Scan for nearby ravers",
-                        { if (!store.isLoading) scope.launch { store.refresh() } },
-                        modifier = Modifier.padding(horizontal = RvSpace.gutter),
-                        loading = store.isLoading,
-                        loadingTitle = "Scanning…",
-                    )
-                    RvButton(
-                        "View matches", onViewMatches,
-                        modifier = Modifier.padding(horizontal = RvSpace.gutter),
-                        variant = RvButtonVariant.Ghost,
-                    )
-                }
+                visible.isEmpty() -> DeckCardSkeleton(Modifier.fillMaxSize())
                 else -> {
                     // Bottom card first so the top card draws over it.
                     for (index in visible.indices.reversed()) {
@@ -766,7 +776,7 @@ private fun MatchTile(modifier: Modifier, accent: Color, content: @Composable ()
 fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}, goToProfile: () -> Unit = {}) {
     Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
       Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
-        RvRootTopBar("Partner") {
+        RvRootTopBar("Partner", logo = true) {
             RvHeaderIconButton(RvIcons.Profile, "Your profile", onClick = goToProfile)
         }
         Column(
@@ -794,18 +804,17 @@ fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}, 
                 )
             }
 
-            RvSectionHeader("How to unlock")
+            RvSectionHeader("How to get in")
             UnlockOption(
                 number = "01",
                 title = "Order from the drop",
-                body = "Any RAVERS.IN order unlocks Partner as soon as it's placed. Pieces that unlock Partner carry the tag below.",
-                tag = { PartnerKeyTag() },
+                body = "Any RAVERS.IN order opens Partner as soon as it's placed.",
             ) { RvButton("Shop the drop", goToStore, leadingSymbol = "bag") }
             Spacer(Modifier.height(RvSpace.l))
             UnlockOption(
                 number = "02",
                 title = "Book a party pass",
-                body = "A paid, confirmed pass unlocks Partner while it's active, and puts you in that night's group chat.",
+                body = "A paid, confirmed pass opens Partner while it's active, and puts you in that night's group chat.",
             ) { RvButton("Book a pass", goToParties, variant = RvButtonVariant.Secondary, leadingSymbol = "ticket") }
 
             RvSectionHeader("What's inside")

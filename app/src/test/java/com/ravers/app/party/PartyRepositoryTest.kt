@@ -3,7 +3,6 @@ package com.ravers.app.party
 import com.ravers.app.features.party.PartyFeed
 import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.party.PartyServing
-import com.ravers.app.features.party.WarehouseRoom
 import com.ravers.app.features.party.planFor
 import com.ravers.app.core.model.Event
 import kotlinx.coroutines.runBlocking
@@ -100,12 +99,13 @@ class PartyRepositoryTest {
         assertEquals(listOf("night-a"), PartyRepository.events.value.map { it.id })
     }
 
-    @Test fun planComesFromTheRowElseTheWarehouseRoom() = runBlocking {
+    /** Nobody drew a room for this party, so it has no map. An invented one would send people to the wrong spot. */
+    @Test fun aPartyWithoutASavedPlanHasNoMap() = runBlocking {
         install(Fake(feed(row("night-a"))))
         PartyRepository.refresh()
-        assertEquals("floor", PartyRepository.plan("night-a").passZones["ga"])
-        assertEquals(WarehouseRoom.zones, PartyRepository.plan("night-a").zones)
-        assertEquals(WarehouseRoom, PartyRepository.plan("unknown-id"))
+        assertNull(PartyRepository.plan("night-a"))
+        assertNull(PartyRepository.plan("unknown-id"))
+        assertNull(planFor(PartyRepository.event("night-a")!!))
     }
 
     @Test fun anUnreadableRemainingMapDoesNotLoseTheParties() = runBlocking {
@@ -124,9 +124,9 @@ class PartyRepositoryTest {
     @Test fun aVenuePlanRoundTripsThroughTheCache() = runBlocking {
         install(Fake(feed(planRow)))
         PartyRepository.refresh()
-        val live = PartyRepository.plan("night-p")
+        val live = PartyRepository.plan("night-p")!!
         install(Fake()) // cold start from the cache
-        val cached = PartyRepository.plan("night-p")
+        val cached = PartyRepository.plan("night-p")!!
         assertEquals(live, cached)
         assertEquals(listOf("vip"), cached.zones.map { it.id })
         assertEquals("vip", cached.passZones["ga"])
@@ -153,9 +153,7 @@ class PartyRepositoryTest {
     }
 
     @Test fun hostedRavesHaveNoMap() {
-        val hosted = com.ravers.app.features.party.curatedEvents().first().copy(id = "hosted-rave-123")
-        assertNull(planFor(hosted))
-        assertEquals(WarehouseRoom, planFor(hosted.copy(id = "unknown-party")))
+        assertNull(planFor(com.ravers.app.features.party.curatedEvents().first().copy(id = "hosted-rave-123")))
     }
 
     @Test fun stateIsLoadedOnlyWithTheServerFeed() {

@@ -18,13 +18,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import com.ravers.app.app.LocalCommunity
+import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonSize
 import com.ravers.app.core.components.RvButtonVariant
 import com.ravers.app.core.components.RvCard
-import com.ravers.app.core.components.RvInlineError
 import com.ravers.app.core.components.RvSectionHeader
+import com.ravers.app.core.components.RvToastKind
 import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.model.HiddenPost
 import com.ravers.app.core.theme.Rv
@@ -41,10 +42,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun HiddenPostsSection(modifier: Modifier = Modifier) {
     val store = LocalCommunity.current
+    val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     var posts by remember { mutableStateOf<List<HiddenPost>?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    var actionError by remember { mutableStateOf<String?>(null) }
     var busyId by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableStateOf(0) }
 
@@ -60,7 +61,6 @@ fun HiddenPostsSection(modifier: Modifier = Modifier) {
       RvSectionHeader("Hidden posts")
       Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         loadError?.let { RvBanner("Couldn't load the hidden posts. $it", actionTitle = "Retry", onAction = { attempt++ }) }
-        actionError?.let { RvInlineError(it) }
         val list = posts
         when {
             list == null && loadError == null -> Skeleton(Modifier.fillMaxWidth().height(96.dp), RvRadius.shapeCard)
@@ -70,10 +70,9 @@ fun HiddenPostsSection(modifier: Modifier = Modifier) {
                     HiddenPostCard(post, busy = busyId == post.id) {
                         if (busyId != null) return@HiddenPostCard
                         busyId = post.id
-                        actionError = null
                         scope.launch {
                             val problem = try { store.unhide(post.id) } finally { busyId = null }
-                            if (problem == null) posts = posts?.filterNot { it.id == post.id } else actionError = problem
+                            if (problem == null) posts = posts?.filterNot { it.id == post.id } else toaster?.show(problem, RvToastKind.Error)
                         }
                     }
                 }

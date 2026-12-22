@@ -38,8 +38,8 @@ android {
         applicationId = "com.ravers.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 17
-        versionName = "1.17"
+        versionCode = 27
+        versionName = "1.27"
 
         buildConfigField("String", "SUPABASE_URL", "\"${secrets.getProperty("SUPABASE_URL", "")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secrets.getProperty("SUPABASE_ANON_KEY", "")}\"")
@@ -87,6 +87,10 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        // BouncyCastle (from :mesh) ships an OSGi manifest that clashes with another library's copy.
+        resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+    }
 }
 
 // A Play bundle must never be signed with the debug key.
@@ -97,6 +101,8 @@ tasks.matching { it.name == "bundleRelease" }.configureEach {
 }
 
 dependencies {
+    // Offline friends group chat over the RAVERS Bluetooth mesh (BitChat based). See docs/offline-groups-protocol.md.
+    implementation(project(":mesh"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -135,6 +141,9 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.okhttp)
     implementation(libs.cashfree.pg)
+
+    // Already comes with Compose as 1.3.1, which skips src/main/baseline-prof.txt on Android 15 and later.
+    constraints { implementation("androidx.profileinstaller:profileinstaller:1.4.0") }
 
     testImplementation(libs.junit)
 }

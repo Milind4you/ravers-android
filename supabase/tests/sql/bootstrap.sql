@@ -138,6 +138,12 @@ create table if not exists public.profiles (
 alter table public.profiles enable row level security;
 revoke all on public.profiles from public, anon, authenticated;
 
+-- vault.decrypted_secrets: minimal stub of Supabase Vault's view (only the columns 202612200033 reads). Empty: the
+-- migration makes its key only where the supabase_vault extension exists, so tests add their own.
+create schema if not exists vault;
+create table if not exists vault.decrypted_secrets (name text, decrypted_secret text);
+revoke all on vault.decrypted_secrets from public, anon, authenticated, service_role;
+
 -- storage.buckets / storage.objects: minimal stubs of Supabase Storage's tables (only the columns the
 -- migrations touch), so the party-posters bucket and its policies (202611210010) apply locally. Storage
 -- itself (uploads, public URLs) is not exercised here.

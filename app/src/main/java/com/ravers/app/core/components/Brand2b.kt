@@ -75,16 +75,16 @@ object ShareCopy {
 // ───────────────────────── Labels ─────────────────────────
 
 /**
- * Eyebrow: a 6dp Signal dot, an 8 gap, then [text] in spaced capitals (Eyebrow style, Signal text
+ * Eyebrow: [text] in spaced capitals (Eyebrow style, Signal text
  * colour). Pass natural case; it is uppercased here and read aloud as [contentDescription] (the text
- * as written by default). One line, ellipsis. A status that is not live (pending, declined, a product
- * name) passes `dot = false` and [color] = Muted, so red stays for live marks.
+ * as written by default). One line, ellipsis. Only something live passes `dot = true`, which
+ * puts a 6dp Signal dot in front. A status that is not live passes [color] = Muted.
  */
 @Composable
 fun RvEyebrow(
     text: String,
     modifier: Modifier = Modifier,
-    dot: Boolean = true,
+    dot: Boolean = false,
     color: Color = Rv.RedText,
     contentDescription: String = text,
 ) {
@@ -112,6 +112,7 @@ fun RvSectionHeader(
     subtitle: String? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    actionButton: Boolean = false,
     top: Dp = RvSpace.section,
     bottom: Dp = RvSpace.l,
 ) {
@@ -128,7 +129,15 @@ fun RvSectionHeader(
             )
             if (subtitle != null) Text(subtitle, style = RvType.label, color = Rv.TextMuted, modifier = Modifier.layoutId(SubtitleId))
             if (action != null) {
-                TextAction(action.first, action.second, Modifier.layoutId(ActionId), color = Rv.TextMuted, contentDescription = "${action.first}, $title")
+                if (actionButton) {
+                    RvButton(
+                        action.first, action.second, Modifier.layoutId(ActionId),
+                        variant = RvButtonVariant.Outline, size = RvButtonSize.Small, fillWidth = false,
+                        contentDescription = "${action.first}, $title",
+                    )
+                } else {
+                    TextAction(action.first, action.second, Modifier.layoutId(ActionId), color = Rv.TextMuted, contentDescription = "${action.first}, $title")
+                }
             }
         },
         modifier = modifier.fillMaxWidth(),
@@ -166,18 +175,31 @@ private const val ActionId = "action"
  * happening right now (a party that is on).
  */
 @Composable
-fun RvTag(text: String, modifier: Modifier = Modifier, dot: Boolean = false, contentDescription: String = text) {
+fun RvTag(
+    text: String,
+    modifier: Modifier = Modifier,
+    dot: Boolean = false,
+    contentDescription: String = text,
+    status: Boolean = false,
+) {
+    // [status] marks a held state ("Your pass"): a soft Success fill and a tick instead of an outline,
+    // so it reads as a fact about you, not a button to press.
+    val ink = if (status) Rv.Success else Rv.TextMuted
     Row(
         modifier
             .clearAndSetSemantics { this.contentDescription = contentDescription }
-            .border(1.dp, Rv.Hairline14, RvRadius.shapePill)
+            .then(
+                if (status) Modifier.background(Rv.Success.copy(alpha = 0.14f), RvRadius.shapePill)
+                else Modifier.border(1.dp, Rv.Hairline14, RvRadius.shapePill),
+            )
             // The tracking adds space after the last letter, so the end side gets 2 less to look centred.
             .padding(start = RvSpace.s, end = RvSpace.s - RvSpace.xxs, top = RvSpace.xxs, bottom = RvSpace.xxs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(RvSpace.xs + RvSpace.xxs),
     ) {
         if (dot) Box(Modifier.size(6.dp).clip(CircleShape).background(Rv.Red))
-        Text(text.uppercase(), style = RvType.eyebrow, color = Rv.TextMuted, maxLines = 1)
+        if (status) Icon(RvIcons.Done, null, tint = ink, modifier = Modifier.size(12.dp))
+        Text(text.uppercase(), style = RvType.eyebrow, color = ink, maxLines = 1)
     }
 }
 
@@ -245,6 +267,7 @@ fun RvOutlinedPill(
     leading: ImageVector? = null,
     contentDescription: String? = null,
     leadingContent: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
 ) {
     Box(
         modifier
@@ -262,7 +285,10 @@ fun RvOutlinedPill(
                 .heightIn(min = 44.dp)
                 .widthIn(min = 44.dp)
                 .border(1.dp, Rv.Hairline14, RvRadius.shapePill)
-                .padding(start = when { leadingContent != null -> RvSpace.s; leading != null -> RvSpace.m; else -> RvSpace.l }, end = RvSpace.l),
+                .padding(
+                    start = when { leadingContent != null -> RvSpace.s; leading != null -> RvSpace.m; else -> RvSpace.l },
+                    end = if (trailingContent != null) RvSpace.s else RvSpace.l,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(RvSpace.s, Alignment.CenterHorizontally),
         ) {
@@ -270,6 +296,7 @@ fun RvOutlinedPill(
             leadingContent?.invoke()
             // One line; a long balance at 200% font scale ends in an ellipsis rather than spilling.
             Text(text, style = RvType.labelStrong.copy(fontFeatureSettings = "tnum"), color = Rv.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            trailingContent?.invoke()
         }
     }
 }
@@ -351,8 +378,8 @@ fun RvShareCard(
 
 // ───────────────────────── Sign-off ─────────────────────────
 
-/** The logo art has a margin left of the R; the sign-off shifts it by this so the R lines up with the text. */
-private val WordmarkInset = 6.dp
+/** The logo art has a margin left of the R; shift it left by this so the R lines up with the text. */
+internal fun wordmarkInset(width: Dp): Dp = width * (46f / 800f)
 
 /** The RAVERS.IN wordmark (the bundled logo art, cropped to its lettering). [width] sets its size. */
 @Composable
@@ -409,7 +436,7 @@ fun RvSignOff(
         )
         if (showWordmark) {
             Spacer(Modifier.height(RvSpace.xl))
-            RvWordmark(Modifier.offset(x = -WordmarkInset))
+            RvWordmark(Modifier.offset(x = -wordmarkInset(112.dp)))
         }
     }
 }

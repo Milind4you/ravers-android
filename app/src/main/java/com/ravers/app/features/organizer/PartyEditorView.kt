@@ -17,13 +17,16 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -43,9 +46,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.ravers.app.app.LocalNavigator
 import com.ravers.app.app.LocalSession
 import com.ravers.app.core.components.CircleIconButton
+import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonSize
@@ -79,6 +82,7 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.checkout.withPassGst
 import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.profile.LabeledField
@@ -179,18 +183,22 @@ fun PartyEditorView(id: String?) {
     PartyEditorScreen(store, onBack = { nav.pop() })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
     val session = LocalSession.current
     val context = LocalContext.current
+    val toaster = LocalToaster.current
+    val focus = LocalFocusManager.current
     var step by rememberSaveable { mutableStateOf(EditorStep.Details) }
-    var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    // A message closes the keyboard to be seen: a poster can fail while something else is being typed.
+    LaunchedEffect(store.message) { if (store.message != null) focus.clearFocus() }
 
     fun after(result: SaveResult?, done: String) {
         when (result) {
-            is SaveResult.Saved -> notice = done
-            is SaveResult.Invalid -> { notice = null; result.problems.firstOrNull()?.let { step = stepOf(it.field) } }
-            else -> notice = null
+            is SaveResult.Saved -> toaster?.show(done)
+            is SaveResult.Invalid -> result.problems.firstOrNull()?.let { step = stepOf(it.field) }
+            else -> Unit // the store's message says why
         }
     }
 
@@ -200,7 +208,6 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
             store.posterFailed(null)
             return@rememberLauncherForActivityResult
         }
-        notice = null
         val appContext = context.applicationContext
         session.scope.launch {
             val jpeg = try {
@@ -231,22 +238,22 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
             onSelect = { step = EditorStep.entries[it] },
             modifier = Modifier.padding(horizontal = RvSpace.gutter),
         )
+        // Above the list, so it is seen on every step. As the list's own first line it would sit out of sight (see StaleNotice).
+        // Not while typing: it would push the field behind the keyboard.
+        store.message?.takeIf { !WindowInsets.isImeVisible }?.let {
+            RvBanner(it, Modifier.widthIn(max = 560.dp).padding(horizontal = RvSpace.gutter, vertical = RvSpace.s))
+        }
         LazyColumn(
             Modifier.widthIn(max = 560.dp).fillMaxSize(),
             contentPadding = PaddingValues(start = RvSpace.gutter, end = RvSpace.gutter, top = RvSpace.s, bottom = RvSpace.xxxl),
             verticalArrangement = Arrangement.spacedBy(RvSpace.l),
         ) {
             if (store.readOnly) item(key = "cancelled") { RvBanner(PartyEditorStore.CANCELLED, symbol = "rv.info") }
-            store.message?.let { m -> item(key = "message") { RvBanner(m) } }
-            notice?.let { n ->
-                item(key = "notice") {
-                    Text(n, style = RvType.label, color = Rv.Success, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                }
-            }
             when (step) {
                 EditorStep.Details -> detailsStep(
                     store,
                     onPickPoster = {
+                        focus.clearFocus()
                         // The id stops following the name from here until the upload ends.
                         if (store.beginPoster()) {
                             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -265,7 +272,7 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
                     },
                     onUnpublish = {
                         session.scope.launch {
-                            if (store.setStatus("draft")) notice = "Unpublished. It's a draft again."
+                            if (store.setStatus("draft")) toaster?.show("Unpublished. It's a draft again.")
                         }
                     },
                     onGoTo = { step = it },
@@ -304,7 +311,7 @@ private fun PartyEditorScreen(store: PartyEditorStore, onBack: () -> Unit) {
             confirmTitle = "Cancel party",
             dismissTitle = "Keep party",
             onConfirm = {
-                session.scope.launch { if (store.confirmCancel()) notice = "Party cancelled. Pass holders get Rave Tokens back." }
+                session.scope.launch { if (store.confirmCancel()) toaster?.show("Party cancelled. Pass holders get Rave Tokens back.") }
             },
             onDismiss = { store.dismissCancel() },
             loading = store.busy,
@@ -516,6 +523,7 @@ private fun LazyListScope.passesStep(store: PartyEditorStore) {
                         label = "Price (₹)", value = price, placeholder = "799",
                         onChange = { v -> price = v.filter(Char::isDigit).take(7); store.setPassPrice(i, price.toIntOrNull() ?: 0) },
                         modifier = Modifier.weight(1f), keyboard = KeyboardType.Number, enabled = store.canEditPrice(i),
+                        hint = pass.price.takeIf { it > 0 }?.let { "Buyers pay ${Fmt.rupees(withPassGst(it))} with GST" },
                         error = store.errorFor("passes.price", i),
                     )
                     var capacity by rememberSaveable(rowKey) { mutableStateOf(if (pass.capacity > 0) pass.capacity.toString() else "") }

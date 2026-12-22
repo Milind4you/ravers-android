@@ -29,6 +29,7 @@ class VaultStore(
         private set
     var orders by mutableStateOf<List<Order>>(emptyList())
         private set
+    /** Paid passes only: a booking joins this list once its payment is done, never before. */
     var tickets by mutableStateOf<List<Ticket>>(emptyList())
         private set
     var isLoading by mutableStateOf(false)
@@ -54,7 +55,7 @@ class VaultStore(
         if (id != null) {
             runCatching { cache?.load(id) }.getOrNull()?.let {
                 orders = it.orders
-                tickets = it.tickets
+                tickets = it.tickets.filter(Ticket::wasPaid)
             }
         }
     }
@@ -127,7 +128,7 @@ class VaultStore(
                 failures += "Orders: " + it.message
             }
             savedTickets.onSuccess {
-                tickets = it
+                tickets = it.filter(Ticket::wasPaid)
                 ticketsAreCurrent = true
             }.onFailure {
                 ticketsAreCurrent = false
@@ -240,12 +241,20 @@ class VaultStore(
         }
     }
 
+    // Saves the booking to pay for. It stays out of [tickets] until [ticketPaid].
     // Verify with Supabase even when a previous booking is cached locally. A retry sends the same id, so the
     // server returns that booking instead of creating another.
     suspend fun bookTicket(id: String, event: Event, tier: Pass, quantity: Int = 1): Ticket = write {
-        val ticket = service.bookTicket(id, event, tier, quantity)
+        service.bookTicket(id, event, tier, quantity).also { if (it.wasPaid) keep(it) }
+    }
+
+    /** The server confirmed the payment for [ticket]: it becomes a pass. Ignored while it is unpaid. */
+    fun ticketPaid(ticket: Ticket) {
+        if (ticket.wasPaid) keep(ticket)
+    }
+
+    private fun keep(ticket: Ticket) {
         tickets = listOf(ticket) + tickets.filterNot { it.id == ticket.id }
         saveHistory()
-        ticket
     }
 }

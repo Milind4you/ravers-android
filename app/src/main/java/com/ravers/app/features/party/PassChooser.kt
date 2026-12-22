@@ -24,9 +24,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.Price
 import com.ravers.app.core.components.RvButton
+import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.pressable
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.theme.Rv
@@ -34,6 +34,8 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.checkout.PASS_GST_NOTE
+import com.ravers.app.features.checkout.withPassGst
 
 /** Whether [pass] can still be bought (null remaining means no limit is shown). */
 internal fun passOpen(pass: Pass): Boolean = (pass.remaining ?: 1) > 0
@@ -97,9 +99,10 @@ internal fun PassChooser(
                 )
             }
         }
+        if (sorted.any { it.price > 0 }) Text(PASS_GST_NOTE, style = RvType.caption, color = Rv.TextMuted)
         if (onBuy != null) {
             RvButton(
-                if (chosen != null) "Get ${chosen.name} · ${Fmt.rupees(chosen.price)}" else "Sold out",
+                if (chosen != null) "Get ${chosen.name} · ${Fmt.rupees(withPassGst(chosen.price))}" else "Sold out",
                 { chosen?.let(onBuy) },
                 enabled = chosen != null && !busy,
                 leadingSymbol = "ticket",
@@ -138,7 +141,7 @@ private fun PassRow(pass: Pass, plan: VenuePlan?, selected: Boolean, choosable: 
                         .pressable(role = Role.RadioButton, pressedScale = 0.98f, focusShape = shape, onClick = onPick)
                 } else {
                     Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = listOfNotNull(pass.name, Fmt.rupees(pass.price), left).joinToString(", ")
+                        contentDescription = listOfNotNull(pass.name, Fmt.rupees(withPassGst(pass.price)), left).joinToString(", ")
                     }
                 },
             )
@@ -167,7 +170,7 @@ private fun PassRow(pass: Pass, plan: VenuePlan?, selected: Boolean, choosable: 
             }
         }
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Price(pass.price, color = if (soldOut) Rv.TextDim else Rv.Text)
+            Price(withPassGst(pass.price), color = if (soldOut) Rv.TextDim else Rv.Text)
             left?.let {
                 Text(
                     it,

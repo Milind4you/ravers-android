@@ -4,10 +4,12 @@ import com.ravers.app.core.model.Event
 import com.ravers.app.core.model.LineupSlot
 import com.ravers.app.core.model.Pass
 import com.ravers.app.core.model.UserProfile
+import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
+import kotlin.time.Duration.Companion.hours
 
 /** Id prefix of the signed-in host's own rave, which is shown in the feed but not bookable yet. */
 const val HOSTED_RAVE_PREFIX = "hosted-rave-"
@@ -34,7 +36,7 @@ class PartyViewModel {
         }
 
     fun eventsFor(genre: String): List<Event> =
-        if (genre == ALL) events else events.filter { genre in it.genres }
+        soonestFirst(if (genre == ALL) events else events.filter { genre in it.genres })
 
     companion object {
         const val ALL = "All"
@@ -61,6 +63,12 @@ class PartyViewModel {
     }
 }
 
+/** Parties still to come (or on right now), soonest first. Finished ones follow, the latest first. */
+internal fun soonestFirst(events: List<Event>, now: Instant = Clock.System.now()): List<Event> {
+    val (finished, upcoming) = events.partition { (it.endsAt ?: (it.date + 12.hours)) <= now }
+    return upcoming.sortedBy { it.date } + finished.sortedByDescending { it.date }
+}
+
 /**
  * The current date for an event: the server party's `starts_at` (a ticket's booking-time snapshot can be
  * stale, e.g. after the organizer moved the night), falling back to [Event.date] for anything the repository
@@ -73,8 +81,8 @@ private val CatalogZone = TimeZone.of("Asia/Kolkata")
 
 internal fun curatedEvents(): List<Event> {
     fun doors(id: String): Instant = when (id) {
-        "evt-void-frequency" -> LocalDateTime(2026, 11, 28, 21, 0).toInstant(CatalogZone)
-        else -> LocalDateTime(2026, 11, 29, 21, 0).toInstant(CatalogZone)
+        "evt-void-frequency" -> LocalDateTime(2027, 1, 16, 21, 0).toInstant(CatalogZone)
+        else -> LocalDateTime(2027, 1, 23, 21, 0).toInstant(CatalogZone)
     }
 
     return listOf(

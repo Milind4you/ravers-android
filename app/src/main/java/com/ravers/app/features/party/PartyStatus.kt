@@ -17,6 +17,10 @@ fun partyChip(event: Event, listed: Boolean, cancelled: Boolean): String? = when
  */
 fun heldPassEvent(ticket: Ticket, feed: List<Event>): Event = feed.firstOrNull { it.id == ticket.event.id } ?: ticket.event
 
+/** Why a paid pass can't get you in because its party is off, or null. Shown on the door pass. */
+fun cancelledPartyNote(ticket: Ticket, cancelledIds: Set<String>): String? =
+    if (ticket.isActive && ticket.event.id in cancelledIds) "This party is cancelled. Not valid for entry" else null
+
 /** The server says no seats are left in this pass. A pass the server doesn't count (`remaining == null`) isn't sold out. */
 val Pass.isSoldOut: Boolean get() = remaining == 0
 val Pass.isSelectable: Boolean get() = !isSoldOut

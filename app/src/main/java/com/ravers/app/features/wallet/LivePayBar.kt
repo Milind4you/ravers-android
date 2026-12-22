@@ -55,7 +55,6 @@ import com.ravers.app.BuildConfig
 import com.ravers.app.MainActivity
 import com.ravers.app.R
 import com.ravers.app.app.LocalSession
-import com.ravers.app.core.model.PaymentMode
 import com.ravers.app.app.LocalVault
 import com.ravers.app.core.components.RaveTokens
 import com.ravers.app.core.components.RaveTokenAmount
@@ -141,8 +140,7 @@ fun rememberLiveEvent(): LiveEvent? {
     val store = LocalSession.current.wallet
     val vault = LocalVault.current
     val events = store.events
-    // PaymentMode.TEST changes whether a pending pass counts as active.
-    val held = remember(vault.tickets, PaymentMode.TEST) { vault.tickets.filter { it.isActive }.map { it.event.id }.toSet() }
+    val held = remember(vault.tickets) { vault.tickets.filter { it.isActive }.map { it.event.id }.toSet() }
     var now by remember { mutableStateOf(Clock.System.now()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(held, events, lifecycle) {

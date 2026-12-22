@@ -36,7 +36,7 @@ class TokenPayMessagesTest {
             "Connect to pay with Rave Tokens.",
             com.ravers.app.features.checkout.tokenSaveError(com.ravers.app.services.CommerceException(com.ravers.app.services.CommerceException.CONNECT_FAILED), "fb"),
         )
-        assertEquals("Sold out", com.ravers.app.features.checkout.tokenSaveError(RuntimeException("Sold out"), "fb"))
+        assertEquals("Sold out", com.ravers.app.features.checkout.tokenSaveError(com.ravers.app.services.CommerceException("Sold out"), "fb"))
         assertEquals("fb", com.ravers.app.features.checkout.tokenSaveError(RuntimeException(), "fb"))
     }
 }

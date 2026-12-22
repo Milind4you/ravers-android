@@ -9,6 +9,8 @@ import com.ravers.app.core.wallet.PartyPassList
 import com.ravers.app.core.wallet.PartyPassSetRequest
 import com.ravers.app.core.wallet.PartySales
 import com.ravers.app.core.wallet.PartySalesRequest
+import com.ravers.app.core.wallet.PaymentAlertList
+import com.ravers.app.core.wallet.PaymentAlertSetRequest
 import com.ravers.app.core.wallet.SpendResult
 import com.ravers.app.core.wallet.WalletJson
 import com.ravers.app.core.wallet.WalletResult
@@ -44,6 +46,14 @@ interface OrganizerServicing {
     /** `public.party_sales(p_eid)`: ticket sales at party [eid] by pass type and by day. */
     suspend fun partySales(eid: Int): WalletResult<PartySales> =
         WalletResult.Approved(PartySales(ok = false, code = "NOT_ADMIN"))
+
+    /** `public.payment_alerts()` (super admin only): payments something went wrong with. */
+    suspend fun paymentAlerts(): WalletResult<PaymentAlertList> =
+        WalletResult.Approved(PaymentAlertList(ok = false, code = "NOT_ADMIN"))
+
+    /** `public.payment_alert_set(p_id, p_sorted)` (super admin only): mark a payment as sorted, or undo that. */
+    suspend fun setPaymentAlert(id: Long, sorted: Boolean): WalletResult<SpendResult> =
+        WalletResult.Approved(SpendResult(ok = false, code = "NOT_ADMIN"))
 }
 
 class OrganizerService(private val expectedUserID: String? = null) : OrganizerServicing {
@@ -89,6 +99,18 @@ class OrganizerService(private val expectedUserID: String? = null) : OrganizerSe
         val (client, _) = verifiedClient(expectedUserID)
         val body = client.postgrest.rpc("party_sales", PartySalesRequest(eid)).data
         WalletJson.decodeFromString(PartySales.serializer(), body)
+    }
+
+    override suspend fun paymentAlerts(): WalletResult<PaymentAlertList> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("payment_alerts").data
+        WalletJson.decodeFromString(PaymentAlertList.serializer(), body)
+    }
+
+    override suspend fun setPaymentAlert(id: Long, sorted: Boolean): WalletResult<SpendResult> = walletRpcResult(TAG) {
+        val (client, _) = verifiedClient(expectedUserID)
+        val body = client.postgrest.rpc("payment_alert_set", PaymentAlertSetRequest(id, sorted)).data
+        WalletJson.decodeFromString(SpendResult.serializer(), body)
     }
 
     private companion object {

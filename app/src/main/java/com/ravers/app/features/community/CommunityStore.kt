@@ -15,7 +15,9 @@ import com.ravers.app.core.model.RideMode
 import com.ravers.app.core.model.RideRequest
 import com.ravers.app.core.model.SquadCreated
 import com.ravers.app.core.model.Topic
+import com.ravers.app.features.match.ChatItem
 import com.ravers.app.features.match.ChatLine
+import com.ravers.app.features.match.Delivery
 import com.ravers.app.features.match.OutgoingMessage
 import com.ravers.app.features.match.SendState
 import com.ravers.app.features.match.mergeLines
@@ -335,6 +337,18 @@ class CommunityStore(
     }
 }
 
+private fun serverChatLine(m: GroupMessage): ChatLine {
+    val item = when (m.kind) {
+        "image" -> ChatItem.Photo
+        "voice" -> ChatItem.Voice(m.durationMs ?: 0)
+        "sticker" -> ChatItem.Sticker(m.sticker.orEmpty())
+        "location" -> if (m.lat != null && m.lng != null) ChatItem.Location(m.lat, m.lng) else null
+        else -> null
+    }
+    val text = if (item == null) m.preview else m.body.orEmpty()
+    return ChatLine(m.id, text, m.isMine, if (m.isMine) "You" else m.sender.name, m.sentAt ?: m.createdAt, delivery = Delivery.Server, item = item)
+}
+
 /** One group or ride chat: polled messages plus optimistic sends that never lose what was typed. */
 class GroupChatStore(
     private val groupId: String,
@@ -353,7 +367,7 @@ class GroupChatStore(
 
     val lines: List<ChatLine>
         get() = mergeLines(
-            messages.map { ChatLine(it.id, it.preview, it.isMine, if (it.isMine) "You" else it.sender.name, it.createdAt) },
+            messages.map(::serverChatLine),
             outbox,
         )
 

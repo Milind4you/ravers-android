@@ -156,4 +156,15 @@ class FakeOrganizerService : OrganizerServicing {
 
     override suspend fun setPass(email: String, enabled: Boolean) =
         passSetReply.also { passSets += email to enabled }
+
+    var alertsReply: WalletResult<com.ravers.app.core.wallet.PaymentAlertList> =
+        WalletResult.Approved(com.ravers.app.core.wallet.PaymentAlertList(ok = true))
+    var alertSetReply: WalletResult<SpendResult> = WalletResult.Approved(SpendResult(ok = true))
+    /** (id, sorted) per `payment_alert_set` call. */
+    val alertSets = mutableListOf<Pair<Long, Boolean>>()
+
+    override suspend fun paymentAlerts() = alertsReply
+
+    override suspend fun setPaymentAlert(id: Long, sorted: Boolean) =
+        alertSetReply.also { alertSets += id to sorted }
 }
