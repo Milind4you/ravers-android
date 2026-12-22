@@ -100,7 +100,6 @@ private fun PreviewHeaderControls() = Frame {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.s)) {
         RvTag("Beta")
-        RvTag("New")
         RvTag("Soon")
     }
 }

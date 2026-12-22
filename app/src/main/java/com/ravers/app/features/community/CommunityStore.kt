@@ -58,6 +58,9 @@ class CommunityStore(
     /** My friends group for this party, if I have one. */
     var squad by mutableStateOf<GroupSummary?>(null)
         private set
+    /** Every friends group I am in, for Offline Groups. Null until the server has answered once. */
+    var friendGroups by mutableStateOf<List<GroupSummary>?>(null)
+        private set
     var moderator by mutableStateOf(false)
         private set
     var loading by mutableStateOf(false)
@@ -308,6 +311,19 @@ class CommunityStore(
         val r = service.createSquad(clean, p)
         if (r is CommunityResult.Ok) refreshSquad(p)
         return r
+    }
+
+    /** Reads [friendGroups]. A failure keeps the list as it was and comes back in plain words. */
+    suspend fun loadFriendGroups(): String? = when (val r = service.myGroups()) {
+        is CommunityResult.Ok -> { friendGroups = r.value.filter { it.kind == "squad" }; null }
+        is CommunityResult.Failed -> r.message
+    }
+
+    /** A friends group that is not about one party (Offline Groups), as on iPhone. */
+    suspend fun createGroup(name: String): CommunityResult<SquadCreated> {
+        val clean = name.trim()
+        if (clean.isEmpty() || clean.length > GROUP_NAME_MAX) return invalid()
+        return service.createSquad(clean, null)
     }
 
     /** Joins by invite code. A failure comes back to the screen that asked; it does not touch [error]. */

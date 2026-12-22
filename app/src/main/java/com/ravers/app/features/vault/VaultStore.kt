@@ -79,6 +79,12 @@ class VaultStore(
         get() = partnerOpen || orders.any { it.id in verifiedOrderIDs && it.grantsPartnerAccess } ||
             (ticketsAreCurrent && tickets.any { it.isActive })
 
+    /**
+     * The server can't be reached, and the last list it gave this phone holds a paid pass (checked in or not).
+     * Keeps Offline Groups open with no internet; it never opens the rest of Partner.
+     */
+    val hasSavedPass: Boolean get() = !ticketsAreCurrent && tickets.any { it.grantsEventChat }
+
     val isShowingSavedOrders: Boolean get() = !ordersAreCurrent && orders.isNotEmpty()
     val isShowingSavedTickets: Boolean get() = !ticketsAreCurrent && tickets.isNotEmpty()
 

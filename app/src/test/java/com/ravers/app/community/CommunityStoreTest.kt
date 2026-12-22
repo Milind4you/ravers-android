@@ -14,6 +14,11 @@ import com.ravers.app.core.model.RideRequest
 import com.ravers.app.core.model.SquadCreated
 import com.ravers.app.core.model.Topic
 import com.ravers.app.features.community.CommunityStore
+import com.ravers.app.features.community.GROUP_NAME_MAX
+import com.ravers.app.features.community.offlineGroupsLine
+import com.ravers.app.features.community.offline.OfflineGroupLine
+import com.ravers.app.features.community.offline.OfflineGroupRef
+import com.ravers.app.features.community.offline.offlineGroupLines
 import com.ravers.app.services.CommunityResult
 import com.ravers.app.services.CommunityServicing
 import kotlinx.coroutines.CompletableDeferred
@@ -67,10 +72,14 @@ private class FakeCommunity : CommunityServicing {
     override suspend fun answerSeat(rideId: String, riderId: String, accept: Boolean) = ok()
     override suspend fun closeRide(rideId: String, open: Boolean) = ok()
     override suspend fun rideRequests(rideId: String) = CommunityResult.Ok(emptyList<RideRequest>())
-    override suspend fun myGroups() = CommunityResult.Ok(emptyList<GroupSummary>())
+    var groups: CommunityResult<List<GroupSummary>> = CommunityResult.Ok(emptyList())
+    val created = mutableListOf<Pair<String, String?>>()
+    override suspend fun myGroups() = groups
     override suspend fun group(groupId: String): CommunityResult<CommunityGroup> = error("unused")
-    override suspend fun createSquad(name: String, partyId: String): CommunityResult<SquadCreated> =
-        writeFails ?: CommunityResult.Ok(SquadCreated("g", "EC80F4"))
+    override suspend fun createSquad(name: String, partyId: String?): CommunityResult<SquadCreated> {
+        created += name to partyId
+        return writeFails ?: CommunityResult.Ok(SquadCreated("g", "EC80F4"))
+    }
     override suspend fun joinGroup(code: String): CommunityResult<JoinedGroup> = writeFails ?: CommunityResult.Ok(JoinedGroup("g"))
     override suspend fun leaveGroup(groupId: String) = ok()
     override suspend fun messages(groupId: String, before: Instant?) = CommunityResult.Ok(emptyList<GroupMessage>())
@@ -231,6 +240,56 @@ class CommunityStoreTest {
         fake.writeFails = offline
         s.launch { assertEquals(offline, store.createSquad("Crew")) }
         assertNull(store.error)
+    }
+
+    private fun group(id: String, kind: String) = GroupSummary(id = id, kind = kind, name = id, createdAt = t0)
+
+    @Test fun offlineGroups_listsOnlyFriendGroups() {
+        val fake = FakeCommunity()
+        val s = scope()
+        val store = CommunityStore(fake, s)
+        fake.groups = CommunityResult.Ok(listOf(group("friends", "squad"), group("car", "ride"), group("seat", "ticket")))
+        s.launch { assertNull(store.loadFriendGroups()) }
+        assertEquals(listOf("friends"), store.friendGroups?.map { it.id })
+    }
+
+    /** No internet at the venue: the groups already on screen stay, and the board keeps its own error. */
+    @Test fun offlineGroups_failureKeepsTheListAndTheBoardErrorAlone() {
+        val fake = FakeCommunity()
+        val s = scope()
+        val store = CommunityStore(fake, s)
+        fake.groups = CommunityResult.Ok(listOf(group("friends", "squad")))
+        s.launch { store.loadFriendGroups() }
+        fake.groups = offline
+        s.launch { assertEquals(offline.message, store.loadFriendGroups()) }
+        assertEquals(listOf("friends"), store.friendGroups?.map { it.id })
+        assertNull(store.error)
+    }
+
+    @Test fun offlineGroup_isMadeWithoutAPartyAndNeedsAName() {
+        val fake = FakeCommunity()
+        val s = scope()
+        val store = CommunityStore(fake, s)
+        s.launch { assertTrue(store.createGroup("   ") is CommunityResult.Failed) }
+        s.launch { assertTrue(store.createGroup("x".repeat(GROUP_NAME_MAX + 1)) is CommunityResult.Failed) }
+        s.launch { assertTrue(store.createGroup("  Front left ") is CommunityResult.Ok) }
+        assertEquals(listOf<Pair<String, String?>>("Front left" to null), fake.created)
+    }
+
+    /** With no internet the server has not answered, so the phone's own list has to show. */
+    @Test fun offlineGroups_showTheSavedOnesUntilTheServerAnswers() {
+        val saved = listOf(OfflineGroupRef("a", "squad", "Front left"), OfflineGroupRef("b", "ride", "Car"))
+        assertEquals(listOf(OfflineGroupLine("a", "Front left", null)), offlineGroupLines(null, saved))
+        assertEquals(emptyList<OfflineGroupLine>(), offlineGroupLines(emptyList(), saved))
+        val g = group("c", "squad").copy(members = 2, partyName = "Bassment 004")
+        assertEquals("2 people · Bassment 004", offlineGroupLines(listOf(g), saved).single().detail)
+        assertEquals("see you there", offlineGroupLines(listOf(g.copy(lastMessage = "see you there")), saved).single().detail)
+    }
+
+    @Test fun offlineGroupsLine_countsGroups() {
+        assertEquals("Group chat with your crew, with or without signal.", offlineGroupsLine(0))
+        assertEquals("1 group · works with or without signal", offlineGroupsLine(1))
+        assertEquals("3 groups · works with or without signal", offlineGroupsLine(3))
     }
 
     @Test fun join_networkFailure_returnsNetworkMessageNotInviteInvalid() {

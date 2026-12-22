@@ -89,6 +89,8 @@ sealed interface Route {
     /** Join a friends group by invite [code] (null opens the empty join form). */
     data class JoinGroup(val code: String?) : Route
 
+    /** My friends groups, making one and joining one. Twin of iOS SquadsHomeView. */
+    data object OfflineGroups : Route
     /** Offline chat: the switch, battery help, limits and my phones. */
     data object OfflineChat : Route
 
@@ -133,6 +135,7 @@ fun RouteContent(route: Route) {
         is Route.GroupChat -> GroupChatView(route.groupId, route.title, route.kind)
         is Route.FriendGroup -> FriendGroupView(route.groupId)
         is Route.JoinGroup -> JoinGroupView(route.code)
+        Route.OfflineGroups -> com.ravers.app.features.community.offline.OfflineGroupsView()
         Route.OfflineChat -> com.ravers.app.features.community.offline.OfflineChatView()
     }
 }

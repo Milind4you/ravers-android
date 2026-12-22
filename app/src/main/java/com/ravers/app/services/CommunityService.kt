@@ -180,7 +180,8 @@ interface CommunityServicing {
     // Groups
     suspend fun myGroups(): CommunityResult<List<GroupSummary>>
     suspend fun group(groupId: String): CommunityResult<CommunityGroup>
-    suspend fun createSquad(name: String, partyId: String): CommunityResult<SquadCreated>
+    /** [partyId] is null for a group that is not about one party. */
+    suspend fun createSquad(name: String, partyId: String?): CommunityResult<SquadCreated>
     suspend fun joinGroup(code: String): CommunityResult<JoinedGroup>
     suspend fun leaveGroup(groupId: String): CommunityResult<Unit>
     suspend fun messages(groupId: String, before: Instant?): CommunityResult<List<GroupMessage>>
@@ -334,7 +335,7 @@ class CommunityService : CommunityServicing {
             }
         }
 
-    override suspend fun createSquad(name: String, partyId: String) =
+    override suspend fun createSquad(name: String, partyId: String?) =
         call(CommunityOp.CreateSquad, "community_create_squad", buildJsonObject {
             put("p_name", name)
             put("p_party", partyId)

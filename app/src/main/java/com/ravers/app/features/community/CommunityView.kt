@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -111,6 +112,7 @@ import com.ravers.app.core.theme.RvRadius
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.features.community.offline.OfflineGroupRepository
 import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.profile.monogram
 import com.ravers.app.core.components.RvToastKind
@@ -155,6 +157,7 @@ fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
     var gate by remember { mutableStateOf<String?>(null) }
     if (ready && gate != null) gate = null
 
+    val appContext = LocalContext.current
     var picker by remember { mutableStateOf(false) }
     var composing by remember { mutableStateOf(false) }
     var groupSheet by remember { mutableStateOf(false) }
@@ -167,6 +170,8 @@ fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
     val posts = remember(store.posts, store.topic) { visiblePosts(store.posts, store.topic) }
     val clock = remember(store.posts) { Clock.System.now() }
     val counts = remember(store.rides, store.posts) { tileCounts(store.rides, Clock.System.now()) }
+    val groupCount = rememberOfflineGroupCount()
+    LaunchedEffect(auth.userID) { if (auth.userID != null) store.loadFriendGroups() }
     var loadingMore by remember { mutableStateOf(false) }
     val gutter = Modifier.padding(horizontal = RvSpace.gutter)
     val compose: () -> Unit = { if (!ready) gate = GATE_POST else composing = true }
@@ -176,14 +181,13 @@ fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
     var entered by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) { entered = true }
 
-    val context = LocalContext.current
     val share = {
         val text = crewShareText(party?.name, store.squad?.inviteCode, ShareCopy.message)
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        runCatching { appContext.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         Unit
     }
 
@@ -204,11 +208,15 @@ fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
                 onChoose = { picker = true },
             )
         }
+        item(key = "offline", contentType = "offline") {
+            val play = remember { !entered }
+            OfflineGroupsRow(groupCount, gutter.padding(top = RvSpace.m).rvEntrance(1, play)) { nav.push(Route.OfflineGroups) }
+        }
         if (party != null) {
             item(key = "features", contentType = "features") {
                 val play = remember { !entered }
                 CommunityFeatureGrid(
-                    modifier = gutter.padding(top = RvSpace.m).rvEntrance(1, play),
+                    modifier = gutter.padding(top = RvSpace.m).rvEntrance(2, play),
                     onTickets = { nav.push(Route.CommunityTickets(party.id)) },
                     onCarpools = { nav.push(Route.CommunityRides(party.id, RideKind.Carpool)) },
                     onLostFound = { nav.push(Route.CommunityLostFound(party.id)) },
@@ -504,6 +512,25 @@ private fun PartyPickerSheet(
         }
     }
 }
+
+/** My friends groups: the server's count, or the groups this phone remembers until it answers. */
+@Composable
+internal fun rememberOfflineGroupCount(): Int {
+    val context = LocalContext.current
+    val saved = remember { OfflineGroupRepository.get(context) }
+    val ready by saved.ready.collectAsState()
+    return LocalCommunity.current.friendGroups?.size ?: remember(ready) { saved.known().count { it.kind == "squad" } }
+}
+
+/** Opens Offline Groups, as on iPhone. */
+@Composable
+internal fun OfflineGroupsRow(groups: Int, modifier: Modifier, onClick: () -> Unit) {
+    RvFeatureRow(icon = Icons.Outlined.Sensors, title = "Offline Groups", body = offlineGroupsLine(groups), onClick = onClick, modifier = modifier)
+}
+
+internal fun offlineGroupsLine(groups: Int): String =
+    if (groups == 0) "Group chat with your crew, with or without signal."
+    else "${Fmt.count(groups, "group")} · works with or without signal"
 
 /**
  * Extra Tickets, Carpools and Lost & Found as three square tiles: a red filled icon over a bold

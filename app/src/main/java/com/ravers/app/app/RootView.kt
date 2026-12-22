@@ -78,6 +78,7 @@ import com.ravers.app.features.auth.LoadingScreen
 import com.ravers.app.features.home.HomeView
 import com.ravers.app.features.onboarding.WelcomeView
 import com.ravers.app.features.partner.PartnerLockedView
+import com.ravers.app.features.partner.PartnerOfflineView
 import com.ravers.app.features.partner.PartnerView
 import com.ravers.app.features.party.PartyView
 import com.ravers.app.features.party.scheduledDate
@@ -336,6 +337,8 @@ private fun MainTabView(session: AppSession) {
                             AppTab.Partner -> NavigationStack(nav) {
                                 when {
                                     vault.hasPartnerAccess -> PartnerView(goToProfile = { session.selectedTab = AppTab.Profile })
+                                    // No internet, but this phone holds a pass: the groups still open.
+                                    vault.hasSavedPass -> PartnerOfflineView(goToProfile = { session.selectedTab = AppTab.Profile })
                                     vault.isLoading && !vault.ordersAreCurrent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RvLoader() }
                                     else -> PartnerLockedView(
                                         goToStore = { session.selectedTab = AppTab.Home },

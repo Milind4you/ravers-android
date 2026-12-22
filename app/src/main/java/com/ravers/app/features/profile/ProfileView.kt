@@ -262,7 +262,7 @@ fun ProfileView() {
                         if (superAdmin) {
                             RvFeatureRow(
                                 RvIcons.of("doc.text"), "Party requests", hostPendingLine(hostAdmin.pending),
-                                onClick = { nav.push(Route.HostRequests) }, tag = if ((hostAdmin.pending ?: 0) > 0) "New" else null,
+                                onClick = { nav.push(Route.HostRequests) },
                             )
                             RvFeatureRow(RvIcons.of("person.2"), "Organizers", "Everyone who asked to host, and what their parties took", onClick = { nav.push(Route.HostOrganizers) })
                         }

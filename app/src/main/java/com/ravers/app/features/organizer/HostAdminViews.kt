@@ -104,7 +104,7 @@ private fun LazyListScope.hostStates(list: List<*>?, error: String?, retry: () -
 @Composable
 internal fun HostAdminEntries(pending: Int?, onRequests: () -> Unit, onEarnings: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
-        RvFeatureRow(RvIcons.of("doc.text"), "Party requests", hostPendingLine(pending), onClick = onRequests, tag = if ((pending ?: 0) > 0) "New" else null)
+        RvFeatureRow(RvIcons.of("doc.text"), "Party requests", hostPendingLine(pending), onClick = onRequests)
         RvFeatureRow(RvIcons.of("indianrupeesign.circle"), "Organizer earnings", "Tickets and Rave Tokens per organizer", onClick = onEarnings)
     }
 }
