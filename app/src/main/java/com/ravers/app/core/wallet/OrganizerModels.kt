@@ -51,6 +51,10 @@ data class PartyTotals(
     /** People on paid passes of the party. */
     val expected: Int = 0,
     val admins: List<AdminTotal> = emptyList(),
+    /** The caller may edit this party and see its sales (202612230038). */
+    @SerialName("can_edit") val canEdit: Boolean = false,
+    /** The caller may change this party's team and choose who can edit. */
+    @SerialName("can_manage") val canManage: Boolean = false,
 )
 
 /**
@@ -71,9 +75,24 @@ data class AdminTotal(
     @SerialName("checked_in") val checkedIn: Int = 0,
     /** Passes this admin scanned in. */
     @SerialName("check_ins") val checkIns: Int = 0,
+    /** They may edit the party (202612230038). Always true for the organizer. */
+    @SerialName("can_edit") val canEdit: Boolean = false,
+    /** They asked to host the party or created it, and are on its team. */
+    @SerialName("is_organizer") val isOrganizer: Boolean = false,
 )
 
-/** `public.party_admin_set(p_eid, p_email, p_add)` arguments (super admin only). */
+/** `public.party_member_edit_set(p_eid, p_user, p_can_edit)` arguments (super admins and the organizer). */
+@Serializable
+data class PartyEditSetRequest(
+    @SerialName("p_eid") val eid: Int,
+    @SerialName("p_user") val userId: String,
+    @SerialName("p_can_edit") val canEdit: Boolean,
+)
+
+@Serializable
+data class PartyEditSetReply(val ok: Boolean, val code: String? = null)
+
+/** `public.party_admin_set(p_eid, p_email, p_add)` arguments (super admins and the organizer). */
 @Serializable
 data class PartyAdminSetRequest(
     @SerialName("p_eid") val eid: Int,

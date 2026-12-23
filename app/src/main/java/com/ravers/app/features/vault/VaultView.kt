@@ -1,5 +1,10 @@
 package com.ravers.app.features.vault
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.WalkthroughOverlay
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.TourPage
+import com.ravers.app.features.onboarding.LocalTour
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideOutVertically
@@ -203,6 +208,22 @@ fun VaultView(
     val session = LocalSession.current
     LaunchedEffect(Unit) { session.confirmPendingPayments() }
     if (walletEnabled && shownTab == VaultTab.Passes) WalletFreshness()
+    // The app tour opens a pass and closes it again, also when somebody taps Next instead.
+    val tour = LocalTour.current
+    var tourOpened by remember { mutableStateOf(false) }
+    LaunchedEffect(tour?.step?.spot) {
+        val step = tour?.step
+        if (pushed) return@LaunchedEffect
+        if (step?.tab == AppTab.Vault) selectedTab = VaultTab.Passes
+        if (step?.page == TourPage.Qr) {
+            tourOpened = true
+            if (qrTicketID == null) qrTicketID = vault.tickets.firstOrNull { it.qr != null }?.id
+            if (qrTicketID == null) tour.index?.let(tour::skipMissing)
+        } else if (tourOpened) {
+            tourOpened = false
+            qrTicketID = null
+        }
+    }
     LaunchedEffect(requestedTab) {
         requestedTab?.let {
             selectedTab = it
@@ -324,7 +345,7 @@ fun VaultView(
                             state = sectionState(vault.tickets.isEmpty(), vault.ticketsAreCurrent, vault.hasLoaded, vault.isLoading),
                             showingSaved = vault.isShowingSavedTickets && vault.hasLoaded && !vault.isLoading,
                             onRetry = ::reload,
-                            onShowQr = { qrTicketID = it.id },
+                            onShowQr = { qrTicketID = it.id; tour?.pressed(TourSpot.Qr) },
                             onOpenChat = { nav.push(Route.EventChat(heldPassEvent(it, PartyRepository.allEvents.value))) },
                             onPayKicks = { nav.push(Route.WalletPay) },
                             onLoadKicks = { showLoadKicks = true },
@@ -390,8 +411,10 @@ fun VaultView(
             tickets = qrPasses,
             initialID = openPassID ?: "",
             onPageChange = { qrTicketID = it },
-            onClose = { qrTicketID = null },
+            onClose = { qrTicketID = null; tour?.pressed(TourSpot.CloseQr) },
         )
+        // The pass covers the app, so the tour is drawn on it as well.
+        tour?.let { WalkthroughOverlay(it, onPass = true) }
     }
     FullScreenCover(checkoutIDs != null, onDismiss = { checkoutIDs = null }) {
         CheckoutFlowView(
@@ -593,7 +616,7 @@ private fun LazyListScope.passesSection(
             RvErrorState("Check your connection and try again.", onRetry, title = "Couldn't load your passes", inset = 0.dp)
         }
         SectionState.Empty -> item(key = "passes-empty") {
-            PassesEmptyState(onFindParty, mentionTokens = mentionTokens, modifier = Modifier.rvEntrance(firstEntranceIndex, play = playEntrance))
+            PassesEmptyState(onFindParty, mentionTokens = mentionTokens, modifier = Modifier.rvEntrance(firstEntranceIndex, play = playEntrance).tourSpot(TourSpot.NoPass))
         }
         SectionState.Content -> {
             if (showingSaved) {
@@ -601,6 +624,7 @@ private fun LazyListScope.passesSection(
                     RvBanner("Showing saved bookings. Refreshing when connected.", actionTitle = "Retry", onAction = onRetry)
                 }
             }
+            val firstQr = tickets.firstOrNull { it.qr != null }?.id
             itemsIndexed(tickets, key = { _, it -> "ticket-${it.id}" }, contentType = { _, _ -> "ticket" }) { i, ticket ->
                 // Null unless the wallet is visible and this pass's event is an open wallet event.
                 val kicks = rememberEventKicks(ticket.event.id)
@@ -612,6 +636,7 @@ private fun LazyListScope.passesSection(
                     onPayKicks = onPayKicks,
                     onLoadKicks = onLoadKicks,
                     modifier = Modifier.animateItem().rvEntrance(firstEntranceIndex + i, play = playEntrance),
+                    cardModifier = Modifier.tourSpot(TourSpot.Qr.takeIf { ticket.id == firstQr }),
                 )
             }
         }
@@ -704,6 +729,7 @@ private fun PassStub(
     onShowQr: () -> Unit,
     onOpenChat: () -> Unit,
     modifier: Modifier = Modifier,
+    cardModifier: Modifier = Modifier,
     kicks: EventKicks? = null,
     onPayKicks: () -> Unit = {},
     onLoadKicks: () -> Unit = {},
@@ -725,6 +751,7 @@ private fun PassStub(
             statusLabel = listOfNotNull(chip, ticket.entryNote, if (ended) "Ended" else null).joinToString(" · ").ifEmpty { null },
             onClick = onShowQr.takeIf { ticket.qr != null },
             onClickLabel = "Show pass QR",
+            modifier = cardModifier,
         )
         if (ticket.grantsEventChat) {
             TextAction("Open event group", onOpenChat, Modifier.offset(x = -RvSpace.xs), trailingSymbol = "rv.chevron.right")
@@ -764,7 +791,7 @@ private fun DoorPassScreen(
             Modifier.fillMaxWidth().padding(start = RvSpace.xs, end = RvSpace.gutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RvIconButton("rv.close", contentDescription = "Close pass", onClick = onClose)
+            RvIconButton("rv.close", contentDescription = "Close pass", onClick = onClose, modifier = Modifier.tourSpot(TourSpot.CloseQr))
             Spacer(Modifier.weight(1f))
             if (tickets.isNotEmpty()) {
                 Text(

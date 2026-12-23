@@ -3,6 +3,7 @@ package com.ravers.app.features.organizer
 import com.ravers.app.core.model.PartyRow
 import com.ravers.app.core.wallet.PartyPassRow
 import com.ravers.app.core.wallet.PartyTotals
+import com.ravers.app.core.wallet.PassState
 import kotlinx.datetime.Instant
 import kotlin.time.Duration.Companion.hours
 
@@ -20,7 +21,7 @@ private val TONIGHT_WINDOW = 18.hours
 /** A party with no end time is treated as over this long after it starts. */
 internal val DEFAULT_LENGTH = 12.hours
 
-/** One party on the board. [eid] is set when it has wallet totals; [pageId] when the caller can edit its page. */
+/** One party on the board. [eid] is set when it has wallet totals; [pageId] when the caller can see its page. */
 data class BoardParty(
     val key: String,
     val eid: Int?,
@@ -50,7 +51,7 @@ fun partyPhase(pageStatus: String?, startsAt: Instant?, endsAt: Instant?, now: I
 }
 
 /**
- * Joins [totals] and editable [pages] into one list, each party once, sorted by section and then by date
+ * Joins [totals] and [pages] into one list, each party once, sorted by section and then by date
  * (soonest first, except Past, which shows the latest first).
  */
 fun organizerBoard(totals: List<PartyTotals>, pages: List<PartyRow>, now: Instant): List<BoardParty> {
@@ -102,6 +103,8 @@ fun boardStatusLabel(p: BoardParty): String = when {
     p.phase == PartyPhase.Draft -> "Draft"
     p.phase == PartyPhase.Past -> "Ended"
     p.phase == PartyPhase.Tonight -> "Tonight"
+    // Its page is hidden from this team member, who can't edit it, so the app can't say it is live.
+    p.pageStatus == null -> "Upcoming"
     else -> "Live"
 }
 
@@ -173,3 +176,36 @@ fun organizerPeople(totals: List<PartyTotals>, passes: List<PartyPassRow>): List
     }
     return people.values.sortedBy { personLabel(it).lowercase() }
 }
+
+/** What lets someone run parties: the teams they are on and an unused party pass, each with the account's email. */
+data class OrganizerAccess(
+    /** (party eid, the account's email) for every party they are a current admin of. */
+    val teams: List<Pair<Int, String>>,
+    val partyNames: List<String>,
+    /** The account's email while they hold an unused party pass. */
+    val passEmail: String?,
+) {
+    val isEmpty: Boolean get() = teams.isEmpty() && passEmail == null
+}
+
+/**
+ * The access of [userId]. The emails are the account's own, never the contact email typed in a Host a Party
+ * request: that can be a different one, and the server looks people up by account.
+ */
+fun organizerAccess(totals: List<PartyTotals>, passes: List<PartyPassRow>, userId: String): OrganizerAccess {
+    val on = totals.mapNotNull { party ->
+        val email = party.admins.firstOrNull { it.isPartyAdmin && it.userId.equals(userId, ignoreCase = true) }?.email
+        if (email.isNullOrBlank()) null else Triple(party.eid, email, party.name)
+    }
+    val pass = passes.firstOrNull { it.userId.equals(userId, ignoreCase = true) && it.state == PassState.Unused }
+    return OrganizerAccess(on.map { it.first to it.second }, on.map { it.third }, pass?.email?.takeIf { it.isNotBlank() })
+}
+
+/** What removing somebody with [access] does, for the question before it. */
+fun removeOrganizerMessage(name: String, access: OrganizerAccess): String = listOfNotNull(
+    access.partyNames.takeIf { it.isNotEmpty() }?.let { "$name can no longer edit, check in guests or take payments at ${it.joinToString(", ")}." },
+    access.passEmail?.let { "Their unused party pass is taken back." },
+    "Their parties and past takings stay.",
+    // The server adds a host back to the team whenever their party is published.
+    access.partyNames.takeIf { it.isNotEmpty() }?.let { "If you unpublish a party they asked to host and publish it again, they are added back." },
+).joinToString(" ")

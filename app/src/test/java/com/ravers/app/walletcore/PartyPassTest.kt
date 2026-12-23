@@ -16,7 +16,7 @@ import com.ravers.app.features.organizer.OrganizerStore
 import com.ravers.app.features.organizer.autoOpenParty
 import com.ravers.app.features.organizer.canCreateParty
 import com.ravers.app.features.organizer.canOpenEditor
-import com.ravers.app.features.organizer.editablePartyRows
+import com.ravers.app.features.organizer.ownPartyRows
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
 import org.junit.Assert.assertEquals
@@ -71,11 +71,11 @@ class PartyPassTest {
         assertEquals(1, store.passes.size)
     }
 
-    @Test fun superAdminsEditEveryPageOrganizersOnlyTheirs() {
+    @Test fun superAdminsSeeEveryPageOrganizersOnlyTheirs() {
         val rows = listOf(row("mine"), row("theirs"))
         val ov = OrganizerOverview(ok = true, role = "admin", parties = listOf(party("mine")))
-        assertEquals(listOf("mine", "theirs"), editablePartyRows(WalletRole.SuperAdmin, rows, ov).map { it.id })
-        assertEquals(listOf("mine"), editablePartyRows(WalletRole.Admin, rows, ov).map { it.id })
+        assertEquals(listOf("mine", "theirs"), ownPartyRows(WalletRole.SuperAdmin, rows, ov).map { it.id })
+        assertEquals(listOf("mine"), ownPartyRows(WalletRole.Admin, rows, ov).map { it.id })
     }
 
     @Test fun createShowsForSuperAdminsAndPassHolders() {
@@ -87,7 +87,7 @@ class PartyPassTest {
     }
 
     @Test fun theEditorOpensOnlyForPartiesTheCallerCanEdit() {
-        val ov = OrganizerOverview(ok = true, role = "admin", parties = listOf(party("mine")))
+        val ov = OrganizerOverview(ok = true, role = "admin", parties = listOf(party("mine").copy(canEdit = true)))
         assertTrue(canOpenEditor(WalletRole.Admin, ov, "mine"))
         assertFalse(canOpenEditor(WalletRole.Admin, ov, "theirs"))
         assertFalse("no pass: no new party", canOpenEditor(WalletRole.Admin, ov, null))

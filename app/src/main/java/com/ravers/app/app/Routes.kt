@@ -54,6 +54,10 @@ sealed interface Route {
     data class HostPartyReport(val userId: String, val requestId: String?, val partyId: String?) : Route
     data object DjApply : Route
     data object HelpSupport : Route
+    /** Everyone: tell the team something, and see its replies. */
+    data object Feedback : Route
+    /** Super admins: what people told the team. */
+    data object FeedbackInbox : Route
     data object AccountSettings : Route
     /** Staff till (wallet flag + staff role only). */
     data object Till : Route
@@ -118,6 +122,8 @@ fun RouteContent(route: Route) {
         is Route.HostPartyReport -> com.ravers.app.features.organizer.HostPartyReportView(route.userId, route.requestId, route.partyId)
         Route.DjApply -> DjApplyView()
         Route.HelpSupport -> HelpSupportView()
+        Route.Feedback -> com.ravers.app.features.feedback.SendFeedbackView()
+        Route.FeedbackInbox -> com.ravers.app.features.feedback.FeedbackInboxView()
         Route.AccountSettings -> AccountSettingsView()
         Route.Till -> TillEntry()
         is Route.WalletPay -> WalletPayEntry()

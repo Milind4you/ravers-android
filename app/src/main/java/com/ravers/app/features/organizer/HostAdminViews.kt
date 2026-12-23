@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,12 +69,14 @@ import com.ravers.app.core.theme.Rv
 import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
+import com.ravers.app.core.wallet.WalletRole
 import com.ravers.app.features.profile.LabeledField
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /*
- * Super admins: Party requests (approve into a draft party, or turn down with a reason), Organizers (everyone who
- * asked to host, with their takings) and Organizer earnings. The server checks super admin on every call.
+ * Super admins: Party requests (approve into a draft party, or turn down with a reason), Organizers (payment alerts,
+ * earnings, party passes, everyone who asked to host with their takings, and hidden posts) and Organizer earnings. The server checks super admin on every call.
  */
 
 private fun Context.openHost(uri: String) {
@@ -98,15 +101,6 @@ private fun LazyListScope.hostStates(list: List<*>?, error: String?, retry: () -
         }
     }
     return false
-}
-
-/** The super admin's two rows on the Organizer screen. */
-@Composable
-internal fun HostAdminEntries(pending: Int?, onRequests: () -> Unit, onEarnings: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
-        RvFeatureRow(RvIcons.of("doc.text"), "Party requests", hostPendingLine(pending), onClick = onRequests)
-        RvFeatureRow(RvIcons.of("indianrupeesign.circle"), "Organizer earnings", "Tickets and Rave Tokens per organizer", onClick = onEarnings)
-    }
 }
 
 /** The line under "Party requests". */
@@ -264,31 +258,60 @@ internal fun HostRequestCard(
 @Composable
 fun HostOrganizersView() {
     val nav = LocalNavigator.current
-    val store = LocalSession.current.hostAdmin
+    val session = LocalSession.current
+    val store = session.hostAdmin
+    val teams = session.organizer
     val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
-    HostRefresh(store, everyMs = 30_000L) { store.loadOrganizers() }
-    HostListPage("Organizers", onBack = { nav.pop() }, refresh = { store.loadOrganizers() }) {
+    // Each on its own, so a slow one doesn't hold back the others.
+    suspend fun load() = coroutineScope {
+        launch { teams.refresh() }
+        launch { teams.refreshPasses() }
+        launch { teams.refreshAlerts() }
+        launch { store.loadOrganizers() }
+        Unit
+    }
+    HostRefresh(store, teams, everyMs = 30_000L) { load() }
+    HostListPage("Organizers", onBack = { nav.pop() }, refresh = { load() }) {
+        // Only once the server has said so.
+        val overview = teams.overview?.takeIf { overviewRole(it) == WalletRole.SuperAdmin }
+        if (overview != null) {
+            item(key = "alerts") { PaymentAlertsCard(teams.alerts, teams.alertsError, onClick = { nav.push(Route.OrganizerAlerts) }) }
+            item(key = "earnings") {
+                Column(verticalArrangement = Arrangement.spacedBy(RvSpace.l)) {
+                    RvFeatureRow(RvIcons.of("indianrupeesign.circle"), "Organizer earnings", "Tickets and Rave Tokens per organizer", onClick = { nav.push(Route.HostEarnings) })
+                    GrandTotal(overview.parties)
+                }
+            }
+            item(key = "passes") { PartyPassForm(teams) }
+        } else teams.error?.let { problem ->
+            item(key = "tools-error") { RvBanner("Couldn't load payment alerts and party passes. $problem", actionTitle = "Retry", onAction = { scope.launch { load() } }) }
+        }
         val all = store.organizers
         val shown = hostStates(all, store.organizersError, retry = { scope.launch { store.loadOrganizers() } }) {
             RvEmptyState("person.2", "No organizers yet", "Anyone who asks to host a party shows here.", inset = 0.dp)
         }
-        if (!shown) return@HostListPage
-        val list = all.orEmpty()
-        item(key = "all") {
-            RvCard(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
-                Text("All organizers", style = RvType.label, color = Rv.TextMuted)
-                RaveTokenAmount(list.sumOf { it.tokens }, Modifier.padding(top = RvSpace.xs), numberStyle = RvType.displayM)
-                Text(
-                    "${Fmt.count(list.size, "organizer")}, ${list.sumOf { it.count(HostPartyStatus.Published) + it.otherParties.size }} live, ${list.sumOf { it.count(HostPartyStatus.Pending) }} waiting for review",
-                    style = RvType.label, color = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.xs),
-                )
+        if (shown) {
+            val list = all.orEmpty()
+            item(key = "all") {
+                RvCard(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                    Text("All organizers", style = RvType.label, color = Rv.TextMuted)
+                    RaveTokenAmount(list.sumOf { it.tokens }, Modifier.padding(top = RvSpace.xs), numberStyle = RvType.displayM)
+                    Text(
+                        "${Fmt.count(list.size, "organizer")}, ${list.sumOf { it.count(HostPartyStatus.Published) + it.otherParties.size }} live, ${list.sumOf { it.count(HostPartyStatus.Pending) }} waiting for review",
+                        style = RvType.label, color = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.xs),
+                    )
+                }
             }
+            item(key = "search") { RvTextField(query, { query = it }, label = "Search", placeholder = "Name, email, phone or party", leadingSymbol = "rv.search") }
+            val found = list.filter { it.matches(query) }
+            if (found.isEmpty()) item(key = "none") { Text("No organizer matches \"${query.trim()}\".", style = RvType.label, color = Rv.TextMuted) }
+            items(found, key = { it.userId }) { o -> OrganizerCard(o) { nav.push(Route.HostOrganizer(o.userId)) } }
         }
-        item(key = "search") { RvTextField(query, { query = it }, label = "Search", placeholder = "Name, email, phone or party", leadingSymbol = "rv.search") }
-        val found = list.filter { it.matches(query) }
-        if (found.isEmpty()) item(key = "none") { Text("No organizer matches \"${query.trim()}\".", style = RvType.label, color = Rv.TextMuted) }
-        items(found, key = { it.userId }) { o -> OrganizerCard(o) { nav.push(Route.HostOrganizer(o.userId)) } }
+        if (overview != null) {
+            item(key = "people") { PeopleSection(teams, overview.parties) }
+            item(key = "hidden-posts") { com.ravers.app.features.community.HiddenPostsSection() }
+        }
     }
 }
 
@@ -307,7 +330,14 @@ private fun OrganizerCard(o: HostOrganizer, onOpen: () -> Unit) {
 @Composable
 fun HostOrganizerView(userId: String) {
     val nav = LocalNavigator.current
-    val store = LocalSession.current.hostAdmin
+    val session = LocalSession.current
+    val store = session.hostAdmin
+    val teams = session.organizer
+    var removing by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(userId) {
+        teams.refresh()
+        teams.refreshPasses()
+    }
     val scope = rememberCoroutineScope()
     HostRefresh(store, everyMs = 30_000L) { store.loadOrganizers() }
     HostListPage("Organizer", onBack = { nav.pop() }, refresh = { store.loadOrganizers() }) {
@@ -337,7 +367,19 @@ fun HostOrganizerView(userId: String) {
         item(key = "parties") { RvSectionHeader("Parties", top = RvSpace.l, bottom = 0.dp) }
         items(o.requests, key = { it.id }) { r -> OrganizerPartyCard(r.partyName, hostPartyWhen(r.startsAt, r.endsAt), r.place, r.status, o.party(r)) { nav.push(Route.HostPartyReport(userId, r.id, r.partyId)) } }
         items(o.otherParties, key = { it.partyId }) { p -> OrganizerPartyCard(p.name, hostPartyWhen(p.startsAt, null), "", HostPartyStatus.Published, p) { nav.push(Route.HostPartyReport(userId, null, p.partyId)) } }
+        val overview = teams.overview
+        if (overview == null) {
+            teams.error?.let { item(key = "teams-error") { RvBanner("Couldn't load their teams. $it", actionTitle = "Retry", onAction = { scope.launch { teams.refresh() } }) } }
+        } else if (canRemoveOrganizer(organizerAccess(overview.parties, teams.passes, userId), userId, session.userID)) {
+            item(key = "remove") {
+                RvButton("Remove organizer", onClick = { removing = true }, variant = RvButtonVariant.Destructive, leadingSymbol = "trash", modifier = Modifier.padding(top = RvSpace.l))
+            }
+        } else {
+            item(key = "removed") { Text("They aren't on any party's team now.", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.padding(top = RvSpace.l)) }
+        }
     }
+    val name = store.organizers?.firstOrNull { it.userId == userId }?.name
+    if (removing && name != null) RemoveOrganizerDialog(teams, userId, name, onDone = { removing = false })
 }
 
 @Composable

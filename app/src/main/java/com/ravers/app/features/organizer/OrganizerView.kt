@@ -78,7 +78,7 @@ import com.ravers.app.core.components.RvErrorState
 import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.RvMenuCard
 import com.ravers.app.core.components.RvSectionHeader
-import com.ravers.app.core.components.RvSegmented
+import com.ravers.app.core.components.RvSwitch
 import com.ravers.app.core.components.RvTag
 import com.ravers.app.core.components.RvToastKind
 import com.ravers.app.core.components.RvTopBar
@@ -95,6 +95,7 @@ import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyTotals
 import com.ravers.app.core.wallet.PassState
 import com.ravers.app.core.wallet.WalletRole
+import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.profile.LabeledField
 import com.ravers.app.features.wallet.walletVisible
 import kotlinx.coroutines.delay
@@ -104,9 +105,11 @@ import kotlinx.datetime.Clock
 import kotlinx.datetime.Instant
 
 /*
- * Organizer (Task 5): party admins and super admins see their parties' takings and take payments. The server
- * decides who sees what (organizer_overview) and who may change admins (party_admin_set); the app only hides
- * controls a caller could not use. Polls every 5 s while the screen is resumed, plus pull to refresh.
+ * Organizer tools: everyone who runs parties sees their parties' takings and takes payments; a super admin sees
+ * every party. What is about all of RAVERS.IN (alerts, earnings, passes, people) lives in Organizers, for super
+ * admins only (HostAdminViews). The server decides who sees what (organizer_overview) and who may change what
+ * (PartyRights.kt); the app only hides controls a caller could not use. Polls every 5 s while the screen is
+ * resumed, plus pull to refresh.
  */
 
 /** Font scale from which staff rows stack their trailing amount under the text (as RvOrderCard does). */
@@ -126,8 +129,8 @@ fun overviewRole(overview: OrganizerOverview): WalletRole =
 fun autoOpenParty(role: WalletRole, parties: List<PartyTotals>, hasPartyPass: Boolean = false): Int? =
     if (role != WalletRole.SuperAdmin && !hasPartyPass && parties.size == 1) parties[0].eid else null
 
-/** The party pages the caller may edit: every page for a super admin, else the parties they are admin of. */
-fun editablePartyRows(role: WalletRole, rows: List<PartyRow>, overview: OrganizerOverview): List<PartyRow> {
+/** The party pages on the caller's board: every page for a super admin, else those of the teams they are on. */
+fun ownPartyRows(role: WalletRole, rows: List<PartyRow>, overview: OrganizerOverview): List<PartyRow> {
     if (role == WalletRole.SuperAdmin) return rows
     val mine = overview.parties.map { it.eventRef }.toSet()
     return rows.filter { it.id in mine }
@@ -141,14 +144,11 @@ fun canCreateParty(role: WalletRole, overview: OrganizerOverview): Boolean =
 fun canOpenEditor(role: WalletRole, overview: OrganizerOverview, id: String?): Boolean = when {
     role == WalletRole.SuperAdmin -> true
     id == null -> overview.hasPartyPass
-    else -> overview.parties.any { it.eventRef == id }
+    else -> overview.parties.any { it.eventRef == id && canEditParty(role, it) }
 }
 
 /** Every party's takings together (the super admin's grand total). */
 fun grandTotal(parties: List<PartyTotals>): Long = parties.sumOf { it.total }
-
-/** Add / remove admins: super admins only (the server re-checks). */
-fun canManageAdmins(role: WalletRole): Boolean = role.isOrganizer
 
 /** Whether [admin] is the signed-in account (user ids compare without case). */
 fun isYou(admin: AdminTotal, userID: String): Boolean = admin.userId.equals(userID, ignoreCase = true)
@@ -160,12 +160,12 @@ fun adminLabel(admin: AdminTotal): String =
         ?: "Deleted account"
 
 /**
- * Remove is offered only to a super admin ([manage]), only on a current party admin of the party (others are
- * listed because they took payments there; removing them changes nothing) and only when there is an email to
- * remove by.
+ * Remove is offered only to someone who can manage the team ([manage]), only on a current party admin of the party
+ * (others are listed because they took payments there; removing them changes nothing) and only when there is an
+ * email to remove by. The organizer can be removed only by a super admin.
  */
-fun canRemoveAdmin(admin: AdminTotal, manage: Boolean, you: Boolean = false): Boolean =
-    manage && admin.isPartyAdmin && !admin.email.isNullOrBlank() && !you
+fun canRemoveAdmin(admin: AdminTotal, manage: Boolean, you: Boolean = false, superAdmin: Boolean = false): Boolean =
+    manage && admin.isPartyAdmin && !admin.email.isNullOrBlank() && !you && (superAdmin || !admin.isOrganizer)
 
 /** "3 entries" for the people an admin let in at the door. */
 fun entriesLabel(n: Int): String = if (n == 1) "1 entry" else "$n entries"
@@ -221,11 +221,6 @@ fun OrganizerView() {
                 // Back from an editor: drop the stores of editors that were closed.
                 session.partyEditors.retain(session.openPartyEditorKeys())
                 partyList.refresh()
-                if (role == WalletRole.SuperAdmin) {
-                    store.refreshPasses()
-                    store.refreshAlerts()
-                    session.hostAdmin.loadPending()
-                }
             }
         }
     }
@@ -234,28 +229,20 @@ fun OrganizerView() {
         return
     }
     val superAdmin = role == WalletRole.SuperAdmin
-    var tab by rememberSaveable { mutableStateOf(0) }
+    val toaster = LocalToaster.current
+    val deletion = remember(session, store) {
+        PartyDeletion(session.partyEditing) {
+            partyList.refresh()
+            store.refresh()
+            PartyRepository.refresh()
+        }
+    }
     OrganizerScaffold("Organizer", store, onBack = { nav.pop() }) {
         if (overview == null || role == null) return@OrganizerScaffold
-        if (superAdmin) item(key = "tabs") {
-            RvSegmented(listOf("Parties", "Organizers"), selectedIndex = tab, onSelect = { tab = it })
-        }
-        if (superAdmin && tab == 1) {
-            item(key = "organizers") { OrganizersSection(store, overview.parties) }
-            item(key = "hidden-posts") { com.ravers.app.features.community.HiddenPostsSection() }
-            return@OrganizerScaffold
-        }
-        val pages = editablePartyRows(role, partyList.rows, overview)
+        val pages = ownPartyRows(role, partyList.rows, overview)
         val now = Clock.System.now()
         val board = organizerBoard(overview.parties, pages, now)
         val create = canCreateParty(role, overview)
-        if (superAdmin) {
-            item(key = "alerts") { PaymentAlertsCard(store.alerts, store.alertsError, onClick = { nav.push(Route.OrganizerAlerts) }) }
-            item(key = "hosts") {
-                HostAdminEntries(session.hostAdmin.pending, onRequests = { nav.push(Route.HostRequests) }, onEarnings = { nav.push(Route.HostEarnings) })
-            }
-            item(key = "grand") { GrandTotal(overview.parties) }
-        }
         if (create) item(key = "create") {
             RvButton("Create party", onClick = { nav.push(Route.PartyEditor(null)) }, leadingSymbol = "rv.add", variant = RvButtonVariant.Outline)
         }
@@ -294,14 +281,27 @@ fun OrganizerView() {
                             p.pageId != null -> nav.push(Route.PartyEditor(p.pageId))
                         }
                     },
-                    onEdit = p.pageId?.let { id -> { nav.push(Route.PartyEditor(id)) } },
+                    onEdit = p.pageId?.takeIf { canOpenEditor(role, overview, it) }?.let { id -> { nav.push(Route.PartyEditor(id)) } },
                     onCheckIn = p.eid?.let { eid -> { nav.push(Route.OrganizerCheckIn(eid)) } },
                     onTake = p.eid?.let { eid -> { nav.push(Route.OrganizerTake(eid)) } },
-                    onSales = p.eid?.let { eid -> { nav.push(Route.OrganizerSales(eid)) } },
+                    onSales = p.totals?.takeIf { canEditParty(role, it) }?.let { t -> { nav.push(Route.OrganizerSales(t.eid)) } },
+                    onDelete = p.pageId?.takeIf { superAdmin }?.let { id -> { deletion.ask(id, p.name, hasPaidPasses = (p.totals?.expected ?: 0) > 0) } },
                 )
             }
         }
         item(key = "host") { HostPartyRow { nav.push(Route.HostRave) } }
+    }
+    deletion.prompt?.let { prompt ->
+        RvConfirmDialog(
+            title = prompt.title,
+            message = prompt.message,
+            confirmTitle = prompt.confirmTitle,
+            dismissTitle = "Keep party",
+            // The session scope: a refund that has started finishes even if this screen goes away.
+            onConfirm = { session.scope.launch { if (deletion.confirm()) toaster?.show("${prompt.name} was deleted.") } },
+            onDismiss = { deletion.dismiss() },
+            loading = deletion.busy,
+        )
     }
 }
 
@@ -310,34 +310,24 @@ fun OrganizerView() {
 private fun HostPartyRow(onClick: () -> Unit) =
     RvFeatureRow(RvIcons.of("party.popper"), "Host a Party", "Send a new party for review", onClick = onClick, modifier = Modifier.padding(top = RvSpace.s))
 
-/**
- * Super admin: everyone who can run parties (party admins and party pass holders) in one list, and the form that
- * gives someone a pass to create one party. Adding someone to a party's team stays on that party's screen.
- */
+/** Super admin: gives someone a pass to create one party. */
 @Composable
-private fun OrganizersSection(store: OrganizerStore, parties: List<PartyTotals>) {
+internal fun PartyPassForm(store: OrganizerStore) {
     val session = LocalSession.current
-    val toaster = LocalToaster.current
     var email by rememberSaveable { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var messageIsError by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    val people = organizerPeople(parties, store.passes)
 
-    fun setPass(address: String, enabled: Boolean) {
+    fun give(address: String) {
         if (busy) return
         busy = true
         message = null
         session.scope.launch {
-            val problem = try { store.setPass(address, enabled) } finally { busy = false }
-            if (problem != null && !enabled) {
-                // The answers show under "Allow one party", which can be a long way up the list from the person's row.
-                toaster?.show(problem, RvToastKind.Error)
-            } else {
-                messageIsError = problem != null
-                message = problem ?: if (enabled) "${address.trim()} can now create one party." else "Took back the pass of ${address.trim()}."
-            }
-            if (problem == null && enabled) email = ""
+            val problem = try { store.setPass(address, enabled = true) } finally { busy = false }
+            messageIsError = problem != null
+            message = problem ?: "${address.trim()} can now create one party."
+            if (problem == null) email = ""
         }
     }
 
@@ -360,7 +350,7 @@ private fun OrganizersSection(store: OrganizerStore, parties: List<PartyTotals>)
             )
             RvButton(
                 "Allow one party",
-                onClick = { setPass(email, enabled = true) },
+                onClick = { give(email) },
                 enabled = email.isNotBlank(),
                 loading = busy,
                 leadingSymbol = "ticket",
@@ -376,25 +366,81 @@ private fun OrganizersSection(store: OrganizerStore, parties: List<PartyTotals>)
             }
         }
         store.passesError?.let { RvBanner("Couldn't load the passes. $it") }
-        Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            RvSectionHeader("Organizers", top = RvSpace.l, bottom = 0.dp)
-            if (people.isEmpty()) {
-                Text("No organizers yet. Give someone a pass above, or add them to a party's team.", style = RvType.label, color = Rv.TextMuted)
-            } else {
-                Text("To add someone to a party's team, open the party in Parties.", style = RvType.label, color = Rv.TextMuted)
-                RvMenuCard {
-                    people.forEachIndexed { i, person ->
-                        if (i > 0) RvDivider()
-                        PersonRow(person, onTakeBack = person.pass?.takeIf { it.state == PassState.Unused }?.email?.let { a -> { setPass(a, enabled = false) } })
-                    }
+    }
+}
+
+/**
+ * Super admin: everyone who can run parties (party teams and party pass holders) in one list. Adding someone to a
+ * party's team stays on that party's screen.
+ */
+@Composable
+internal fun PeopleSection(store: OrganizerStore, parties: List<PartyTotals>) {
+    val session = LocalSession.current
+    val toaster = LocalToaster.current
+    var busy by remember { mutableStateOf(false) }
+    val people = organizerPeople(parties, store.passes)
+    var removing by remember { mutableStateOf<OrganizerPerson?>(null) }
+
+    fun takeBack(address: String) {
+        if (busy) return
+        busy = true
+        session.scope.launch {
+            val problem = try { store.setPass(address, enabled = false) } finally { busy = false }
+            if (problem != null) toaster?.show(problem, RvToastKind.Error) else toaster?.show("Took back the pass of ${address.trim()}.")
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
+        RvSectionHeader("People who run parties", top = RvSpace.l, bottom = 0.dp)
+        if (people.isEmpty()) {
+            Text("Nobody yet. Give someone a pass above, or add them to a party's team.", style = RvType.label, color = Rv.TextMuted)
+        } else {
+            Text("To add someone to a party's team, open the party in Organizer tools.", style = RvType.label, color = Rv.TextMuted)
+            RvMenuCard {
+                people.forEachIndexed { i, person ->
+                    if (i > 0) RvDivider()
+                    PersonRow(person, onRemove = if (canRemoveOrganizer(organizerAccess(parties, store.passes, person.userId), person.userId, session.userID)) ({ removing = person }) else null, onTakeBack = person.pass?.takeIf { it.state == PassState.Unused }?.email?.let { a -> { takeBack(a) } })
                 }
             }
         }
     }
+    removing?.let { p -> RemoveOrganizerDialog(store, p.userId, personLabel(p), onDone = { removing = null }) }
+}
+
+/** Remove shows only for somebody with access left, and never for the signed-in account itself. */
+fun canRemoveOrganizer(access: OrganizerAccess, userId: String, me: String): Boolean =
+    !access.isEmpty && !userId.equals(me, ignoreCase = true)
+
+/** Asks, then takes [userId] off every party team ([OrganizerStore.removeOrganizer]). */
+@Composable
+internal fun RemoveOrganizerDialog(store: OrganizerStore, userId: String, name: String, onDone: () -> Unit) {
+    val session = LocalSession.current
+    val toaster = LocalToaster.current
+    var busy by remember { mutableStateOf(false) }
+    val access = organizerAccess(store.overview?.parties.orEmpty(), store.passes, userId)
+    // Kept while the change runs, so the text doesn't shrink as the parties drop off.
+    val message = remember(userId) { removeOrganizerMessage(name, access) }
+    RvConfirmDialog(
+        title = "Remove $name?",
+        message = message,
+        confirmTitle = "Remove organizer",
+        loading = busy,
+        onDismiss = { if (!busy) onDone() },
+        onConfirm = {
+            if (!busy) {
+                busy = true
+                session.scope.launch {
+                    val problem = try { store.removeOrganizer(userId) } finally { busy = false }
+                    if (problem == null) toaster?.show("$name was removed.") else toaster?.show(problem, RvToastKind.Error)
+                    onDone()
+                }
+            }
+        },
+    )
 }
 
 @Composable
-private fun PersonRow(person: OrganizerPerson, onTakeBack: (() -> Unit)?) {
+private fun PersonRow(person: OrganizerPerson, onRemove: (() -> Unit)?, onTakeBack: (() -> Unit)?) {
     val label = personLabel(person)
     val passLine = person.pass?.let { pass ->
         when (pass.state) {
@@ -420,6 +466,8 @@ private fun PersonRow(person: OrganizerPerson, onTakeBack: (() -> Unit)?) {
         }
         if (onTakeBack != null) {
             TextAction("Take back", onClick = onTakeBack, destructive = true, contentDescription = "Take back the pass of $label")
+        } else if (onRemove != null) {
+            TextAction("Remove", onClick = onRemove, destructive = true, contentDescription = "Remove $label")
         }
     }
 }
@@ -466,7 +514,6 @@ private fun OrganizerScaffold(
             refreshing = true
             try {
                 store.refresh()
-                if (store.overview?.let(::overviewRole) == WalletRole.SuperAdmin) store.refreshAlerts()
             } finally { refreshing = false }
         }
     }
@@ -542,8 +589,9 @@ fun partyStatusLabel(status: String): String = when (status) {
     else -> "Draft"
 }
 
+/** What every party took together (Organizers, super admins). */
 @Composable
-private fun GrandTotal(parties: List<PartyTotals>) {
+internal fun GrandTotal(parties: List<PartyTotals>) {
     RvCard(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
@@ -573,6 +621,7 @@ internal fun BoardCard(
     onTake: (() -> Unit)?,
     onSales: (() -> Unit)?,
     onNow: Boolean = false,
+    onDelete: (() -> Unit)? = null,
 ) {
     val t = p.totals
     val tonight = p.phase == PartyPhase.Tonight
@@ -640,14 +689,17 @@ internal fun BoardCard(
         if (onEdit != null || showSales) {
             Row(Modifier.fillMaxWidth().padding(top = RvSpace.s), verticalAlignment = Alignment.CenterVertically) {
                 if (showSales) TextAction("Sales", onClick = onSales!!, trailingSymbol = "rv.chevron.right", contentDescription = "Sales of ${p.name}")
+                if (onDelete != null && !stack) TextAction("Delete", onClick = onDelete, destructive = true, contentDescription = "Delete ${p.name}")
                 Spacer(Modifier.weight(1f))
                 if (onEdit != null) TextAction(if (p.phase == PartyPhase.Draft) "Edit draft" else "Edit page", onClick = onEdit, trailingSymbol = "rv.chevron.right", contentDescription = "Edit ${p.name}")
             }
         }
+        // At large font sizes the row above is full.
+        if (onDelete != null && stack) TextAction("Delete", onClick = onDelete, destructive = true, contentDescription = "Delete ${p.name}")
     }
 }
 
-/** One party: header, TAKE PAYMENT, party total, the team ranked by takings, and super admin controls. */
+/** One party: header, TAKE PAYMENT, party total, the team ranked by takings, and what the caller may change. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
@@ -656,7 +708,9 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
     val toaster = LocalToaster.current
     val overview = store.overview
     val party = overview?.parties?.firstOrNull { it.eid == eid }
-    val manage = overview != null && canManageAdmins(overviewRole(overview))
+    val role = overview?.let(::overviewRole) ?: WalletRole.User
+    val manage = party != null && canManageTeam(role, party)
+    val edits = party != null && canEditParty(role, party)
 
     var email by rememberSaveable { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
@@ -680,6 +734,12 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
             }
             if (problem == null && add) email = ""
             onDone()
+        }
+    }
+
+    fun setCanEdit(admin: AdminTotal, on: Boolean) {
+        session.scope.launch {
+            store.setCanEdit(eid, admin.userId, on)?.let { toaster?.show(it, RvToastKind.Error) }
         }
     }
 
@@ -729,7 +789,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                 )
             }
         }
-        item(key = "sales") {
+        if (edits) item(key = "sales") {
             RvButton(
                 "Ticket sales",
                 onClick = { nav.push(Route.OrganizerSales(eid)) },
@@ -737,7 +797,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                 leadingSymbol = "ticket",
             )
         }
-        if (session.partyList.row(party.eventRef) != null) item(key = "edit-page") {
+        if (edits && session.partyList.row(party.eventRef) != null) item(key = "edit-page") {
             RvButton(
                 "Edit party page",
                 onClick = { nav.push(Route.PartyEditor(party.eventRef)) },
@@ -781,7 +841,11 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                             rank = i + 1,
                             admin = admin,
                             you = isYou(admin, session.userID),
-                            onRemove = if (canRemoveAdmin(admin, manage, isYou(admin, session.userID))) ({ removing = admin }) else null,
+                            onRemove = if (canRemoveAdmin(admin, manage, isYou(admin, session.userID), role == WalletRole.SuperAdmin)) ({ removing = admin }) else null,
+                            edit = editControl(admin, manage),
+                            canEdit = store.canEditShown(eid, admin),
+                            savingEdit = store.savingEdit(eid, admin.userId),
+                            onCanEdit = { setCanEdit(admin, it) },
                         )
                     }
                 }
@@ -797,7 +861,7 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
                     onChange = { email = it; message = null },
                     keyboard = KeyboardType.Email,
                     enabled = !busy,
-                    hint = "They need a RAVERS account with this email.",
+                    hint = "They need a RAVERS account with this email. They can check in guests and take payments. Turn on Can edit party to let them change it too.",
                 )
                 RvButton(
                     "Add admin",
@@ -839,7 +903,16 @@ private fun PartyScreen(eid: Int, store: OrganizerStore, onBack: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() -> Unit)?) {
+internal fun AdminRow(
+    rank: Int,
+    admin: AdminTotal,
+    you: Boolean,
+    onRemove: (() -> Unit)?,
+    edit: EditControl = EditControl.None,
+    canEdit: Boolean = false,
+    savingEdit: Boolean = false,
+    onCanEdit: (Boolean) -> Unit = {},
+) {
     val label = adminLabel(admin)
     val former = showFormerChip(admin, you)
     val last = lastPaymentLabel(admin.lastAt)
@@ -847,51 +920,64 @@ internal fun AdminRow(rank: Int, admin: AdminTotal, you: Boolean, onRemove: (() 
     val entries = entriesLabel(admin.checkedIn)
     // At large font sizes the takings move under the name, so the name and its tags keep the row's width.
     val stack = LocalDensity.current.fontScale >= STAFF_STACK_SCALE
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = RvSpace.m),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
-    ) {
+    Column(Modifier.fillMaxWidth().padding(vertical = RvSpace.m)) {
         Row(
-            Modifier.weight(1f).clearAndSetSemantics {
-                contentDescription = listOfNotNull(
-                    "Number $rank", label, if (you) "you" else null, if (former) "former admin" else null, RaveTokens.label(admin.total), payments, "let in $entries", last,
-                ).joinToString(", ")
-            },
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
         ) {
-            Text("$rank", style = RvType.mono, color = Rv.TextDim, modifier = Modifier.widthIn(min = 20.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-                // Flow, not Row: a tag that doesn't fit drops under the name instead of cutting it to a few letters.
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
-                    verticalArrangement = Arrangement.spacedBy(RvSpace.xxs),
-                ) {
+            Row(
+                Modifier.weight(1f).clearAndSetSemantics {
+                    contentDescription = listOfNotNull(
+                        "Number $rank", label, if (you) "you" else null, if (admin.isOrganizer) "organizer" else null, if (edit == EditControl.Tag) "can edit" else null, if (former) "former admin" else null, RaveTokens.label(admin.total), payments, "let in $entries", last,
+                    ).joinToString(", ")
+                },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
+            ) {
+                Text("$rank", style = RvType.mono, color = Rv.TextDim, modifier = Modifier.widthIn(min = 20.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
+                    // Flow, not Row: a tag that doesn't fit drops under the name instead of cutting it to a few letters.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(RvSpace.s),
+                        verticalArrangement = Arrangement.spacedBy(RvSpace.xxs),
+                    ) {
+                        Text(
+                            label,
+                            style = RvType.body,
+                            color = Rv.Text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        if (you) RvTag("You", Modifier.align(Alignment.CenterVertically))
+                        if (admin.isOrganizer) RvTag("Organizer", Modifier.align(Alignment.CenterVertically))
+                        if (edit == EditControl.Tag) RvTag("Can edit", Modifier.align(Alignment.CenterVertically))
+                        if (former) RvTag("Former", Modifier.align(Alignment.CenterVertically))
+                    }
                     Text(
-                        label,
-                        style = RvType.body,
-                        color = Rv.Text,
-                        maxLines = 1,
+                        listOfNotNull(entries, payments, last).joinToString(" · "),
+                        style = RvType.caption,
+                        color = Rv.TextDim,
+                        maxLines = if (stack) 3 else 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
-                    if (you) RvTag("You", Modifier.align(Alignment.CenterVertically))
-                    if (former) RvTag("Former", Modifier.align(Alignment.CenterVertically))
+                    if (stack) RaveTokenAmount(admin.total, color = Rv.Text, unitColor = Rv.TextMuted)
                 }
-                Text(
-                    listOfNotNull(entries, payments, last).joinToString(" · "),
-                    style = RvType.caption,
-                    color = Rv.TextDim,
-                    maxLines = if (stack) 3 else 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (stack) RaveTokenAmount(admin.total, color = Rv.Text, unitColor = Rv.TextMuted)
+                if (!stack) RaveTokenAmount(admin.total, color = Rv.Text, unitColor = Rv.TextMuted)
             }
-            if (!stack) RaveTokenAmount(admin.total, color = Rv.Text, unitColor = Rv.TextMuted)
+            if (onRemove != null) {
+                CircleIconButton("trash", tint = Rv.RedText, contentDescription = "Remove $label", onClick = onRemove)
+            }
         }
-        if (onRemove != null) {
-            CircleIconButton("trash", tint = Rv.RedText, contentDescription = "Remove $label", onClick = onRemove)
+        if (edit == EditControl.Switch) Row(
+            // Under the name: the rank's width and the gap after it.
+            Modifier.fillMaxWidth().padding(start = 20.dp + RvSpace.m),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
+        ) {
+            Text("Can edit party", style = RvType.label, color = Rv.TextMuted, modifier = Modifier.weight(1f).clearAndSetSemantics { })
+            RvSwitch(canEdit, onCheckedChange = onCanEdit, enabled = !savingEdit, contentDescription = "$label can edit party")
         }
     }
 }

@@ -1,5 +1,8 @@
 package com.ravers.app.features.profile
 
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
@@ -101,6 +104,8 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.core.wallet.WalletRole
+import com.ravers.app.features.feedback.FeedbackStatus
+import com.ravers.app.features.feedback.feedbackRowLine
 import com.ravers.app.features.organizer.hostPendingLine
 import com.ravers.app.features.organizer.organizerMenuVisible
 import androidx.compose.runtime.collectAsState
@@ -136,7 +141,15 @@ fun ProfileView() {
 
     val superAdmin = showOrganizer && walletStore?.role == WalletRole.SuperAdmin
     val hostAdmin = LocalSession.current.hostAdmin
+    val feedbackInbox = LocalSession.current.feedbackInbox
     LaunchedEffect(superAdmin) { if (superAdmin) hostAdmin.loadPending() }
+    LaunchedEffect(superAdmin) {
+        if (superAdmin) {
+            // The row counts new messages.
+            feedbackInbox.show(FeedbackStatus.New)
+            feedbackInbox.refresh()
+        }
+    }
 
     // Silent refresh: the current profile stays on screen until the new one arrives.
     LaunchedEffect(Unit) { model.load(forceRefresh = true) }
@@ -158,11 +171,20 @@ fun ProfileView() {
     }
     val play = !entranceDone
 
+    // The app tour: Send feedback is at the bottom, so the page goes there.
+    val listState = rememberLazyListState()
+    LaunchedEffect(tour.step?.spot == TourSpot.Feedback) {
+        if (tour.step?.spot != TourSpot.Feedback) return@LaunchedEffect
+        delay(400)
+        listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+    }
+
     // statusBarsPadding here consumes the inset (as on Party), so scrolled content stops below the
     // status bar and the top bar's own status bar padding resolves to zero.
     Box(Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 560.dp).fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(bottom = RvSpace.xxxl + LocalTabBarInset.current),
         ) {
             item(key = "header") {
@@ -257,7 +279,7 @@ fun ProfileView() {
                     ) {
                         RvFeatureRow(
                             Icons.Outlined.Badge, "Organizer tools",
-                            if (superAdmin) "Parties, payments and earnings" else "Take payments and see your team's totals",
+                            if (superAdmin) "Every party, its team and its payments" else "Take payments and see your team's totals",
                             onClick = { nav.push(Route.Organizer) },
                         )
                         if (superAdmin) {
@@ -265,7 +287,8 @@ fun ProfileView() {
                                 RvIcons.of("doc.text"), "Party requests", hostPendingLine(hostAdmin.pending),
                                 onClick = { nav.push(Route.HostRequests) },
                             )
-                            RvFeatureRow(RvIcons.of("person.2"), "Organizers", "Everyone who asked to host, and what their parties took", onClick = { nav.push(Route.HostOrganizers) })
+                            RvFeatureRow(RvIcons.of("person.2"), "Organizers", "Payment alerts, earnings, party passes and everyone who hosts", onClick = { nav.push(Route.HostOrganizers) })
+                            RvFeatureRow(RvIcons.of("tray"), "Feedback inbox", feedbackRowLine(feedbackInbox.newCount), onClick = { nav.push(Route.FeedbackInbox) })
                         }
                     }
                 }
@@ -280,7 +303,14 @@ fun ProfileView() {
                 RvMenuCard(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.m).rvEntrance(6, play = play)) {
                     MenuRow("questionmark.circle", "Help & support", "FAQs and how to reach us") { nav.push(Route.HelpSupport) }
                     MenuDivider()
-                    MenuRow("sparkles", "App tour", "See how everything works again") { tour.start() }
+                    MenuRow("sparkles", "App tour", "Rave Bunny shows you around again") { tour.start(again = true) }
+                    MenuDivider()
+                    Box(Modifier.tourSpot(TourSpot.Feedback)) {
+                        MenuRow("bubble.left.and.bubble.right", "Send feedback", "Tell us what to fix or build") {
+                            nav.push(Route.Feedback)
+                            tour.pressed(TourSpot.Feedback)
+                        }
+                    }
                     MenuDivider()
                     RvListRow(
                         title = if (auth.isLoading) "Signing out…" else "Sign out",

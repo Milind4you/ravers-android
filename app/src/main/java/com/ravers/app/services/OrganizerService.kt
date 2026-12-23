@@ -5,6 +5,8 @@ import com.ravers.app.core.wallet.CheckInRequest
 import com.ravers.app.core.wallet.CheckInStatsRequest
 import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyAdminSetRequest
+import com.ravers.app.core.wallet.PartyEditSetReply
+import com.ravers.app.core.wallet.PartyEditSetRequest
 import com.ravers.app.core.wallet.PartyPassList
 import com.ravers.app.core.wallet.PartyPassSetRequest
 import com.ravers.app.core.wallet.PartySales
@@ -26,8 +28,12 @@ interface OrganizerServicing {
     /** `public.organizer_overview()`: the caller's parties with their admins' totals. */
     suspend fun overview(): WalletResult<OrganizerOverview>
 
-    /** `public.party_admin_set(p_eid, p_email, p_add)` (super admin only): add or remove a party admin. */
+    /** `public.party_admin_set(p_eid, p_email, p_add)` (super admins and the organizer): add or remove a team member. */
     suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean): WalletResult<SpendResult>
+
+    /** `public.party_member_edit_set(p_eid, p_user, p_can_edit)` (super admins and the organizer): who can edit. */
+    suspend fun setMemberCanEdit(eid: Int, userId: String, on: Boolean): WalletResult<PartyEditSetReply> =
+        WalletResult.Approved(PartyEditSetReply(ok = false, code = "NOT_ADMIN"))
 
     /** `public.party_passes_list()` (super admin only): every one-time party pass. */
     suspend fun passes(): WalletResult<PartyPassList>
@@ -69,6 +75,13 @@ class OrganizerService(private val expectedUserID: String? = null) : OrganizerSe
             val (client, _) = verifiedClient(expectedUserID)
             val body = client.postgrest.rpc("party_admin_set", PartyAdminSetRequest(eid, email, add)).data
             WalletJson.decodeFromString(SpendResult.serializer(), body)
+        }
+
+    override suspend fun setMemberCanEdit(eid: Int, userId: String, on: Boolean): WalletResult<PartyEditSetReply> =
+        walletRpcResult(TAG) {
+            val (client, _) = verifiedClient(expectedUserID)
+            val body = client.postgrest.rpc("party_member_edit_set", PartyEditSetRequest(eid, userId, on)).data
+            WalletJson.decodeFromString(PartyEditSetReply.serializer(), body)
         }
 
     override suspend fun passes(): WalletResult<PartyPassList> = walletRpcResult(TAG) {

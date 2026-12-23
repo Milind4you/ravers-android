@@ -33,8 +33,8 @@ import kotlinx.datetime.LocalDate
 private const val BLACK = 0xFF000000
 
 private val previewAdmins = listOf(
-    AdminTotal("u1", email = "asha@example.com", name = "Asha Kulkarni", total = 18_400, receipts = 92, isPartyAdmin = true, checkedIn = 61),
-    AdminTotal("u2", email = "rohan@example.com", name = "Rohan Mehta", total = 9_250, receipts = 41, isPartyAdmin = true, checkedIn = 23),
+    AdminTotal("u1", email = "asha@example.com", name = "Asha Kulkarni", total = 18_400, receipts = 92, isPartyAdmin = true, checkedIn = 61, canEdit = true, isOrganizer = true),
+    AdminTotal("u2", email = "rohan@example.com", name = "Rohan Mehta", total = 9_250, receipts = 41, isPartyAdmin = true, checkedIn = 23, canEdit = true),
     AdminTotal("u3", email = "old@example.com", name = "A long former team member name", total = 1_200, receipts = 6, checkedIn = 0),
 )
 
@@ -71,6 +71,7 @@ private fun OrganizerBoardPreview() {
                             onCheckIn = p.eid?.let { { } },
                             onTake = p.eid?.let { { } },
                             onSales = p.eid?.let { { } },
+                            onDelete = {},
                         )
                     }
                 }
@@ -112,7 +113,7 @@ private fun TeamAndSalesPreview() {
                 RvMenuCard {
                     previewAdmins.forEachIndexed { i, a ->
                         if (i > 0) RvDivider()
-                        AdminRow(rank = i + 1, admin = a, you = i == 0, onRemove = if (i == 1) ({}) else null)
+                        AdminRow(rank = i + 1, admin = a, you = i == 0, onRemove = if (i == 1) ({}) else null, edit = editControl(a, manage = true), canEdit = a.canEdit)
                     }
                 }
             }

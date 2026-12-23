@@ -1,5 +1,8 @@
 package com.ravers.app.features.partner
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.LocalTour
 import com.ravers.app.features.party.heldPassEvent
 import com.ravers.app.features.party.PartyRepository
 import androidx.compose.runtime.collectAsState
@@ -160,7 +163,9 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
     val tickets = remember(booked, partyFeed) { booked.map { it.copy(event = heldPassEvent(it, partyFeed)) } }
     val passDefault = remember(tickets) { PartnerSection.default(hasUpcomingPass(tickets, Clock.System.now())) }
     var picked by rememberSaveable { mutableStateOf<Int?>(null) }
-    val section = picked ?: passDefault
+    // The app tour looks at Community without changing what you had open.
+    val tour = LocalTour.current
+    val section = tour?.partnerSection ?: picked ?: passDefault
 
     Box(Modifier.fillMaxSize().background(Rv.Background).statusBarsPadding(), contentAlignment = Alignment.TopCenter) {
         // The deck is sized to what is left of the screen under the header, so the card and its
@@ -182,8 +187,12 @@ fun PartnerView(goToProfile: () -> Unit = {}) {
             RvSegmented(
                 PartnerSection.labels,
                 selectedIndex = section,
-                onSelect = { picked = it },
+                onSelect = {
+                    if (tour?.active != true) picked = it
+                    else if (it == PartnerSection.Community) tour.pressed(TourSpot.Community)
+                },
                 modifier = Modifier.padding(horizontal = RvSpace.gutter).padding(bottom = RvSpace.s),
+                segmentModifier = { Modifier.tourSpot(TourSpot.Community.takeIf { _ -> it == PartnerSection.Community }) },
             )
           }
           when (section) {

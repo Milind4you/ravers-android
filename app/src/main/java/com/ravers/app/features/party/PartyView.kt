@@ -1,5 +1,10 @@
 package com.ravers.app.features.party
 
+import kotlinx.datetime.Clock
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.TourPage
+import com.ravers.app.features.onboarding.LocalTour
 import androidx.compose.animation.core.animateDpAsState
 import com.ravers.app.core.components.RvHeaderIconButton
 import com.ravers.app.core.components.LocalTabBarInset
@@ -171,6 +176,23 @@ fun PartyView() {
     }
     // DJs on the lineups of what's shown (follows the genre filter); tap opens their profile.
     val djs = remember(inCity) { djsFrom(inCity) }
+    // The app tour opens one party: one with more than one kind of pass to pick, when there is one.
+    val tour = LocalTour.current
+    val tourParty = if (tour?.active == true) tourParty(listOfNotNull(hosted) + events, vault.tickets.map { it.event.id }.toSet(), Clock.System.now()) else null
+    val tourRow = (if (djs.isNotEmpty()) 3 else 2) + (listOfNotNull(hosted) + events).indexOfFirst { it.id == tourParty?.id }.coerceAtLeast(0)
+    val underGenres = with(LocalDensity.current) { 72.dp.roundToPx() }
+    LaunchedEffect(tour?.step?.spot == TourSpot.Party, tourRow, loading) {
+        if (tour?.step?.spot != TourSpot.Party || tourParty == null || loading) return@LaunchedEffect
+        delay(400)
+        listState.animateScrollToItem(tourRow, -underGenres)
+    }
+    // Next instead of a tap on the card opens it too. Coming back with the real arrow (done) leaves it closed.
+    LaunchedEffect(tour?.page) { if (tour?.page == TourPage.Event && !tour.done && nav.entries.isEmpty()) tourParty?.let(::open) }
+    fun openCard(event: Event) {
+        open(event)
+        if (event.id == tourParty?.id) tour?.pressed(TourSpot.Party)
+    }
+    fun spot(event: Event) = TourSpot.Party.takeIf { event.id == tourParty?.id }
     var openDjId by rememberSaveable { mutableStateOf<String?>(null) }
     val openDj = djs.firstOrNull { it.id == openDjId }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -300,10 +322,10 @@ fun PartyView() {
                             hosted,
                             isSaved = bookmarks.isSaved(hosted.id),
                             onSave = { toggleSaved(hosted) },
-                            onClick = { open(hosted) },
+                            onClick = { openCard(hosted) },
                             showCity = city == null,
                             // First card under the filters.
-                            modifier = Modifier.padding(horizontal = RvSpace.gutter),
+                            modifier = Modifier.padding(horizontal = RvSpace.gutter).tourSpot(spot(hosted)),
                         )
                     }
                 }
@@ -337,7 +359,7 @@ fun PartyView() {
                         event,
                         isSaved = bookmarks.isSaved(event.id),
                         onSave = { toggleSaved(event) },
-                        onClick = { open(event) },
+                        onClick = { openCard(event) },
                         showCity = city == null,
                         modifier = Modifier
                             .animateItem(
@@ -347,7 +369,8 @@ fun PartyView() {
                             )
                             .rvEntrance(i + if (hosted != null) 1 else 0, !hasEntered)
                             .padding(horizontal = RvSpace.gutter)
-                            .padding(top = if (i == 0 && hosted == null) 0.dp else RvSpace.xl),
+                            .padding(top = if (i == 0 && hosted == null) 0.dp else RvSpace.xl)
+                            .tourSpot(spot(event)),
                     )
                 }
 
@@ -562,3 +585,7 @@ private fun CityTopBar(
         )
     }
 }
+
+/** The party the app tour opens: near the top, not booked yet, and with more than one kind of pass left. Else the first. */
+internal fun tourParty(shown: List<Event>, booked: Set<String>, now: kotlinx.datetime.Instant): Event? =
+    shown.take(8).firstOrNull { e -> e.id !in booked && e.date > now && e.passes.count { (it.remaining ?: 1) > 0 } > 1 } ?: shown.firstOrNull()

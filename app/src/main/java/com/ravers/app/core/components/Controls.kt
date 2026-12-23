@@ -86,6 +86,8 @@ fun RvSegmented(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** Extra for one segment's touch box, by its index (the app tour lights one up). */
+    segmentModifier: @Composable (Int) -> Modifier = { Modifier },
 ) {
     // The selected pill is drawn once behind the row and slides to the chosen segment (spring, no
     // bounce); under reduced motion it moves at once.
@@ -125,6 +127,7 @@ fun RvSegmented(
                     .weight(1f)
                     .fillMaxHeight()
                     .heightIn(min = RvSpace.touch)
+                    .then(segmentModifier(i))
                     .semantics { this.selected = selected }
                     .pressable(role = Role.Tab, pressedScale = 1f, focusShape = RvRadius.shapePill) {
                         if (!selected) haptics.tick()

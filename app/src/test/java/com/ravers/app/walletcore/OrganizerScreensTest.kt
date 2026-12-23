@@ -11,7 +11,6 @@ import com.ravers.app.features.organizer.OrganizerMessages
 import com.ravers.app.features.organizer.OrganizerStore
 import com.ravers.app.features.organizer.adminLabel
 import com.ravers.app.features.organizer.autoOpenParty
-import com.ravers.app.features.organizer.canManageAdmins
 import com.ravers.app.features.organizer.canRemoveAdmin
 import com.ravers.app.features.organizer.grandTotal
 import com.ravers.app.features.organizer.isYou
@@ -63,12 +62,6 @@ class OrganizerScreensTest {
         assertEquals(650L, grandTotal(listOf(party(1, 450), party(2, 0), party(3, 200))))
     }
 
-    @Test fun onlySuperAdminsManageAdmins() {
-        assertTrue(canManageAdmins(WalletRole.SuperAdmin))
-        assertTrue("party admins manage their own team", canManageAdmins(WalletRole.Admin))
-        assertFalse(canManageAdmins(WalletRole.User))
-    }
-
     @Test fun theSignedInAdminIsYouWhateverTheCase() {
         val a = AdminTotal(userId = "0b7f6c1e-0000-4000-8000-00000000000a", email = "a@b.c")
         assertTrue(isYou(a, "0b7f6c1e-0000-4000-8000-00000000000a"))
@@ -110,11 +103,11 @@ class OrganizerScreensTest {
         assertFalse(old.isPartyAdmin)
     }
 
-    @Test fun removeOnlyOnCurrentPartyAdminsForSuperAdmins() {
+    @Test fun removeOnlyOnCurrentPartyAdminsForManagers() {
         val current = AdminTotal(userId = "u", email = "a@b.c", isPartyAdmin = true)
         val former = AdminTotal(userId = "u", email = "a@b.c", total = 200, isPartyAdmin = false)
         assertTrue(canRemoveAdmin(current, manage = true))
-        assertFalse("not a super admin", canRemoveAdmin(current, manage = false))
+        assertFalse("can't manage the team", canRemoveAdmin(current, manage = false))
         assertFalse("former admin with receipts: remove would change nothing", canRemoveAdmin(former, manage = true))
         assertFalse(canRemoveAdmin(current.copy(email = null), manage = true))
         assertFalse("not yourself", canRemoveAdmin(current, manage = true, you = true))

@@ -1,5 +1,8 @@
 package com.ravers.app.core.components
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.LocalTour
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -340,17 +343,19 @@ fun RvIconButton(
 
 /** The single back button used by every pushed screen: a plain 48dp Back glyph, or a 40dp black-60% circle over images. */
 @Composable
-fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, overImage: Boolean = false) =
+fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, overImage: Boolean = false) {
+    val tour = LocalTour.current
     CircleIconButton(
         "rv.back",
-        modifier,
+        modifier.tourSpot(TourSpot.Back),
         size = if (overImage) 40.dp else RvSpace.touch,
         iconSize = if (overImage) 20.dp else 24.dp,
         background = if (overImage) Color.Black.copy(alpha = 0.6f) else Color.Transparent,
         bordered = false,
         contentDescription = "Back",
-        onClick = onClick,
+        onClick = { tour?.pressed(TourSpot.Back); onClick() },
     )
+}
 
 /**
  * Inline text action ("See all", "Edit", "Resend code") with a 48dp hit area. Bone by default;

@@ -1,5 +1,7 @@
 package com.ravers.app.app
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -316,6 +318,7 @@ fun FluidTabBar(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .tourSpot(TourSpot.of(tab))
                             // The click stays outer so its action survives; the cleared node below
                             // speaks one sentence and carries the Tab role and selected state.
                             .pressable(role = Role.Tab, pressedScale = 0.92f, focusShape = CapsuleShape) {

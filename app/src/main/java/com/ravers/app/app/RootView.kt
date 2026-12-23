@@ -1,5 +1,13 @@
 package com.ravers.app.app
 
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.TourPage
+import com.ravers.app.features.onboarding.LocalTour
 import com.ravers.app.features.onboarding.WalkthroughOverlay
 import com.ravers.app.features.community.offline.BluetoothAccess
 import com.ravers.app.features.community.offline.rememberBluetoothOn
@@ -280,6 +288,7 @@ private fun SessionLocals(session: AppSession, content: @Composable () -> Unit) 
         LocalProfile provides session.profile,
         LocalPayments provides session.payments,
         LocalAppNavigator provides appNavigator,
+        LocalTour provides session.tour,
         LocalShowVaultPasses provides { session.showVault(VaultTab.Passes) },
         content = content,
     )
@@ -308,9 +317,7 @@ private fun MainTabView(session: AppSession) {
     val pushedInset = navInset + live
     val tour = session.tour
     val atRoot = session.navigators.getValue(selection).entries.isEmpty()
-    // The tour points at the tab bar, so the bar stays up while it runs.
-    val barShown = atRoot || tour.active
-    val barShare by animateFloatAsState(if (barShown) 1f else 0f, RvMotion.tween(RvMotion.BASE), label = "tabBarShown")
+    val barShare by animateFloatAsState(if (atRoot) 1f else 0f, RvMotion.tween(RvMotion.BASE), label = "tabBarShown")
 
     // Right after a sign-in (and the 18+ check), say so once without stopping anyone.
     val auth = LocalAuth.current
@@ -322,7 +329,7 @@ private fun MainTabView(session: AppSession) {
     }
 
     // The app tour starts by itself once after the first sign-in, when nothing else is open. Each step opens its own
-    // section; Skip and Finish land on Shop.
+    // section and page, also when somebody taps Next instead of the real button; Skip and Finish land on Shop.
     val calm = atRoot && !session.planner.isOpen && !session.pendingPay && session.pendingGroupCode == null && session.pendingOpenGroup == null
     LaunchedEffect(tour, calm) {
         if (session.guest == null && calm && tour.due) {
@@ -330,16 +337,34 @@ private fun MainTabView(session: AppSession) {
             tour.start()
         }
     }
-    var touring by remember(session) { mutableStateOf(false) }
+    val holdsPass = vault.tickets.any { it.qr != null }
+    SideEffect { tour.hasPass = holdsPass }
+    var touring by remember(session) { mutableStateOf<AppTab?>(null) }
     LaunchedEffect(tour.index) {
         val step = tour.step
         if (step != null) {
-            touring = true
+            touring = step.tab
             session.planner.buttonHidden[step.tab] = false
             session.selectedTab = step.tab
-        } else if (touring) {
-            touring = false
-            session.selectedTab = START_TAB
+            val nav = session.navigators.getValue(step.tab)
+            fun open(route: Route) {
+                if (nav.entries.lastOrNull()?.route == route) return
+                nav.popToRoot()
+                nav.push(route)
+            }
+            when (step.page) {
+                TourPage.Root, TourPage.Qr -> nav.popToRoot()
+                TourPage.Offline -> open(Route.OfflineGroups)
+                TourPage.Feedback -> open(Route.Feedback)
+                // The Party page knows which party.
+                TourPage.Event -> Unit
+            }
+        } else {
+            touring?.let { last ->
+                touring = null
+                session.navigators.getValue(last).popToRoot()
+                session.selectedTab = START_TAB
+            }
         }
     }
 
@@ -347,13 +372,14 @@ private fun MainTabView(session: AppSession) {
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
         // While the planner covers the tabs, screen readers skip what is behind it.
         val behind = if (session.planner.isOpen || tour.active) Modifier.clearAndSetSemantics { } else Modifier
-        Box(Modifier.fillMaxSize().then(behind)) {
+        Box(Modifier.fillMaxSize().then(behind).holdStill(tour.active)) {
         CompositionLocalProvider(LocalTabBarInset provides barInset, LocalPushedInset provides pushedInset) {
         SharedTransitionLayout(Modifier.fillMaxSize()) {
             CompositionLocalProvider(LocalSharedTransitionScope provides this) {
                 val fade = RvMotion.tween<Float>(RvMotion.BASE)
                 AnimatedContent(selection, transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) }, label = "tabs") { tab ->
-                    holder.SaveableStateProvider(tab.name) {
+                    // A replayed tour opens every section fresh, from the top.
+                    holder.SaveableStateProvider("${tab.name}${tour.runs}") {
                         val nav = session.navigators.getValue(tab)
                         when (tab) {
                             // Open to everyone signed in, with or without internet.
@@ -400,7 +426,10 @@ private fun MainTabView(session: AppSession) {
                 selection = selection,
                 vaultCount = vault.count,
                 passTonight = vault.tickets.any { it.isActive && it.event.scheduledDate.isToday() },
-                onSelect = { tab ->
+                onSelect = select@{ tab ->
+                    // During the tour only the lit tab answers.
+                    if (tour.active && tour.step?.spot?.tab != tab) return@select
+                    tour.pressed(TourSpot.of(tab))
                     // Re-selecting a tab pops it to root, like UITabBarController.
                     if (selection == tab) session.navigators.getValue(tab).popToRoot()
                     session.selectedTab = tab
@@ -410,12 +439,28 @@ private fun MainTabView(session: AppSession) {
         // While the tour runs, screen readers read only its card.
         Box(if (tour.active) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
         // The AI planner: one button for Party, Shop and Vault, and the panel it opens into. Above the tab bar.
-        PlannerHost(session, onTabRoot = selection in PLANNER_TABS && barShown)
+        // During the tour the button waits until the tour's bunny has jumped into it.
+        PlannerHost(session, onTabRoot = selection in PLANNER_TABS && atRoot && tour.buttonShown)
         }
         // App-wide toasts float just above the nav (and the LIVE pay bar), over the content.
-        RvToastHost(toaster, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (barShown) barInset else pushedInset))
+        RvToastHost(toaster, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (atRoot) barInset else pushedInset))
         WalkthroughOverlay(tour)
     }
+    }
+}
+
+/** While the app tour runs the page stays where the bunny points: drags are dropped, taps still reach the lit button. */
+private fun Modifier.holdStill(on: Boolean): Modifier = if (!on) this else pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var dragging = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val finger = event.changes.firstOrNull { it.id == down.id } ?: break
+            if ((finger.position - down.position).getDistance() > viewConfiguration.touchSlop) dragging = true
+            if (dragging) event.changes.forEach { it.consume() }
+            if (!finger.pressed) break
+        }
     }
 }
 

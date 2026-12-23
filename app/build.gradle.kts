@@ -38,8 +38,8 @@ android {
         applicationId = "com.ravers.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
-        versionName = "1.34"
+        versionCode = 38
+        versionName = "1.38"
 
         buildConfigField("String", "SUPABASE_URL", "\"${secrets.getProperty("SUPABASE_URL", "")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secrets.getProperty("SUPABASE_ANON_KEY", "")}\"")

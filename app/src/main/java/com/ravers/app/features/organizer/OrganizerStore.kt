@@ -1,8 +1,10 @@
 package com.ravers.app.features.organizer
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.ravers.app.core.wallet.AdminTotal
 import com.ravers.app.core.wallet.OrganizerOverview
 import com.ravers.app.core.wallet.PartyPassRow
 import com.ravers.app.core.wallet.PaymentAlert
@@ -13,7 +15,7 @@ import com.ravers.app.services.OrganizerServicing
 
 /**
  * The Organizer screens' state: the caller's parties and their admins' totals (`organizer_overview()`), and
- * super admin add / remove of party admins (`party_admin_set`). The server decides who sees and changes what.
+ * changes to a party's team (`party_admin_set`, `party_member_edit_set`). The server decides who sees and changes what.
  */
 class OrganizerStore(private val service: OrganizerServicing) {
     /** The last good overview; kept through a failed refresh (polling), cleared when the server refuses. */
@@ -23,8 +25,14 @@ class OrganizerStore(private val service: OrganizerServicing) {
     var error by mutableStateOf<String?>(null)
         private set
 
+    /** Counts saved switches: an overview asked for before the latest one is out of date. */
+    private var editsSaved = 0
+
     suspend fun refresh() {
-        when (val r = service.overview()) {
+        val asked = editsSaved
+        val r = service.overview()
+        if (asked != editsSaved) return
+        when (r) {
             is WalletResult.Approved -> if (r.value.ok) {
                 overview = r.value
                 error = null
@@ -55,6 +63,48 @@ class OrganizerStore(private val service: OrganizerServicing) {
             is WalletResult.Failure -> WalletMessages.forFailure(r.kind)
         }
     }
+
+    /** Switches being saved, by [editKey]: the new value shows until the server answers, whatever a refresh brings. */
+    private val editsSaving = mutableStateMapOf<String, Boolean>()
+
+    private fun editKey(eid: Int, userId: String) = "$eid:${userId.lowercase()}"
+
+    /** Whether the switch of [admin] at party [eid] shows as on. */
+    fun canEditShown(eid: Int, admin: AdminTotal): Boolean = editsSaving[editKey(eid, admin.userId)] ?: admin.canEdit
+
+    fun savingEdit(eid: Int, userId: String): Boolean = editKey(eid, userId) in editsSaving
+
+    /**
+     * Lets team member [userId] edit party [eid], or stops them. Returns null when done, else the message to show;
+     * the switch is then back where it was. A tap while the same switch is saving does nothing.
+     */
+    suspend fun setCanEdit(eid: Int, userId: String, on: Boolean): String? {
+        val key = editKey(eid, userId)
+        if (key in editsSaving) return null
+        editsSaving[key] = on
+        try {
+            val problem = when (val r = service.setMemberCanEdit(eid, userId, on)) {
+                is WalletResult.Approved -> if (r.value.ok) null else OrganizerMessages.forEditCode(r.value.code ?: "BAD_REQUEST")
+                is WalletResult.Declined -> OrganizerMessages.forEditCode(r.code, r.message)
+                is WalletResult.Failure -> WalletMessages.forFailure(r.kind)
+            }
+            if (problem == null) {
+                editsSaved++
+                overview = overview?.withCanEdit(eid, userId, on)
+            }
+            // Signed out in the meantime: nothing to load for.
+            if (key in editsSaving) refresh()
+            return problem
+        } finally {
+            editsSaving.remove(key)
+        }
+    }
+
+    private fun OrganizerOverview.withCanEdit(eid: Int, userId: String, on: Boolean) = copy(
+        parties = parties.map { p ->
+            if (p.eid != eid) p else p.copy(admins = p.admins.map { if (it.userId.equals(userId, ignoreCase = true)) it.copy(canEdit = on) else it })
+        },
+    )
 
     /** Every party pass (super admins only; empty for everyone else). */
     var passes by mutableStateOf<List<PartyPassRow>>(emptyList())
@@ -93,6 +143,26 @@ class OrganizerStore(private val service: OrganizerServicing) {
             is WalletResult.Declined -> OrganizerMessages.forPassCode(r.code, r.message)
             is WalletResult.Failure -> WalletMessages.forFailure(r.kind)
         }
+    }
+
+    /**
+     * Takes [userId] off the team of every party and takes back a party pass they haven't used. Their parties and
+     * takings stay. Returns null when done, else the message to show (whatever was already removed stays removed).
+     */
+    suspend fun removeOrganizer(userId: String): String? {
+        val access = organizerAccess(overview?.parties.orEmpty(), passes, userId)
+        var problem: String? = null
+        for ((eid, email) in access.teams) {
+            problem = when (val r = service.setPartyAdmin(eid, email, false)) {
+                is WalletResult.Approved -> if (r.value.ok) null else OrganizerMessages.forSetCode(r.value.code ?: "BAD_REQUEST")
+                is WalletResult.Declined -> OrganizerMessages.forSetCode(r.code, r.message)
+                is WalletResult.Failure -> WalletMessages.forFailure(r.kind)
+            }
+            if (problem != null) break
+        }
+        if (problem == null) access.passEmail?.let { problem = setPass(it, enabled = false) }
+        refresh()
+        return problem
     }
 
     /** Payments something went wrong with (super admins only). Null until loaded; kept through a failed refresh. */
@@ -143,6 +213,8 @@ class OrganizerStore(private val service: OrganizerServicing) {
         alertsAsked++
         alerts = null
         alertsError = null
+        editsSaved++
+        editsSaving.clear()
     }
 
     companion object {
@@ -163,13 +235,27 @@ object OrganizerMessages {
     }
 
     /**
-     * `party_admin_set` refusals: as [forCode], but only a super admin may change a party's admins, and a bad
+     * `party_admin_set` refusals: as [forCode], but only a super admin or the organizer may change a team, and a bad
      * request there means the email (overview refreshes never get the email hint).
      */
     fun forSetCode(code: String, message: String? = null): String = when (code) {
-        "NOT_ADMIN" -> "Only this party's admins can change its team."
+        "NOT_ADMIN" -> "Only the organizer or a RAVERS.IN super admin can change this team."
         "BAD_REQUEST" -> "Check the email and try again."
         "TOO_MANY_RECEIVERS" -> "A party can have up to 4 people taking payments. Remove one first."
+        else -> forCode(code, message)
+    }
+
+    /** `party_member_edit_set` refusals. */
+    fun forEditCode(code: String, message: String? = null): String = when (code) {
+        "NOT_ADMIN" -> "Only the organizer or a RAVERS.IN super admin can choose who edits this party."
+        "NOT_FOUND" -> "That person isn't on the team any more."
+        "BAD_REQUEST" -> "The organizer can always edit their party."
+        else -> forCode(code, message)
+    }
+
+    /** `party_delete` refusals. */
+    fun forDeleteCode(code: String, message: String? = null): String = when (code) {
+        "NOT_ADMIN" -> "Only RAVERS.IN super admins can delete a party."
         else -> forCode(code, message)
     }
 

@@ -1,5 +1,8 @@
 package com.ravers.app.features.party
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.LocalTour
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.semantics.selected
@@ -872,6 +875,9 @@ private fun PassPicker(
     onPick: (String) -> Unit,
     onGet: (Pass) -> Unit,
 ) {
+    // The app tour asks for another pass than the one already picked, so the price changes.
+    val tour = LocalTour.current
+    val tourTier = (open.getOrNull(1) ?: open.firstOrNull())?.id
     Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
         // The sheet's one heading: the group pass promise. The tiles below are the choice. Left out at large
         // font sizes (over 130%) so the sheet keeps room for the tiles and the button.
@@ -895,7 +901,8 @@ private fun PassPicker(
                     name = tier.name,
                     price = Fmt.rupees(withPassGst(tier.price)),
                     selected = isOpen && picked?.id == tier.id,
-                    onClick = { onPick(tier.id) },
+                    onClick = { onPick(tier.id); tour?.pressed(TourSpot.Pass) },
+                    modifier = Modifier.tourSpot(TourSpot.Pass.takeIf { tier.id == tourTier }),
                     availability = when {
                         !isOpen -> "Sold out"
                         remaining != null -> "$remaining left"
@@ -909,6 +916,7 @@ private fun PassPicker(
         RvButton(
             if (picked != null) "Get ${picked.name} · ${Fmt.rupees(withPassGst(picked.price))}" else "Get a pass",
             { picked?.let(onGet) },
+            Modifier.tourSpot(TourSpot.Book),
             enabled = picked != null && !busy,
             disabledReason = when {
                 picked == null -> "Pick a pass first"

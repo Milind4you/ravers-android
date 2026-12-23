@@ -1,5 +1,8 @@
 package com.ravers.app.features.community
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.LocalTour
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -226,7 +229,11 @@ fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
         }
         item(key = "offline", contentType = "offline") {
             val play = remember { !entered }
-            OfflineGroupsRow(groupCount, gutter.padding(top = RvSpace.m).rvEntrance(1, play)) { nav.push(Route.OfflineGroups) }
+            val tour = LocalTour.current
+            OfflineGroupsRow(groupCount, gutter.padding(top = RvSpace.m).rvEntrance(1, play).tourSpot(TourSpot.Offline)) {
+                nav.push(Route.OfflineGroups)
+                tour?.pressed(TourSpot.Offline)
+            }
         }
         if (party != null) {
             item(key = "features", contentType = "features") {

@@ -1,5 +1,7 @@
 package com.ravers.app.features.planner
 
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
@@ -194,6 +196,8 @@ fun PlannerHost(session: AppSession, onTabRoot: Boolean) {
         if (open || alive) {
             Panel(session, voice, open, { progress.value }, onClose = { planner.isOpen = false })
         }
+        // The app tour's bunny jumps to this place, before the button is back.
+        Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = RvSpace.s, end = RvSpace.gutter).size(RvSpace.touch).tourSpot(TourSpot.Button))
         // The button is only a place to tap: the bunny drawn over it is all there is to see.
         if ((visible || shown > 0f) && !open) {
             Box(
@@ -206,7 +210,7 @@ fun PlannerHost(session: AppSession, onTabRoot: Boolean) {
                         translationY = slideAway(shown, reduced)
                     }
                     .size(RvSpace.touch)
-                    .pressable(enabled = visible, pressedScale = 0.94f, focusShape = CircleShape) { haptics.tick(); planner.isOpen = true }
+                    .pressable(enabled = visible, pressedScale = 0.94f, focusShape = CircleShape) { haptics.tick(); planner.isOpen = true; session.tour.pressed(TourSpot.Button) }
                     .clearAndSetSemantics { if (visible) { contentDescription = "Rave Bunny"; role = Role.Button } },
             )
         }

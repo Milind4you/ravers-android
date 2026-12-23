@@ -141,7 +141,28 @@ class FakeOrganizerService : OrganizerServicing {
     /** (eid, email, add) per call. */
     val sets = mutableListOf<Triple<Int, String, Boolean>>()
 
-    override suspend fun overview() = overviewReply.also { overviewCalls++ }
+    /** Holds the next overview back until completed. The answer is the one from when it was asked for. */
+    var overviewGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+
+    override suspend fun overview(): WalletResult<OrganizerOverview> {
+        overviewCalls++
+        val reply = overviewReply
+        overviewGate?.await()
+        return reply
+    }
+
+    var editReply: WalletResult<com.ravers.app.core.wallet.PartyEditSetReply> =
+        WalletResult.Approved(com.ravers.app.core.wallet.PartyEditSetReply(ok = true))
+    /** Holds `party_member_edit_set` back until completed. */
+    var editGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+    /** (eid, user, on) per `party_member_edit_set` call. */
+    val editSets = mutableListOf<Triple<Int, String, Boolean>>()
+
+    override suspend fun setMemberCanEdit(eid: Int, userId: String, on: Boolean): WalletResult<com.ravers.app.core.wallet.PartyEditSetReply> {
+        editSets += Triple(eid, userId, on)
+        editGate?.await()
+        return editReply
+    }
 
     override suspend fun setPartyAdmin(eid: Int, email: String, add: Boolean) =
         setReply.also { sets += Triple(eid, email, add) }

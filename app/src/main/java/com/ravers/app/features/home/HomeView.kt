@@ -1,5 +1,10 @@
 package com.ravers.app.features.home
 
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.delay
+import com.ravers.app.features.onboarding.tourSpot
+import com.ravers.app.features.onboarding.TourSpot
+import com.ravers.app.features.onboarding.LocalTour
 import com.ravers.app.core.components.LocalTabBarInset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -113,6 +118,34 @@ fun HomeView() {
     val haptics = rememberHaptics()
     PlannerButtonScroll(session.planner, AppTab.Home, listState)
 
+    // The app tour lights up one heart: it brings the shelf into view, and goes back to the top for its last step.
+    val tour = LocalTour.current
+    val tourAt = tour?.step?.spot
+    var tourDrop by remember { mutableStateOf<Product?>(null) }
+    val dropsState = rememberLazyListState()
+    val density = LocalDensity.current
+    val statusBar = WindowInsets.statusBars.getTop(density)
+    LaunchedEffect(tourAt) {
+        if (tourAt == TourSpot.Heart) {
+            val drop = tourDrop ?: model.newDrops.firstOrNull { !wishlist.contains(it) } ?: model.newDrops.firstOrNull()
+            tourDrop = drop
+            delay(400)
+            listState.animateScrollToItem(if (model.heroProduct != null) 2 else 1, -(statusBar + with(density) { 48.dp.roundToPx() }))
+            dropsState.animateScrollToItem(model.newDrops.indexOf(drop).coerceAtLeast(0))
+        }
+        if (tourAt == TourSpot.Button) listState.animateScrollToItem(0)
+    }
+    fun toggleDrop(drop: Product) {
+        haptics.tick()
+        if (tour == null || tourAt != TourSpot.Heart || drop.id != tourDrop?.id) { wishlist.toggle(drop); return }
+        // The tour never takes away something you saved yourself, and it clears its own save at the end.
+        if (!wishlist.contains(drop)) {
+            wishlist.toggle(drop)
+            tour.atEnd { wishlist.remove(drop) }
+        }
+        tour.pressed(TourSpot.Heart)
+    }
+
     // A product opened from the wishlist can jump to the Vault; don't leave the cover over it.
     LaunchedEffect(session.selectedTab) { if (session.selectedTab != AppTab.Home) showWishlist = false }
 
@@ -161,6 +194,7 @@ fun HomeView() {
                 }
                 item(key = "drops", contentType = "shelf") {
                     LazyRow(
+                        state = dropsState,
                         contentPadding = PaddingValues(horizontal = RvSpace.gutter),
                         horizontalArrangement = Arrangement.spacedBy(RvSpace.m),
                     ) {
@@ -175,8 +209,9 @@ fun HomeView() {
                                 compareAt = drop.compareAtPrice,
                                 sharedElementKey = imageKey,
                                 isSaved = wishlist.contains(drop),
-                                onToggleSave = { haptics.tick(); wishlist.toggle(drop) },
+                                onToggleSave = { toggleDrop(drop) },
                                 onClick = { open(drop, imageKey) },
+                                heartModifier = Modifier.tourSpot(TourSpot.Heart.takeIf { drop.id == tourDrop?.id }),
                             )
                         }
                     }

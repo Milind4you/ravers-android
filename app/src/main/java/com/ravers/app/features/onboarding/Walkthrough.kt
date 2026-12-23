@@ -1,95 +1,108 @@
 package com.ravers.app.features.onboarding
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.ravers.app.app.AppTab
-import com.ravers.app.app.BarBottomGap
-import com.ravers.app.app.BarHeight
-import com.ravers.app.core.components.RvButton
-import com.ravers.app.core.components.RvButtonVariant
-import com.ravers.app.core.components.TextAction
-import com.ravers.app.core.components.rememberHaptics
-import com.ravers.app.core.theme.LocalReducedMotion
-import com.ravers.app.core.theme.Rv
-import com.ravers.app.core.theme.RvMotion
-import com.ravers.app.core.theme.RvRadius
-import com.ravers.app.core.theme.RvSpace
-import com.ravers.app.core.theme.RvType
 
-/** What a step points at. */
-enum class TourSpot { None, Tab, Planner }
+/*
+ * The app tour (iOS Walkthrough.swift): the same steps and words. Rave Bunny walks people round the real app and they
+ * press the real buttons. Nothing is booked or sent.
+ */
 
-/** One step of the app tour: the section it opens, what it points at and its words. */
-data class TourStep(val tab: AppTab, val spot: TourSpot, val title: String, val body: String)
+/** What the tour lights up. [tourSpot] tags the real buttons. */
+enum class TourSpot(val tab: AppTab? = null) {
+    Bunny, Heart, Party, Pass, Book, Back, Qr, CloseQr, NoPass, Swipe, Community, Offline, Feedback, Button,
+    PartnerTab(AppTab.Partner), PartyTab(AppTab.Party), ShopTab(AppTab.Home), VaultTab(AppTab.Vault), ProfileTab(AppTab.Profile);
 
-/** The tour, in order. The same steps and words as iOS Walkthrough.swift. */
-val TourSteps = listOf(
-    TourStep(AppTab.Home, TourSpot.None, "Welcome to RAVERS.IN", "Take a quick look around. It takes about a minute, and you can skip it any time."),
-    TourStep(AppTab.Home, TourSpot.Tab, "Shop", "The app opens here. Browse the latest gear, save what you like and add it to your cart."),
-    TourStep(AppTab.Party, TourSpot.Tab, "Party", "Pick your city and search by party, artist or venue. Open a party to see the lineup and venue, then book your pass."),
-    TourStep(AppTab.Party, TourSpot.Planner, "Rave Bunny", "Tap Rave Bunny, then type or say what you feel like. It suggests parties, outfits and groups."),
-    TourStep(AppTab.Partner, TourSpot.Tab, "Partner", "Tap Swipe to meet people who are going out too. When you both like each other, you can chat."),
-    TourStep(AppTab.Partner, TourSpot.Tab, "Community", "Community is on the Partner page. It has extra tickets, carpools, and lost and found. Offline Groups let friends chat over Bluetooth with no internet."),
-    TourStep(AppTab.Vault, TourSpot.Tab, "Vault", "Your passes, cart and orders are here. At the door, open a pass and show its QR code."),
-    TourStep(AppTab.Profile, TourSpot.Tab, "Profile", "Edit your photos and details, ask to host a party or apply as a DJ. Tap App tour here to see this again."),
+    /** The page may not have it (no parties, no internet), so the tour goes on without it. */
+    val mayBeMissing: Boolean get() = this in setOf(Heart, Party, Pass, Book, Back, Qr, CloseQr, NoPass, Community, Offline, Feedback)
+
+    /** Lit to look at. A tap on it goes on, and the real button is left alone. */
+    val lookOnly: Boolean get() = this == Book || this == NoPass
+
+    companion object {
+        fun of(tab: AppTab): TourSpot = entries.first { it.tab == tab }
+    }
+}
+
+/** The page a step happens on. */
+enum class TourPage { Root, Event, Qr, Offline, Feedback }
+
+enum class TourChapter { Shop, Party, Vault, Partner, Profile, Finish }
+
+/** One step: where it is, what to press and what the bunny says. */
+data class TourStep(
+    val chapter: TourChapter,
+    val tab: AppTab,
+    val spot: TourSpot,
+    val title: String,
+    val body: String,
+    val page: TourPage = TourPage.Root,
+    /** What the bunny does first when it gets there. Then it points. */
+    val move: TourMove? = null,
+    /** Said after the press, for steps worth a moment. */
+    val praise: String? = null,
+    /** Only for people with a pass (true) or without one (false). */
+    val withPass: Boolean? = null,
+) {
+    /** Pressing it opens another page. */
+    val opensPage: Boolean get() = spot in setOf(TourSpot.Party, TourSpot.Qr, TourSpot.Offline, TourSpot.Feedback)
+}
+
+val TourSteps: List<TourStep> = listOf(
+    TourStep(TourChapter.Shop, AppTab.Home, TourSpot.Bunny, "Hey, I'm Rave Bunny", "Tap me and I'll walk you round the app.", move = TourMove.Wave),
+    TourStep(TourChapter.Shop, AppTab.Home, TourSpot.Heart, "See something you like?", "Tap the heart to save it.", praise = "Saved for later"),
+    TourStep(TourChapter.Shop, AppTab.Home, TourSpot.PartyTab, "Weekend ka plan?", "Tap Party and let's look."),
+    TourStep(TourChapter.Party, AppTab.Party, TourSpot.Party, "Pick a night", "Tap this one to open it."),
+    TourStep(TourChapter.Party, AppTab.Party, TourSpot.Pass, "Now pick a pass", "Tap one. It only shows you the price.", TourPage.Event),
+    TourStep(TourChapter.Party, AppTab.Party, TourSpot.Book, "This button books it", "It's switched off for the tour. Tap it to go on.", TourPage.Event),
+    TourStep(TourChapter.Party, AppTab.Party, TourSpot.Back, "Seen enough?", "Tap the arrow to go back.", TourPage.Event),
+    TourStep(TourChapter.Party, AppTab.Party, TourSpot.VaultTab, "Where do passes go?", "Into Vault. Tap it."),
+    TourStep(TourChapter.Vault, AppTab.Vault, TourSpot.Qr, "Here's your pass", "Tap it to see the QR code.", withPass = true),
+    TourStep(
+        TourChapter.Vault, AppTab.Vault, TourSpot.CloseQr, "This gets you in", "They scan it at the door. Tap the X to close it.",
+        TourPage.Qr, TourMove.Scan, withPass = true,
+    ),
+    TourStep(
+        TourChapter.Vault, AppTab.Vault, TourSpot.NoPass, "Your passes land here",
+        "Book a night and its QR code shows up on this page. Tap to go on.", move = TourMove.Scan, withPass = false,
+    ),
+    TourStep(TourChapter.Vault, AppTab.Vault, TourSpot.PartnerTab, "Going alone?", "Tap Partner to find someone to dance with.", move = TourMove.Dance),
+    TourStep(
+        TourChapter.Partner, AppTab.Partner, TourSpot.Swipe, "Like the vibe?", "Swipe this practice card to the right.",
+        move = TourMove.Swipe, praise = "You can chat when you both swipe right",
+    ),
+    TourStep(TourChapter.Partner, AppTab.Partner, TourSpot.Community, "There's more in here", "Tap Community."),
+    TourStep(
+        TourChapter.Partner, AppTab.Partner, TourSpot.Offline, "No signal? No stress.", "Tap Offline Groups. It chats over Bluetooth.",
+        move = TourMove.Signal,
+    ),
+    TourStep(
+        TourChapter.Partner, AppTab.Partner, TourSpot.Back, "Make a group before you go",
+        "Share its code with your friends. Tap the arrow to go back.", TourPage.Offline,
+    ),
+    TourStep(TourChapter.Partner, AppTab.Partner, TourSpot.ProfileTab, "Now your corner", "Tap Profile."),
+    TourStep(TourChapter.Profile, AppTab.Profile, TourSpot.Feedback, "Got something to say?", "Tap Send feedback."),
+    TourStep(
+        TourChapter.Profile, AppTab.Profile, TourSpot.Back, "We read every message", "Write to us here any time. Tap the arrow to go back.",
+        TourPage.Feedback, TourMove.Thumbsup,
+    ),
+    TourStep(TourChapter.Profile, AppTab.Profile, TourSpot.ShopTab, "Last stop", "Tap Shop and watch me go."),
+    TourStep(
+        TourChapter.Finish, AppTab.Home, TourSpot.Button, "That's the tour. Shoes ready?",
+        "I live up here on Party, Shop and Vault. Tap me to chat.", move = TourMove.Peace,
+    ),
 )
 
 /** Where the tour is. [remember] is called once somebody finishes or skips it, so it never starts by itself again. */
@@ -97,6 +110,23 @@ class Walkthrough(seen: Boolean, private val remember: () -> Unit) {
     /** The step on screen, or null while the tour is closed. */
     var index by mutableStateOf<Int?>(null)
         private set
+    /** The lit button was pressed. */
+    var done by mutableStateOf(false)
+        private set
+    /** The bunny has jumped into its button at the end. */
+    var landed by mutableStateOf(false)
+        private set
+    /** The tour just went on by itself. A tap on Next at that moment was meant for the step before. */
+    private var settling = false
+    /** Goes up when the tour is started again from Profile, so every section opens on its first page. */
+    var runs by mutableIntStateOf(0)
+        private set
+    /** A pass is in Vault, so the tour can open it. */
+    var hasPass = false
+    /** Asks a tagged button where it is on the screen, in pixels. */
+    private val places = mutableMapOf<TourSpot, () -> Rect?>()
+    /** What the tour did for show, to be put back when it ends. */
+    private val undo = mutableListOf<() -> Unit>()
     private var seen by mutableStateOf(seen)
 
     val active: Boolean get() = index != null
@@ -107,178 +137,117 @@ class Walkthrough(seen: Boolean, private val remember: () -> Unit) {
     /** True until this account has finished or skipped the tour on this phone. */
     val due: Boolean get() = !seen && !active
 
-    fun start() { index = 0 }
+    /** The section and the page behind the tour, or null while the tour is closed. */
+    val section: AppTab? get() = step?.tab
+    val page: TourPage? get() = step?.page
+
+    /** Partner's Swipe (0) or Community (1) while the tour is there. */
+    val partnerSection: Int? get() {
+        val s = step?.takeIf { it.tab == AppTab.Partner } ?: return null
+        return if (s.spot == TourSpot.Swipe || (s.spot == TourSpot.Community && !done)) 0 else 1
+    }
+
+    /** One bunny at a time: the Rave Bunny button is away until the bunny has landed in it. */
+    val buttonShown: Boolean get() = !active || landed
+
+    fun start(again: Boolean = false) {
+        if (again) runs++
+        go(0)
+    }
 
     fun next() {
         val i = index ?: return
-        if (i < TourSteps.lastIndex) index = i + 1 else finish()
+        if (settling) return
+        val to = (i + 1..TourSteps.lastIndex).firstOrNull(::applies)
+        if (to != null) go(to) else finish()
     }
 
+    /** To the step before that is on a section's first page. Opened pages close by themselves. */
     fun back() {
         val i = index ?: return
-        if (i > 0) index = i - 1
+        go((0 until i).lastOrNull { applies(it) && TourSteps[it].page == TourPage.Root } ?: return)
     }
 
-    /** Skip and Finish. */
+    /** Skip and Done. */
     fun finish() {
         if (index == null) return
-        index = null
+        go(null)
+        undo.forEach { it() }
+        undo.clear()
         seen = true
         remember()
     }
-}
 
-/**
- * The tour over the real app: the page behind is the section being explained, and the light falls on the tab
- * (or the planner's bunny). Tapping the lit spot goes on, like Next. The system Back button goes one step back.
- */
-@Composable
-fun WalkthroughOverlay(tour: Walkthrough) {
-    val open = tour.active
-    val reduced = LocalReducedMotion.current
-    val shown by animateFloatAsState(if (open) 1f else 0f, RvMotion.tween(RvMotion.BASE), label = "tour")
-    // The last step stays drawn while the tour fades away.
-    var last by remember { mutableStateOf(0) }
-    val index = tour.index ?: last
-    LaunchedEffect(tour.index) { tour.index?.let { last = it } }
-    if (!open && shown == 0f) return
-    BackHandler(enabled = open) { if (tour.isFirst) tour.finish() else tour.back() }
+    /** A real button was pressed. Only the lit one counts. */
+    fun pressed(spot: TourSpot) {
+        if (step?.spot != spot || done) return
+        if (spot == TourSpot.Button) finish() else done = true
+    }
 
-    val step = TourSteps[index]
-    val density = LocalDensity.current
-    val haptics = rememberHaptics()
-    val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    /** Goes on after a press, unless somebody already moved. */
+    fun moveOn(from: Int) {
+        if (index != from || !done) return
+        next()
+        settling = active
+    }
 
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = shown }
-            .semantics { paneTitle = "App tour" },
-    ) {
-        val spot: Rect? = with(density) {
-            when (step.spot) {
-                TourSpot.None -> null
-                TourSpot.Tab -> {
-                    val inner = RvSpace.gutter + RvSpace.s
-                    val slot = (maxWidth - inner * 2) / AppTab.entries.size
-                    val top = maxHeight - navInset - BarBottomGap - BarHeight + RvSpace.s
-                    Rect(Offset((inner + slot * step.tab.ordinal).toPx(), top.toPx()), Size(slot.toPx(), (BarHeight - RvSpace.s * 2).toPx()))
-                }
-                TourSpot.Planner -> {
-                    val side = RvSpace.touch + RvSpace.l
-                    val center = Offset((maxWidth - RvSpace.gutter - RvSpace.touch / 2).toPx(), (statusInset + RvSpace.s + RvSpace.touch / 2).toPx())
-                    Rect(center, side.toPx() / 2)
-                }
-            }
-        }
-        val currentSpot by rememberUpdatedState(spot)
-        // The light glides from one tab to the next.
-        val left = remember { Animatable(spot?.left ?: 0f) }
-        var lit by remember { mutableStateOf(spot) }
-        val glide = RvMotion.tween<Float>(RvMotion.BASE)
-        LaunchedEffect(spot) {
-            val from = lit
-            lit = spot
-            if (spot == null) return@LaunchedEffect
-            if (reduced || from == null || from.top != spot.top) left.snapTo(spot.left) else left.animateTo(spot.left, glide)
-        }
-        Canvas(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .pointerInput(tour) {
-                    // Every touch stops here, so the page behind never moves.
-                    detectTapGestures { at -> if (tour.active && currentSpot?.contains(at) == true) { haptics.tick(); tour.next() } }
-                }
-                .clearAndSetSemantics { },
-        ) {
-            drawRect(Color.Black.copy(alpha = 0.72f))
-            lit?.let { r ->
-                val at = Offset(left.value, r.top)
-                val corner = CornerRadius(r.height / 2)
-                drawRoundRect(Color.Black, at, r.size, corner, blendMode = BlendMode.Clear)
-                drawRoundRect(Rv.ButtonRed, at, r.size, corner, style = Stroke(2.dp.toPx()))
-            }
-        }
+    /** The bunny has arrived, so Next means this step. */
+    fun settle() { settling = false }
 
-        val place = when (step.spot) {
-            TourSpot.None -> Alignment.Center
-            TourSpot.Tab -> Alignment.BottomCenter
-            TourSpot.Planner -> Alignment.TopCenter
-        }
-        val barClear = navInset + BarBottomGap + BarHeight + RvSpace.l
-        val topClear = statusInset + RvSpace.s + RvSpace.touch + RvSpace.xl
-        Box(
-            Modifier
-                .fillMaxSize()
-                .padding(
-                    start = RvSpace.gutter, end = RvSpace.gutter,
-                    top = if (step.spot == TourSpot.Planner) topClear else statusInset + RvSpace.l,
-                    bottom = if (step.spot == TourSpot.Tab) barClear else navInset + RvSpace.l,
-                ),
-            contentAlignment = place,
-        ) { TourCard(tour, index) }
+    /** The lit button is not on this page: on to the next step that can be reached without it. */
+    fun skipMissing(from: Int) {
+        val here = page
+        if (index != from || here == null) return
+        go((from + 1..TourSteps.lastIndex).firstOrNull { applies(it) && (TourSteps[it].page == TourPage.Root || TourSteps[it].page == here) } ?: return)
+    }
+
+    /** Runs once the tour is over. */
+    fun atEnd(action: () -> Unit) { undo += action }
+
+    fun land() { if (isLast) landed = true }
+
+    fun place(spot: TourSpot, where: () -> Rect?) { places[spot] = where }
+
+    /** Forgets a button that left the screen, unless another one took its place already. */
+    fun leave(spot: TourSpot, where: () -> Rect?) { if (places[spot] === where) places.remove(spot) }
+
+    fun whereIs(spot: TourSpot): Rect? = places[spot]?.invoke()
+
+    private fun applies(i: Int): Boolean = TourSteps[i].withPass.let { it == null || it == hasPass }
+
+    private fun go(i: Int?) {
+        index = i
+        done = false
+        landed = false
+        settling = false
     }
 }
 
+// Tagging the real buttons
+
+/** The tour, for the buttons it lights up. Null in previews. */
+val LocalTour = staticCompositionLocalOf<Walkthrough?> { null }
+
+/** Tells the tour where this button is, while the tour is about it. Put it before the button's own padding. */
 @Composable
-private fun TourCard(tour: Walkthrough, index: Int) {
-    val shape = RoundedCornerShape(RvRadius.card)
-    val count = TourSteps.size
-    Column(
-        Modifier
-            .widthIn(max = 440.dp)
-            .fillMaxWidth()
-            .clip(shape)
-            .background(Rv.Surface)
-            .border(1.dp, Rv.Hairline12, shape)
-            // Taps on the card itself do nothing.
-            .pointerInput(Unit) { detectTapGestures { } }
-            // Large text on a small phone: the card scrolls instead of being cut off.
-            .verticalScroll(rememberScrollState())
-            .padding(RvSpace.cardInner),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "${index + 1} of $count", style = RvType.monoS, color = Rv.TextMuted,
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Step ${index + 1} of $count" },
-            )
-            if (index < count - 1) TextAction("Skip", tour::finish, color = Rv.TextMuted, contentDescription = "Skip the tour")
-            else Box(Modifier.height(RvSpace.touch))
-        }
-        val fadeInWords = RvMotion.tween<Float>(RvMotion.BASE)
-        val fadeOutWords = RvMotion.tween<Float>(RvMotion.MICRO)
-        AnimatedContent(
-            index,
-            transitionSpec = { fadeIn(fadeInWords) togetherWith fadeOut(fadeOutWords) },
-            label = "tour words",
-        ) { i ->
-            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Text(TourSteps[i].title, style = RvType.displayM, color = Rv.Text, modifier = Modifier.semantics { heading() })
-                Text(TourSteps[i].body, style = RvType.body, color = Rv.TextMuted)
-            }
-        }
-        Row(
-            Modifier.padding(top = RvSpace.l).clearAndSetSemantics { },
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            repeat(count) { i ->
-                Box(Modifier.width(if (i == index) 20.dp else 6.dp).height(6.dp).clip(CircleShape).background(if (i == index) Rv.ButtonRed else Rv.Hairline14))
-            }
-        }
-        val forward = if (index == count - 1) "Finish" else "Next"
-        // Side by side, or one under the other when the text is very large.
-        if (LocalDensity.current.fontScale >= 1.6f) {
-            Column(Modifier.fillMaxWidth().padding(top = RvSpace.l), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                if (index > 0) RvButton("Back", tour::back, Modifier.fillMaxWidth(), variant = RvButtonVariant.Outline)
-                RvButton(forward, tour::next, Modifier.fillMaxWidth())
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(top = RvSpace.l), horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                if (index > 0) RvButton("Back", tour::back, Modifier.weight(1f), variant = RvButtonVariant.Outline)
-                RvButton(forward, tour::next, Modifier.weight(1f))
-            }
+fun Modifier.tourSpot(spot: TourSpot?): Modifier {
+    val tour = LocalTour.current ?: return this
+    if (spot == null || tour.step?.spot != spot) return this
+    val tag = remember(tour, spot) { TourTag() }
+    DisposableEffect(tag) {
+        tour.place(spot, tag.where)
+        onDispose { tour.leave(spot, tag.where) }
+    }
+    return this.onGloballyPositioned { tag.at = it }
+}
+
+private class TourTag {
+    var at: LayoutCoordinates? = null
+
+    /** Asked anew every time, so a page that slides or scrolls never leaves the light behind. */
+    val where: () -> Rect? = {
+        at?.takeIf { it.isAttached }?.let {
+            Rect(it.localToRoot(Offset.Zero), it.localToRoot(Offset(it.size.width.toFloat(), it.size.height.toFloat())))
         }
     }
 }

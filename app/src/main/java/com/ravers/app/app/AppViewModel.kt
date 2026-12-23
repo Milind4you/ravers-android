@@ -255,6 +255,11 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     val hostParty by lazy { com.ravers.app.features.organizer.HostPartyStore(hostPartyService) }
     /** Super admins: party requests, organizers and their earnings. */
     val hostAdmin by lazy { com.ravers.app.features.organizer.HostAdminStore(hostPartyService) }
+    private val feedbackService by lazy { com.ravers.app.features.feedback.FeedbackService(userID) }
+    /** Send feedback. Kept here so turning the phone never loses what was typed. */
+    val feedback by lazy { com.ravers.app.features.feedback.FeedbackStore(feedbackService) }
+    /** Super admins: what people told the team. */
+    val feedbackInbox by lazy { com.ravers.app.features.feedback.FeedbackInboxStore(feedbackService) }
     /** The party editor's server calls (super admins; the server refuses everyone else). */
     val partyEditing: PartyEditing by lazy { PartyEditorService(userID) }
     private val partyListLazy = lazy { PartyAdminListStore(partyEditing) }

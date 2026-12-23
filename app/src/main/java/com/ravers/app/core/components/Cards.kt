@@ -340,6 +340,7 @@ fun RvProductCard(
     isSaved: Boolean? = null,
     onToggleSave: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
+    heartModifier: Modifier = Modifier,
 ) {
     val shape = RvRadius.shapeCard
     Column(
@@ -369,7 +370,7 @@ fun RvProductCard(
                 // The 36 circle in its 48 touch box shares the corner's centre, so it sits inside the curve.
                 CircleIconButton(
                     if (isSaved) "rv.save.fill" else "rv.save",
-                    Modifier.align(Alignment.TopEnd),
+                    Modifier.align(Alignment.TopEnd).then(heartModifier),
                     size = 36.dp,
                     iconSize = 18.dp,
                     background = Color.Black.copy(alpha = 0.6f),

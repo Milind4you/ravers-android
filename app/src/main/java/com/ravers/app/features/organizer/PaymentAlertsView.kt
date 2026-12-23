@@ -189,7 +189,7 @@ fun askMessage(a: PaymentAlert): String = when {
     else -> "The server has stopped trying to send it back."
 }
 
-/** The super admin's card on the Organizer screen: how many payments need a person. */
+/** The super admin's card in Organizers: how many payments need a person. */
 @Composable
 internal fun PaymentAlertsCard(alerts: List<PaymentAlert>?, error: String?, onClick: () -> Unit) {
     RvFeatureRow(
