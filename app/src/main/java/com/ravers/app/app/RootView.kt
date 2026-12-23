@@ -1,5 +1,6 @@
 package com.ravers.app.app
 
+import com.ravers.app.features.onboarding.WalkthroughOverlay
 import com.ravers.app.features.community.offline.BluetoothAccess
 import com.ravers.app.features.community.offline.rememberBluetoothOn
 import com.ravers.app.features.partner.nearby.NearbyAccess
@@ -291,9 +292,9 @@ private fun MainTabView(session: AppSession) {
     val holder = rememberSaveableStateHolder()
     val selection = session.selectedTab
 
-    // Back from a tab's root returns to the start tab (Party) before leaving the app.
-    BackHandler(enabled = selection != AppTab.Party && session.navigators.getValue(selection).entries.isEmpty()) {
-        session.selectedTab = AppTab.Party
+    // Back from a tab's root returns to the start tab (Shop) before leaving the app.
+    BackHandler(enabled = selection != START_TAB && session.navigators.getValue(selection).entries.isEmpty()) {
+        session.selectedTab = START_TAB
     }
     val toaster = remember(session) { RvToastState() }
 
@@ -305,7 +306,10 @@ private fun MainTabView(session: AppSession) {
     val live = with(density) { livePx.toDp() }
     val barInset = tabBarInset(navInset) + live
     val pushedInset = navInset + live
-    val barShown = session.navigators.getValue(selection).entries.isEmpty()
+    val tour = session.tour
+    val atRoot = session.navigators.getValue(selection).entries.isEmpty()
+    // The tour points at the tab bar, so the bar stays up while it runs.
+    val barShown = atRoot || tour.active
     val barShare by animateFloatAsState(if (barShown) 1f else 0f, RvMotion.tween(RvMotion.BASE), label = "tabBarShown")
 
     // Right after a sign-in (and the 18+ check), say so once without stopping anyone.
@@ -317,10 +321,32 @@ private fun MainTabView(session: AppSession) {
         }
     }
 
+    // The app tour starts by itself once after the first sign-in, when nothing else is open. Each step opens its own
+    // section; Skip and Finish land on Shop.
+    val calm = atRoot && !session.planner.isOpen && !session.pendingPay && session.pendingGroupCode == null && session.pendingOpenGroup == null
+    LaunchedEffect(tour, calm) {
+        if (session.guest == null && calm && tour.due) {
+            delay(700)
+            tour.start()
+        }
+    }
+    var touring by remember(session) { mutableStateOf(false) }
+    LaunchedEffect(tour.index) {
+        val step = tour.step
+        if (step != null) {
+            touring = true
+            session.planner.buttonHidden[step.tab] = false
+            session.selectedTab = step.tab
+        } else if (touring) {
+            touring = false
+            session.selectedTab = START_TAB
+        }
+    }
+
     CompositionLocalProvider(LocalToaster provides toaster) {
     Box(Modifier.fillMaxSize().background(Rv.Background)) {
         // While the planner covers the tabs, screen readers skip what is behind it.
-        val behind = if (session.planner.isOpen) Modifier.clearAndSetSemantics { } else Modifier
+        val behind = if (session.planner.isOpen || tour.active) Modifier.clearAndSetSemantics { } else Modifier
         Box(Modifier.fillMaxSize().then(behind)) {
         CompositionLocalProvider(LocalTabBarInset provides barInset, LocalPushedInset provides pushedInset) {
         SharedTransitionLayout(Modifier.fillMaxSize()) {
@@ -381,10 +407,14 @@ private fun MainTabView(session: AppSession) {
                 },
             )
         }
+        // While the tour runs, screen readers read only its card.
+        Box(if (tour.active) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
         // The AI planner: one button for Party, Shop and Vault, and the panel it opens into. Above the tab bar.
-        PlannerHost(session, onTabRoot = selection in PLANNER_TABS && session.navigators.getValue(selection).entries.isEmpty())
+        PlannerHost(session, onTabRoot = selection in PLANNER_TABS && barShown)
+        }
         // App-wide toasts float just above the nav (and the LIVE pay bar), over the content.
         RvToastHost(toaster, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (barShown) barInset else pushedInset))
+        WalkthroughOverlay(tour)
     }
     }
 }

@@ -120,6 +120,7 @@ fun ProfileView() {
     val matches = LocalMatches.current
     val model = LocalProfile.current
     val auth = LocalAuth.current
+    val tour = LocalSession.current.tour
     val nav = LocalNavigator.current
     val appNav = LocalAppNavigator.current
     val scope = rememberCoroutineScope()
@@ -278,6 +279,8 @@ fun ProfileView() {
             item(key = "menu") {
                 RvMenuCard(Modifier.padding(horizontal = RvSpace.gutter).padding(top = RvSpace.m).rvEntrance(6, play = play)) {
                     MenuRow("questionmark.circle", "Help & support", "FAQs and how to reach us") { nav.push(Route.HelpSupport) }
+                    MenuDivider()
+                    MenuRow("sparkles", "App tour", "See how everything works again") { tour.start() }
                     MenuDivider()
                     RvListRow(
                         title = if (auth.isLoading) "Signing out…" else "Sign out",

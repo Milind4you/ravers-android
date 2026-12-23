@@ -1,5 +1,6 @@
 package com.ravers.app.app
 
+import com.ravers.app.features.onboarding.Walkthrough
 import com.ravers.app.features.auth.AgeGateStore
 import kotlinx.serialization.builtins.serializer
 import android.app.Application
@@ -140,8 +141,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
  * The five tabs, in bottom-nav order: Party · Partner · Shop · Vault · Profile.
  * [Home] is the store tab, labelled "Shop" (the constant name is kept for existing code).
  */
+/** Where the app opens, and where a sign-in lands. */
+internal val START_TAB get() = AppTab.Home
+
+/** Right after a sign-in: Shop, unless a page was open (a booking in progress), which stays where it is. */
+internal fun landingTab(signedOutTab: AppTab, pageOpen: Boolean): AppTab = if (pageOpen) signedOutTab else START_TAB
+
 enum class AppTab(val label: String, val symbol: String, val selectedSymbol: String) {
-    // Bar order, left to right. Party stays the launch tab (selectedTab default).
+    // Bar order, left to right. Shop (Home) is the launch tab ([START_TAB]).
     Partner("Partner", "rv.partner", "rv.partner.fill"),
     Party("Party", "rv.party", "rv.party.fill"),
     Home("Shop", "rv.shop", "rv.shop.fill"),
@@ -151,6 +158,7 @@ enum class AppTab(val label: String, val symbol: String, val selectedSymbol: Str
 
 private const val WALLET_FLAGS_KEY = "wallet.flags.v1"
 private const val ADULT_KEY = "age.adult.v1"
+private const val TOUR_KEY = "tour.seen.v1"
 private const val NEARBY_KEY = "nearby.visible.v1"
 
 /** Per-user file for pending gateway order ids and the last known gateway mode. */
@@ -199,6 +207,8 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     /** The AI party planner's chat. */
     val planner = PlannerStore(appPlannerBrain(), scope)
     val profile = ProfileViewModel(scope)
+    /** The app tour: starts by itself after the first sign-in, and again from Profile. */
+    val tour = Walkthrough(seen = prefs.json(TOUR_KEY, Boolean.serializer()) == true) { prefs.putJson(TOUR_KEY, Boolean.serializer(), true) }
     /** 18+ gate: a confirmed adult is remembered here so the app opens offline. */
     val ageGate = AgeGateStore(
         cached = prefs.json(ADULT_KEY, Boolean.serializer()) == true,
@@ -257,12 +267,12 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
     fun openPartyEditorKeys(): Set<String> =
         navigators.values.flatMap { it.stack }.filterIsInstance<Route.PartyEditor>().map { PartyEditorStores.keyFor(it.id) }.toSet()
 
-    private var openTab by mutableStateOf(AppTab.Party)
-    /** The app opens on Party. Signed out, picking a tab that needs an account asks for a sign-in instead. */
+    private var openTab by mutableStateOf(START_TAB)
+    /** The app opens on Shop. Signed out, picking a tab that needs an account asks for a sign-in instead. */
     var selectedTab: AppTab
         get() = openTab
         set(tab) {
-            if (guest != null && !guestCanOpen(tab)) guest.ask { it.selectedTab = tab } else openTab = tab
+            if (guest != null && !guestCanOpen(tab)) guest.ask() else openTab = tab
         }
     /** A Vault segment another screen asked to open; VaultView consumes and clears it. */
     var requestedVaultTab by mutableStateOf<VaultTab?>(null)
@@ -282,7 +292,8 @@ class AppSession(val userID: String, context: Context, val scope: CoroutineScope
 
     /** Right after a sign-in: the tab, open pages and saves from [signedOut], then what they were trying to open. */
     fun takeOver(signedOut: AppSession) {
-        selectedTab = signedOut.selectedTab
+        val from = signedOut.selectedTab
+        selectedTab = landingTab(from, pageOpen = signedOut.navigators.getValue(from).stack.isNotEmpty())
         signedOut.navigators.forEach { (tab, nav) -> nav.stack.forEach(navigators.getValue(tab)::push) }
         signedOut.bookmarks.ids.filterNot(bookmarks::isSaved).forEach(bookmarks::toggle)
         signedOut.wishlist.products.filterNot(wishlist::contains).reversed().forEach(wishlist::toggle)
