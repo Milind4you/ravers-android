@@ -77,7 +77,7 @@ internal enum class DeckFeature(val eyebrow: String, val headline: String, val l
     GroupPass("Group pass", "Book once. Walk in together.", "One QR for your crew · 3D Venue · Community", R.drawable.img_party_2, "See parties"),
     Planner("Party planner", "Plan your night", "Ask for a party, an outfit or a crew", R.drawable.img_night_booth, "Open the planner"),
     Rides("Carpools", "Share a ride", "Find or offer a seat", R.drawable.img_night_coast, "See rides"),
-    Partner("Partner", "Meet people on your frequency", "Opens with a pass or a Shop order", R.drawable.img_night_rooftop, "Open Partner"),
+    Partner("Partner", "Meet people on your frequency", "Swipe, match and chat", R.drawable.img_night_rooftop, "Open Partner"),
 }
 
 /**

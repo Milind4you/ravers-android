@@ -113,10 +113,12 @@ import com.ravers.app.core.theme.RvSpace
 import com.ravers.app.core.theme.RvType
 import com.ravers.app.core.util.Fmt
 import com.ravers.app.features.community.offline.OfflineGroupRepository
+import com.ravers.app.features.community.offline.rememberOnline
 import com.ravers.app.features.party.PartyRepository
 import com.ravers.app.features.profile.monogram
 import com.ravers.app.core.components.RvToastKind
 import com.ravers.app.services.CommunityResult
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
 
@@ -151,6 +153,20 @@ fun ColumnScope.CommunityView(modifier: Modifier = Modifier) {
     // Loads when the screen opens and whenever another party is picked. The store drops late answers for a party
     // that is no longer on screen.
     LaunchedEffect(party?.id) { party?.let { store.load(it.id) } }
+
+    // The signal came back: load again by itself. A few tries, since the first can still go out on the dead connection.
+    val online by rememberOnline()
+    var lostSignal by remember { mutableStateOf(false) }
+    LaunchedEffect(online) {
+        if (!online) { lostSignal = true; return@LaunchedEffect }
+        if (!lostSignal) return@LaunchedEffect
+        for (attempt in 1..3) {
+            store.refresh()
+            if (store.error == null) break
+            delay(4_000)
+        }
+        lostSignal = false
+    }
 
     val signedIn = auth.userID != null
     val ready = signedIn && profileReady(profileVm.profile?.displayName, profileVm.profile?.primaryPhotoPath)

@@ -64,7 +64,6 @@ import com.ravers.app.BuildConfig
 import com.ravers.app.core.components.FullScreenCover
 import com.ravers.app.core.components.LocalSharedTransitionScope
 import com.ravers.app.core.components.OverlayHost
-import com.ravers.app.core.components.RvLoader
 import com.ravers.app.core.components.LocalToaster
 import com.ravers.app.core.components.RvToastHost
 import com.ravers.app.core.components.RvToastState
@@ -77,8 +76,6 @@ import com.ravers.app.features.auth.EmailLoginView
 import com.ravers.app.features.auth.LoadingScreen
 import com.ravers.app.features.home.HomeView
 import com.ravers.app.features.onboarding.WelcomeView
-import com.ravers.app.features.partner.PartnerLockedView
-import com.ravers.app.features.partner.PartnerOfflineView
 import com.ravers.app.features.partner.PartnerView
 import com.ravers.app.features.party.PartyView
 import com.ravers.app.features.party.scheduledDate
@@ -333,20 +330,8 @@ private fun MainTabView(session: AppSession) {
                     holder.SaveableStateProvider(tab.name) {
                         val nav = session.navigators.getValue(tab)
                         when (tab) {
-                            // Partner (Rave Sync) is gated behind a purchase or a booked pass.
-                            AppTab.Partner -> NavigationStack(nav) {
-                                when {
-                                    vault.hasPartnerAccess -> PartnerView(goToProfile = { session.selectedTab = AppTab.Profile })
-                                    // No internet, but this phone holds a pass: the groups still open.
-                                    vault.hasSavedPass -> PartnerOfflineView(goToProfile = { session.selectedTab = AppTab.Profile })
-                                    vault.isLoading && !vault.ordersAreCurrent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { RvLoader() }
-                                    else -> PartnerLockedView(
-                                        goToStore = { session.selectedTab = AppTab.Home },
-                                        goToParties = { session.selectedTab = AppTab.Party },
-                                        goToProfile = { session.selectedTab = AppTab.Profile },
-                                    )
-                                }
-                            }
+                            // Open to everyone signed in, with or without internet.
+                            AppTab.Partner -> NavigationStack(nav) { PartnerView(goToProfile = { session.selectedTab = AppTab.Profile }) }
                             AppTab.Party -> NavigationStack(nav) { PartyView() }
                             AppTab.Home -> NavigationStack(nav) { HomeView() }
                             AppTab.Vault -> NavigationStack(nav) {

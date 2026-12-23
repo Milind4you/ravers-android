@@ -31,8 +31,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -83,8 +81,6 @@ import com.ravers.app.core.components.FullScreenCover
 import com.ravers.app.core.components.RvBanner
 import com.ravers.app.core.components.RvButton
 import com.ravers.app.core.components.RvButtonVariant
-import com.ravers.app.core.components.RvCard
-import com.ravers.app.core.components.RvDivider
 import com.ravers.app.core.components.RvEmptyState
 import com.ravers.app.core.components.RvHeaderIconButton
 import com.ravers.app.core.components.RvRootTopBar
@@ -92,7 +88,6 @@ import com.ravers.app.core.components.RvSegmented
 import com.ravers.app.core.components.SkeletonLine
 import com.ravers.app.core.components.RvIcons
 import com.ravers.app.core.components.RvImage
-import com.ravers.app.core.components.RvSectionHeader
 import com.ravers.app.core.components.RvTag
 import com.ravers.app.core.components.Skeleton
 import com.ravers.app.core.components.pressable
@@ -753,113 +748,4 @@ private fun MatchTile(modifier: Modifier, accent: Color, content: @Composable ()
             .background(Rv.Surface)
             .border(1.dp, accent, RvRadius.shapeCard),
     ) { content() }
-}
-
-// ───────────────────────── Locked ─────────────────────────
-
-@Composable
-fun PartnerLockedView(goToStore: () -> Unit = {}, goToParties: () -> Unit = {}, goToProfile: () -> Unit = {}) {
-    Box(Modifier.fillMaxSize().background(Rv.Background), contentAlignment = Alignment.TopCenter) {
-      Column(Modifier.widthIn(max = 480.dp).fillMaxSize()) {
-        RvRootTopBar("Partner", logo = true) {
-            RvHeaderIconButton(RvIcons.Profile, "Your profile", onClick = goToProfile)
-        }
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = RvSpace.gutter)
-                .padding(top = RvSpace.s, bottom = RvSpace.xxl + LocalTabBarInset.current),
-        ) {
-            // No column spacing: the section heads bring their own (about 32 above, 16 below).
-            Column(verticalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-                Row(
-                    Modifier.semantics(mergeDescendants = true) {},
-                    horizontalArrangement = Arrangement.spacedBy(RvSpace.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(RvIcons.of("lock.fill"), null, tint = Rv.TextMuted, modifier = Modifier.size(16.dp))
-                    Text("Members only", style = RvType.label, color = Rv.TextMuted)
-                }
-                Text("Find Your Techno Partners", style = RvType.displayM, color = Rv.Text, modifier = Modifier.semantics { heading() })
-                Text(
-                    "Partner pairs you with people on your frequency: the same genres, the same venues, the same nights out. " +
-                        "It isn't sold on its own. You get in by being part of the scene.",
-                    style = RvType.body, color = Rv.TextMuted,
-                )
-            }
-
-            RvSectionHeader("How to get in")
-            UnlockOption(
-                number = "01",
-                title = "Order from the drop",
-                body = "Any RAVERS.IN order opens Partner as soon as it's placed.",
-            ) { RvButton("Shop the drop", goToStore, leadingSymbol = "bag") }
-            Spacer(Modifier.height(RvSpace.l))
-            UnlockOption(
-                number = "02",
-                title = "Book a party pass",
-                body = "A paid, confirmed pass opens Partner while it's active, and puts you in that night's group chat.",
-            ) { RvButton("Book a pass", goToParties, variant = RvButtonVariant.Secondary, leadingSymbol = "ticket") }
-
-            RvSectionHeader("What's inside")
-            RvCard(Modifier.fillMaxWidth()) {
-                PerkRow("waveform", "Taste-matched crew", "Paired on the music you live in, never on a photo grid.")
-                PerkDivider()
-                PerkRow("antenna", "See who's on the same floor", "Spot ravers heading to the parties you hold passes for.")
-                PerkDivider()
-                PerkRow("bubble.left.and.bubble.right.fill", "Chats that open on a match", "Chat opens only when you both swipe right, so it's about the music first.")
-                PerkDivider()
-                PerkRow("checkmark.seal.fill", "Members only", "Everyone here bought a drop or booked a pass. Ghost mode keeps you hidden whenever you want.")
-            }
-            Spacer(Modifier.height(RvSpace.xl))
-            Text(
-                "No subscription · membership is earned",
-                style = RvType.caption, color = Rv.TextDim, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-      }
-    }
-}
-
-@Composable
-private fun UnlockOption(
-    number: String,
-    title: String,
-    body: String,
-    tag: (@Composable () -> Unit)? = null,
-    action: @Composable () -> Unit,
-) {
-    RvCard(Modifier.fillMaxWidth()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-            Text(number, style = RvType.mono, color = Rv.TextMuted)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.s)) {
-                Text(title, style = RvType.title, color = Rv.Text)
-                Text(body, style = RvType.labelRegular, color = Rv.TextMuted)
-                tag?.invoke()
-            }
-        }
-        Spacer(Modifier.height(RvSpace.l))
-        action()
-    }
-}
-
-@Composable
-private fun PerkDivider() = RvDivider(Modifier.padding(vertical = RvSpace.m))
-
-@Composable
-private fun PerkRow(icon: String, title: String, subtitle: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(RvSpace.m)) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            Icon(
-                if (icon == "antenna") Icons.Filled.SettingsInputAntenna else RvIcons.of(icon), null,
-                tint = Rv.Text, modifier = Modifier.size(20.dp),
-            )
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(RvSpace.xxs)) {
-            Text(title, style = RvType.bodyStrong, color = Rv.Text)
-            Text(subtitle, style = RvType.labelRegular, color = Rv.TextMuted)
-        }
-    }
 }

@@ -22,7 +22,7 @@ data class Product(
     /** In rupees. */
     val price: Int,
     val compareAtPrice: Int? = null,
-    /** Unlocks Partner features when owned. */
+    /** Unused: Partner is open to everyone. Kept because saved orders and the shop list carry it. */
     val isPartnerKey: Boolean,
     /** Asset name or remote URL. */
     val imageName: String,
@@ -181,11 +181,6 @@ data class Order(
     val paidWithTokens: Boolean get() = paymentMethod == "tokens"
     val paymentLabel: String get() = when (paymentMethod) { "card" -> "Card"; "tokens" -> "Rave Tokens"; else -> "UPI" }
     val isPaid: Boolean get() = paymentStatus == "paid" && status != "Cancelled"
-
-    /** Partner membership starts when the order is saved, independently of payment collection. */
-    val grantsPartnerAccess: Boolean
-        get() = items.isNotEmpty() && status != "Cancelled" &&
-            (paymentStatus == "pending" || paymentStatus == "paid")
 
     val statusLabel: String get() = if (paymentStatus == "pending") (if (PaymentMode.TEST) "Test payment" else "Payment pending") else status
 }

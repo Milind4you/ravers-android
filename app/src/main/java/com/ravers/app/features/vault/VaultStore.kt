@@ -48,7 +48,6 @@ class VaultStore(
     /** True after the first load attempt finished (successfully or not). */
     var hasLoaded by mutableStateOf(false)
         private set
-    private var verifiedOrderIDs by mutableStateOf<Set<String>>(emptySet())
 
     init {
         val id = userID
@@ -71,20 +70,6 @@ class VaultStore(
     val count: Int get() = items.sumOf { it.quantity }
     val goodsTotal: Int get() = items.sumOf { it.total }
 
-    /** The server opened Partner to everyone signed in (`partner_open()`), no purchase needed. */
-    var partnerOpen by mutableStateOf(false)
-        private set
-
-    val hasPartnerAccess: Boolean
-        get() = partnerOpen || orders.any { it.id in verifiedOrderIDs && it.grantsPartnerAccess } ||
-            (ticketsAreCurrent && tickets.any { it.isActive })
-
-    /**
-     * The server can't be reached, and the last list it gave this phone holds a paid pass (checked in or not).
-     * Keeps Offline Groups open with no internet; it never opens the rest of Partner.
-     */
-    val hasSavedPass: Boolean get() = !ticketsAreCurrent && tickets.any { it.grantsEventChat }
-
     val isShowingSavedOrders: Boolean get() = !ordersAreCurrent && orders.isNotEmpty()
     val isShowingSavedTickets: Boolean get() = !ticketsAreCurrent && tickets.isNotEmpty()
 
@@ -106,13 +91,11 @@ class VaultStore(
 
     private suspend fun fetchAll() {
         try {
-            // All four requests run at the same time (no waterfall).
+            // All three requests run at the same time (no waterfall).
             val (cart, savedOrders, savedTickets) = coroutineScope {
-                val open = async { runCatching { service.partnerOpen() } }
                 val c = async { runCatching { service.fetchCart() } }
                 val o = async { runCatching { service.fetchOrders() } }
                 val t = async { runCatching { service.fetchTickets() } }
-                open.await().onSuccess { partnerOpen = it }
                 Triple(c.await(), o.await(), t.await())
             }
             val failures = mutableListOf<String>()
@@ -126,10 +109,8 @@ class VaultStore(
             }
             savedOrders.onSuccess {
                 orders = it
-                verifiedOrderIDs = it.map { o -> o.id }.toSet()
                 ordersAreCurrent = true
             }.onFailure {
-                verifiedOrderIDs = emptySet()
                 ordersAreCurrent = false
                 failures += "Orders: " + it.message
             }
@@ -236,8 +217,6 @@ class VaultStore(
         return write {
             val order = service.placeOrder(id, checkoutItems, address, paymentMethod, fromVault, paymentMethodID)
             orders = listOf(order) + orders.filterNot { it.id == order.id }
-            // A successful checkout verifies this row, even if history has not loaded yet.
-            verifiedOrderIDs = verifiedOrderIDs + order.id
             saveHistory()
             if (fromVault) {
                 val purchased = order.items.map { it.id }.toSet()
