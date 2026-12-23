@@ -62,6 +62,11 @@ class PlannerBrainTest {
         assertTrue("${wrong.size}/${cases.size} wrong:\n" + wrong.joinToString("\n"), wrong.size <= 2)
     }
 
+    @Test fun saysItsNameIsRaveBunny() {
+        for (t in listOf("hi rave bunny", "hey bunny", "who are you", "what's your name", "tumhara naam kya hai"))
+            assertTrue("$t: ${ask(t).reply}", ask(t).reply.startsWith("Hi, I'm Rave Bunny."))
+    }
+
     @Test fun findsByCityDateMusicAndNeverShowsEndedParties() {
         assertEquals(listOf("techno", "pune"), ask("What's on near me?").partyIds)
         assertEquals(listOf("ggn"), ask("any parties in delhi").partyIds)

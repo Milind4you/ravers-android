@@ -75,7 +75,7 @@ internal sealed interface DeckCard {
 
 internal enum class DeckFeature(val eyebrow: String, val headline: String, val line: String, @DrawableRes val photo: Int, val action: String) {
     GroupPass("Group pass", "Book once. Walk in together.", "One QR for your crew · 3D Venue · Community", R.drawable.img_party_2, "See parties"),
-    Planner("Party planner", "Plan your night", "Ask for a party, an outfit or a crew", R.drawable.img_night_booth, "Open the planner"),
+    Planner("Rave Bunny", "Plan your night", "Ask for a party, an outfit or a crew", R.drawable.img_night_booth, "Open Rave Bunny"),
     Rides("Carpools", "Share a ride", "Find or offer a seat", R.drawable.img_night_coast, "See rides"),
     Partner("Partner", "Meet people on your frequency", "Swipe, match and chat", R.drawable.img_night_rooftop, "Open Partner"),
 }

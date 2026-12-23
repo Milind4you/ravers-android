@@ -85,7 +85,7 @@ val TourSteps = listOf(
     TourStep(AppTab.Home, TourSpot.None, "Welcome to RAVERS.IN", "Take a quick look around. It takes about a minute, and you can skip it any time."),
     TourStep(AppTab.Home, TourSpot.Tab, "Shop", "The app opens here. Browse the latest gear, save what you like and add it to your cart."),
     TourStep(AppTab.Party, TourSpot.Tab, "Party", "Pick your city and search by party, artist or venue. Open a party to see the lineup and venue, then book your pass."),
-    TourStep(AppTab.Party, TourSpot.Planner, "Party planner", "Tap the bunny, then type or say what you feel like. It suggests parties, outfits and groups."),
+    TourStep(AppTab.Party, TourSpot.Planner, "Rave Bunny", "Tap Rave Bunny, then type or say what you feel like. It suggests parties, outfits and groups."),
     TourStep(AppTab.Partner, TourSpot.Tab, "Partner", "Tap Swipe to meet people who are going out too. When you both like each other, you can chat."),
     TourStep(AppTab.Partner, TourSpot.Tab, "Community", "Community is on the Partner page. It has extra tickets, carpools, and lost and found. Offline Groups let friends chat over Bluetooth with no internet."),
     TourStep(AppTab.Vault, TourSpot.Tab, "Vault", "Your passes, cart and orders are here. At the door, open a pass and show its QR code."),

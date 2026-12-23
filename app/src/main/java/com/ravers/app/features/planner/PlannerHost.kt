@@ -207,7 +207,7 @@ fun PlannerHost(session: AppSession, onTabRoot: Boolean) {
                     }
                     .size(RvSpace.touch)
                     .pressable(enabled = visible, pressedScale = 0.94f, focusShape = CircleShape) { haptics.tick(); planner.isOpen = true }
-                    .clearAndSetSemantics { if (visible) { contentDescription = "Party planner"; role = Role.Button } },
+                    .clearAndSetSemantics { if (visible) { contentDescription = "Rave Bunny"; role = Role.Button } },
             )
         }
         if (shown > 0f || alive) {
@@ -298,7 +298,7 @@ private fun Panel(session: AppSession, voice: PlannerVoice, open: Boolean, progr
             .background(Rv.Background)
             // Nothing under the panel can be tapped, and a tap on empty space stops the voice.
             .pointerInput(voice) { detectTapGestures { voice.hush() } }
-            .semantics { paneTitle = "Party planner" },
+            .semantics { paneTitle = "Rave Bunny" },
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -311,7 +311,7 @@ private fun Panel(session: AppSession, voice: PlannerVoice, open: Boolean, progr
                 .graphicsLayer { alpha = ((progress() - 0.45f) / 0.55f).coerceIn(0f, 1f) },
         ) {
             Row(Modifier.fillMaxWidth().padding(horizontal = RvSpace.gutter).padding(top = RvSpace.s), horizontalArrangement = Arrangement.End) {
-                RvHeaderIconButton(RvIcons.Close, "Close planner", onClose)
+                RvHeaderIconButton(RvIcons.Close, "Close Rave Bunny", onClose)
             }
             if (planner.lines.isEmpty()) {
                 val next = session.vault.tickets.filter { it.isActive && it.event.doorsDay >= java.time.LocalDate.now() }.minByOrNull { it.event.scheduledDate }?.event?.name
@@ -351,9 +351,9 @@ private fun Welcome(starters: List<String>, modifier: Modifier, onPick: (String)
         verticalArrangement = Arrangement.spacedBy(RvSpace.m),
     ) {
         Spacer(Modifier.height(MARK_HERO + RvSpace.l))
-        Text("Plan Your Night", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
+        Text("Hi, I’m Rave Bunny", style = RvType.displayL, color = Rv.Text, textAlign = TextAlign.Center, modifier = Modifier.semantics { heading() })
         Text(
-            "Ask for a party, an outfit or people to go with.",
+            "I can plan your night. Ask for a party, an outfit or people to go with.",
             style = RvType.body,
             color = Rv.TextMuted,
             textAlign = TextAlign.Center,
@@ -491,7 +491,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, voice: PlannerVoi
                 if (listening) {
                     Text(voice.heard.ifEmpty { "Listening…" }, style = RvType.body, color = if (voice.heard.isEmpty()) Rv.TextMuted else Rv.Text, maxLines = 4)
                 } else {
-                    if (draft.isEmpty()) Text("Ask the planner", style = RvType.body, color = Rv.TextDim, maxLines = 1)
+                    if (draft.isEmpty()) Text("Ask Rave Bunny", style = RvType.body, color = Rv.TextDim, maxLines = 1)
                     BasicTextField(
                         draft, onDraft,
                         maxLines = 4,
@@ -499,14 +499,14 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, voice: PlannerVoi
                         cursorBrush = SolidColor(Rv.Text),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message to the planner" },
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message to Rave Bunny" },
                     )
                 }
             }
             // One button: talk when the box is empty, send when it is not, stop while listening.
             val talk = draft.isBlank()
             val enabled = listening || !busy
-            val label = when { listening -> "Stop listening"; talk -> "Speak to the planner"; else -> "Send message" }
+            val label = when { listening -> "Stop listening"; talk -> "Speak to Rave Bunny"; else -> "Send message" }
             Box(
                 Modifier
                     .size(RvSpace.touch)
@@ -522,6 +522,6 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, voice: PlannerVoi
                 Icon(icon, null, tint = if (enabled) Rv.OnRed else Rv.TextDim, modifier = Modifier.size(22.dp))
             }
         }
-        Text("This AI runs on your phone. It can get things wrong.", style = RvType.caption, color = Rv.TextDim)
+        Text("Rave Bunny is an AI on your phone. It can get things wrong.", style = RvType.caption, color = Rv.TextDim)
     }
 }

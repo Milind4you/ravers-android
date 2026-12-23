@@ -38,8 +38,8 @@ android {
         applicationId = "com.ravers.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 32
-        versionName = "1.32"
+        versionCode = 34
+        versionName = "1.34"
 
         buildConfigField("String", "SUPABASE_URL", "\"${secrets.getProperty("SUPABASE_URL", "")}\"")
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secrets.getProperty("SUPABASE_ANON_KEY", "")}\"")
@@ -88,6 +88,9 @@ android {
         buildConfig = true
     }
     packaging {
+        // Rave Bunny's voice library is big: packed small, and only for 64-bit phones. Others keep the phone's own voice.
+        jniLibs.useLegacyPackaging = true
+        jniLibs.excludes += listOf("lib/armeabi-v7a/libonnxruntime*.so", "lib/x86/libonnxruntime*.so", "lib/x86_64/libonnxruntime*.so")
         // BouncyCastle (from :mesh) ships an OSGi manifest that clashes with another library's copy.
         resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
     }
@@ -141,6 +144,9 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.okhttp)
     implementation(libs.cashfree.pg)
+
+    // Rave Bunny's own voice (BunnyModel). The voice file itself is downloaded, never shipped in the APK.
+    implementation(libs.onnxruntime.android)
 
     // Already comes with Compose as 1.3.1, which skips src/main/baseline-prof.txt on Android 15 and later.
     constraints { implementation("androidx.profileinstaller:profileinstaller:1.4.0") }

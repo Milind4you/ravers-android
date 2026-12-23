@@ -62,7 +62,7 @@ class PlannerBrain(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            PlannerResult.Failed("The planner couldn't answer. Try again.")
+            PlannerResult.Failed("Rave Bunny couldn't answer. Try again.")
         }
     }
 
@@ -122,7 +122,7 @@ class PlannerBrain(
             Intent.Night -> night(live, slots, said, r, today, last.takeIf { followUp })
             Intent.Details -> details(live, slots, said, r, text, last)
             Intent.Thanks -> PlannerReply("Have a good one. I'm here if you want to plan another night.")
-            Intent.Help -> PlannerReply("Hi. Tell me your city, your music or a date and I'll find a party, something to wear and people to go with.", suggestions = FIRST)
+            Intent.Help -> PlannerReply("Hi, I'm Rave Bunny. Tell me your city, your music or a date and I'll find a party, something to wear and people to go with.", suggestions = FIRST)
             else -> PlannerReply("I only plan parties. Ask me what's on, what to wear or who to go with.", suggestions = FIRST)
         }
     }
